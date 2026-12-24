@@ -1,0 +1,306 @@
+From 611bc9a5e0ed0ac626829dd9185c6305f09fda6c Mon Sep 17 00:00:00 2001
+From: Kiet Ho <kiet.ho@apple.com>
+Date: Wed, 28 Oct 2026 07:57:53 -0700
+Subject: [PATCH] JavaScript `import ... with { type: "json" }` can
+ inadvertently load the JSON as JavaScript rdar://185554166
+ https://bugs.webkit.org/show_bug.cgi?id=322522
+
+Reviewed by Yusuke Suzuki.
+
+If a JSON is imported in JavaScript using the `import` syntax:
+
+    import module from "url/to/malicious-javascript.js" with { type: "json" };
+
+and assuming `url/to/malicious-javascript.js` is served with MIME type
+application/javascript, ScriptModuleLoader::notifyFinished will treat the
+loaded source code as JavaScript and not JSON:
+
+(1)    if (MIMETypeRegistry::isSupportedJavaScriptMIMEType(mimeType))
+(2)        type = ModuleType::JavaScript;
+(3)    else if (loader.parameters() && loader.parameters()->type() == JSC::ScriptFetchParameters::JSON && MIMETypeRegistry::isSupportedJSONMIMEType(mimeType))
+           type = ModuleType::JSON;
+       else {
+           rejectWithFetchError(...);
+           return;
+       }
+
+(1) succeeds because the MIME type is JavaScript, so (2) executes, and the file
+is treated as JavaScript, even though it's loaded with `{ type: "json" }`. (3)
+checks for JSON MIME type, but it's not reached because check (1) succeeds. The
+result is that the loaded file gets executed as JavaScript instead of JSON.
+
+Security ramification: If JavaScript from a site A imports a JSON from another
+site B, it can change the JSON file to be a JavaScript file, and make its MIME
+type `application/javascript`. Then, when site A imports the JSON, JavaScript
+from site B gets run instead.
+
+Fix this by changing the check to a switch-case on the module type, which brings
+two benefits:
+1) If a new JSC::ScriptFetchParameters::Type is introduced in the future, the
+   compiler will warn us to add a new check for it.
+2) Ensures that non-JavaScript types don't use the default path of treating it
+   as JavaScript.
+
+Test: imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.js
+
+* LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.js:
+(const.content_type.of.js_content_types.promise_test.async test):
+* LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.sharedworker-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.worker-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/should-not-be-loaded.js: Added.
+* Source/WebCore/bindings/js/ScriptModuleLoader.cpp:
+(WebCore::ScriptModuleLoader::notifyFinished):
+
+Originally-landed-as: 316606.534@safari-7625-branch (31a745bd5afe). rdar://191058757
+Canonical link: https://commits.webkit.org/324986@main
+---
+ .../invalid-content-type.any-expected.txt     |  6 ++
+ .../json-module/invalid-content-type.any.js   | 18 ++++
+ ...content-type.any.sharedworker-expected.txt |  6 ++
+ ...valid-content-type.any.worker-expected.txt |  6 ++
+ .../repeated-imports.any-expected.txt         |  2 +-
+ ...ated-imports.any.sharedworker-expected.txt |  2 +-
+ .../repeated-imports.any.worker-expected.txt  |  2 +-
+ .../json-module/should-not-be-loaded.js       |  1 +
+ .../bindings/js/ScriptModuleLoader.cpp        | 92 +++++++++++++------
+ 9 files changed, 106 insertions(+), 29 deletions(-)
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/should-not-be-loaded.js
+
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any-expected.txt
+index 62368eb6f74ba..472b449745e12 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any-expected.txt
+@@ -101,4 +101,10 @@ PASS Try importing JSON module with MIME type application/vnd.api+json"
+ PASS Try importing JSON module with MIME type "application"/"vnd.api"+json
+ PASS Try importing JSON module with MIME type app(lic)ation/vnd(api)+json
+ PASS Try importing JSON module with MIME type application\0/\0vnd.api+json
++PASS Try importing JSON module as JavaScript with MIME type application/ecmascript
++PASS Try importing JSON module as JavaScript with MIME type application/javascript
++PASS Try importing JSON module as JavaScript with MIME type application/x-ecmascript
++PASS Try importing JSON module as JavaScript with MIME type application/x-javascript
++PASS Try importing JSON module as JavaScript with MIME type text/ecmascript
++PASS Try importing JSON module as JavaScript with MIME type text/javascript
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.js b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.js
+index 3c13906d36db7..432ef52b8b237 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.js
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.js
+@@ -130,3 +130,21 @@ for (const content_type of content_types) {
+       `Import of a JSON module with MIME type ${content_type} should fail`);
+   }, `Try importing JSON module with MIME type ${content_type}`);
+ }
++
++// { type: "json" } should not load content with JavaScript MIME type as JavaScript.
++const js_content_types = [
++  "application/ecmascript",
++  "application/javascript",
++  "application/x-ecmascript",
++  "application/x-javascript",
++  "text/ecmascript",
++  "text/javascript",
++]
++
++for (const content_type of js_content_types) {
++  promise_test(async test => {
++    await promise_rejects_js(test, TypeError,
++      import(`./should-not-be-loaded.js?pipe=header(Content-Type,${encodeURIComponent(content_type)})`, { with: { type: "json"} }),
++      `Importing JSON module should not load it as JavaScript when its MIME type is ${content_type}`);
++  }, `Try importing JSON module as JavaScript with MIME type ${content_type}`);
++}
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.sharedworker-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.sharedworker-expected.txt
+index 62368eb6f74ba..472b449745e12 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.sharedworker-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.sharedworker-expected.txt
+@@ -101,4 +101,10 @@ PASS Try importing JSON module with MIME type application/vnd.api+json"
+ PASS Try importing JSON module with MIME type "application"/"vnd.api"+json
+ PASS Try importing JSON module with MIME type app(lic)ation/vnd(api)+json
+ PASS Try importing JSON module with MIME type application\0/\0vnd.api+json
++PASS Try importing JSON module as JavaScript with MIME type application/ecmascript
++PASS Try importing JSON module as JavaScript with MIME type application/javascript
++PASS Try importing JSON module as JavaScript with MIME type application/x-ecmascript
++PASS Try importing JSON module as JavaScript with MIME type application/x-javascript
++PASS Try importing JSON module as JavaScript with MIME type text/ecmascript
++PASS Try importing JSON module as JavaScript with MIME type text/javascript
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.worker-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.worker-expected.txt
+index 62368eb6f74ba..472b449745e12 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.worker-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.worker-expected.txt
+@@ -101,4 +101,10 @@ PASS Try importing JSON module with MIME type application/vnd.api+json"
+ PASS Try importing JSON module with MIME type "application"/"vnd.api"+json
+ PASS Try importing JSON module with MIME type app(lic)ation/vnd(api)+json
+ PASS Try importing JSON module with MIME type application\0/\0vnd.api+json
++PASS Try importing JSON module as JavaScript with MIME type application/ecmascript
++PASS Try importing JSON module as JavaScript with MIME type application/javascript
++PASS Try importing JSON module as JavaScript with MIME type application/x-ecmascript
++PASS Try importing JSON module as JavaScript with MIME type application/x-javascript
++PASS Try importing JSON module as JavaScript with MIME type text/ecmascript
++PASS Try importing JSON module as JavaScript with MIME type text/javascript
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/repeated-imports.any-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/repeated-imports.any-expected.txt
+index cb2bd6a088721..0358b80afac36 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/repeated-imports.any-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/repeated-imports.any-expected.txt
+@@ -2,7 +2,7 @@
+ PASS Importing a specifier that previously failed due to an incorrect type attribute can succeed if the correct attribute is later given
+ PASS Importing a specifier that previously succeeded with the correct type attribute should fail if the incorrect attribute is later given
+ PASS Two modules of different type with the same specifier can load if the server changes its responses
+-FAIL An import should succeed even if the same specifier/module type pair previously failed due to a MIME type mismatch assert_unreached: Should have rejected: Dynamic import of JSON with a JS type content should fail Reached unreachable code
++PASS An import should succeed even if the same specifier/module type pair previously failed due to a MIME type mismatch
+ PASS An import should succeed even if the same specifier/module type pair previously failed due to a HTTP error
+ PASS An import should succeed even if the same specifier/module type pair previously failed due to a network error
+ PASS If an import previously succeeded for a given specifier/module type attribute pair, future uses of that pair should yield the same result
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/repeated-imports.any.sharedworker-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/repeated-imports.any.sharedworker-expected.txt
+index cb2bd6a088721..0358b80afac36 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/repeated-imports.any.sharedworker-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/repeated-imports.any.sharedworker-expected.txt
+@@ -2,7 +2,7 @@
+ PASS Importing a specifier that previously failed due to an incorrect type attribute can succeed if the correct attribute is later given
+ PASS Importing a specifier that previously succeeded with the correct type attribute should fail if the incorrect attribute is later given
+ PASS Two modules of different type with the same specifier can load if the server changes its responses
+-FAIL An import should succeed even if the same specifier/module type pair previously failed due to a MIME type mismatch assert_unreached: Should have rejected: Dynamic import of JSON with a JS type content should fail Reached unreachable code
++PASS An import should succeed even if the same specifier/module type pair previously failed due to a MIME type mismatch
+ PASS An import should succeed even if the same specifier/module type pair previously failed due to a HTTP error
+ PASS An import should succeed even if the same specifier/module type pair previously failed due to a network error
+ PASS If an import previously succeeded for a given specifier/module type attribute pair, future uses of that pair should yield the same result
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/repeated-imports.any.worker-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/repeated-imports.any.worker-expected.txt
+index cb2bd6a088721..0358b80afac36 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/repeated-imports.any.worker-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/repeated-imports.any.worker-expected.txt
+@@ -2,7 +2,7 @@
+ PASS Importing a specifier that previously failed due to an incorrect type attribute can succeed if the correct attribute is later given
+ PASS Importing a specifier that previously succeeded with the correct type attribute should fail if the incorrect attribute is later given
+ PASS Two modules of different type with the same specifier can load if the server changes its responses
+-FAIL An import should succeed even if the same specifier/module type pair previously failed due to a MIME type mismatch assert_unreached: Should have rejected: Dynamic import of JSON with a JS type content should fail Reached unreachable code
++PASS An import should succeed even if the same specifier/module type pair previously failed due to a MIME type mismatch
+ PASS An import should succeed even if the same specifier/module type pair previously failed due to a HTTP error
+ PASS An import should succeed even if the same specifier/module type pair previously failed due to a network error
+ PASS If an import previously succeeded for a given specifier/module type attribute pair, future uses of that pair should yield the same result
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/should-not-be-loaded.js b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/should-not-be-loaded.js
+new file mode 100644
+index 0000000000000..ae3e2979ac757
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/json-module/should-not-be-loaded.js
+@@ -0,0 +1 @@
++export default "SHOULD NOT BE LOADED";
+diff --git a/Source/WebCore/bindings/js/ScriptModuleLoader.cpp b/Source/WebCore/bindings/js/ScriptModuleLoader.cpp
+index 47e8f60a22096..91855a7fc60f3 100644
+--- a/Source/WebCore/bindings/js/ScriptModuleLoader.cpp
++++ b/Source/WebCore/bindings/js/ScriptModuleLoader.cpp
+@@ -574,26 +574,47 @@ void ScriptModuleLoader::notifyFinished(ModuleScriptLoader& moduleScriptLoader,
+         ModuleType type = ModuleType::Invalid;
+         auto mimeType = cachedResource->response().mimeType();
+         auto requestedType = loader.parameters() ? loader.parameters()->type() : JSC::ScriptFetchParameters::Type::None;
+-        // A text module accepts any MIME type, and its content must never be parsed as JavaScript,
+-        // so it has to be decided before the JavaScript MIME type is considered.
+-        if (requestedType == JSC::ScriptFetchParameters::Type::Text)
++
++        switch (requestedType) {
++        case JSC::ScriptFetchParameters::Type::Text:
++            // Text modules accept any MIME types, so no MIME check required.
+             type = ModuleType::Text;
+-        else if (requestedType == JSC::ScriptFetchParameters::Type::CSS) {
+-            if (MIMETypeRegistry::isSupportedStyleSheetMIMEType(mimeType))
++            break;
++
++        case JSC::ScriptFetchParameters::Type::JSON:
++            if (MIMETypeRegistry::isSupportedJSONMIMEType(mimeType)) {
++                type = ModuleType::JSON;
++                break;
++            }
++
++            rejectWithFetchError(m_context, WTF::move(promise), ExceptionCode::TypeError, makeString('\'', cachedResource->response().mimeType(), "' is not a valid JSON MIME type for module script '"_s, sourceURL.string(), "'."_s));
++            return;
++
++        case JSC::ScriptFetchParameters::Type::CSS:
++            if (MIMETypeRegistry::isSupportedStyleSheetMIMEType(mimeType)) {
+                 type = ModuleType::CSS;
+-            else {
+-                rejectWithFetchError(m_context, WTF::move(promise), ExceptionCode::TypeError, makeString('\'', cachedResource->response().mimeType(), "' is not a valid CSS MIME type for module script '"_s, sourceURL.string(), "'."_s));
+-                return;
++                break;
+             }
+-        } else if (MIMETypeRegistry::isSupportedJavaScriptMIMEType(mimeType))
+-            type = ModuleType::JavaScript;
++
++            rejectWithFetchError(m_context, WTF::move(promise), ExceptionCode::TypeError, makeString('\'', cachedResource->response().mimeType(), "' is not a valid CSS MIME type for module script '"_s, sourceURL.string(), "'."_s));
++            return;
++
++        // FIXME: figure out if we need to harden checks for these types too.
++        case JSC::ScriptFetchParameters::Type::JavaScript:
++        case JSC::ScriptFetchParameters::Type::WebAssembly:
++        case JSC::ScriptFetchParameters::Type::None:
+ #if ENABLE(WEBASSEMBLY)
+-        else if (m_context->settingsValues().webAssemblyESMIntegrationEnabled && MIMETypeRegistry::isSupportedWebAssemblyMIMEType(mimeType))
+-            type = ModuleType::WebAssembly;
++            if (m_context->settingsValues().webAssemblyESMIntegrationEnabled && MIMETypeRegistry::isSupportedWebAssemblyMIMEType(mimeType)) {
++                type = ModuleType::WebAssembly;
++                break;
++            }
+ #endif
+-        else if (requestedType == JSC::ScriptFetchParameters::Type::JSON && MIMETypeRegistry::isSupportedJSONMIMEType(mimeType))
+-            type = ModuleType::JSON;
+-        else {
++
++            if (MIMETypeRegistry::isSupportedJavaScriptMIMEType(mimeType)) {
++                type = ModuleType::JavaScript;
++                break;
++            }
++
+             // https://html.spec.whatwg.org/multipage/webappapis.html#fetch-a-single-module-script
+             // The result of extracting a MIME type from response's header list (ignoring parameters) is not a JavaScript MIME type.
+             // For historical reasons, fetching a classic script does not include MIME type checking. In contrast, module scripts will fail to load if they are not of a correct MIME type.
+@@ -678,22 +699,41 @@ void ScriptModuleLoader::notifyFinished(ModuleScriptLoader& moduleScriptLoader,
+         ModuleType type = ModuleType::Invalid;
+         auto mimeType = loader.responseMIMEType();
+         auto requestedType = loader.parameters() ? loader.parameters()->type() : JSC::ScriptFetchParameters::Type::None;
+-        // A text module accepts any MIME type, and its content must never be parsed as JavaScript,
+-        // so it has to be decided before the JavaScript MIME type is considered.
+-        if (requestedType == JSC::ScriptFetchParameters::Type::Text)
++
++        switch (requestedType) {
++        case JSC::ScriptFetchParameters::Type::Text:
++            // Text modules accept any MIME types, so no MIME check required.
+             type = ModuleType::Text;
+-        else if (requestedType == JSC::ScriptFetchParameters::Type::CSS) {
++            break;
++
++        case JSC::ScriptFetchParameters::Type::JSON:
++            if (MIMETypeRegistry::isSupportedJSONMIMEType(mimeType)) {
++                type = ModuleType::JSON;
++                break;
++            }
++
++            rejectWithFetchError(m_context, WTF::move(promise), ExceptionCode::TypeError, makeString('\'', loader.responseMIMEType(), "' is not a valid JSON MIME type for module script '"_s, sourceURL.string(), "'."_s));
++            return;
++
++        case JSC::ScriptFetchParameters::Type::CSS:
+             // Workers aren't allowed to fetch CSS Module Scripts, so we shouldn't reach this point
+             RELEASE_ASSERT_NOT_REACHED();
+-        } else if (MIMETypeRegistry::isSupportedJavaScriptMIMEType(mimeType))
+-            type = ModuleType::JavaScript;
++
++        case JSC::ScriptFetchParameters::Type::JavaScript:
++        case JSC::ScriptFetchParameters::Type::WebAssembly:
++        case JSC::ScriptFetchParameters::Type::None:
+ #if ENABLE(WEBASSEMBLY)
+-        else if (m_context->settingsValues().webAssemblyESMIntegrationEnabled && MIMETypeRegistry::isSupportedWebAssemblyMIMEType(mimeType))
+-            type = ModuleType::WebAssembly;
++            if (m_context->settingsValues().webAssemblyESMIntegrationEnabled && MIMETypeRegistry::isSupportedWebAssemblyMIMEType(mimeType)) {
++                type = ModuleType::WebAssembly;
++                break;
++            }
+ #endif
+-        else if (requestedType == JSC::ScriptFetchParameters::Type::JSON && MIMETypeRegistry::isSupportedJSONMIMEType(mimeType))
+-            type = ModuleType::JSON;
+-        else {
++
++            if (MIMETypeRegistry::isSupportedJavaScriptMIMEType(mimeType)) {
++                type = ModuleType::JavaScript;
++                break;
++            }
++
+             // https://html.spec.whatwg.org/multipage/webappapis.html#fetch-a-single-module-script
+             // The result of extracting a MIME type from response's header list (ignoring parameters) is not a JavaScript MIME type.
+             // For historical reasons, fetching a classic script does not include MIME type checking. In contrast, module scripts will fail to load if they are not of a correct MIME type.

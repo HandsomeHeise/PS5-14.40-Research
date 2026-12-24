@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>14.40 canvas context guard</title>
+<style>
+  body{background:#0e1014;color:#d6dae2;font:14px/1.55 ui-monospace,Consolas,monospace;margin:0;padding:24px;max-width:900px}
+  h1{font-size:16px;color:#d9c07a;margin:0 0 4px}
+  p.sub{color:#6c7686;margin:0 0 14px;font-size:12px}
+  button{background:#1a2230;color:#cfe4dc;border:1px solid #2c3a4c;padding:8px 14px;border-radius:4px;font:inherit;cursor:pointer}
+  #out{white-space:pre-wrap;font-size:12px;color:#9aa4b2;border-top:1px solid #232833;padding-top:12px;margin-top:16px}
+  .bad{color:#d98a8a}.good{color:#7fd1ae}.k{color:#d9c07a}
+</style>
+</head>
+<body>
+<h1>canvas context guard - what 14.40 changed</h1>
+<p class="sub">
+  14.40 returns null for getContext('bitmaprenderer', {alpha getter}) after the getter made a
+  2d context, so the 43720 free never happens. This page maps the guard: which direction
+  it blocks, whether a canvas.width reset inside the getter clears it, and whether an old
+  wrapper still reads after the reset. Behaviour only.
+</p>
+<button id="run">run</button>
+<div id="out"></div>
+
+<script src="../lib/probe.js"></script>
+<script>
+(function () {
+  R.init("canvas-guard");
+  var out = document.getElementById("out");
+
+  function log(k, v, cls) {
+    var d = document.createElement("div");
+    d.className = cls || "";
+    d.textContent = k + "  " + v;
+    out.appendChild(d);
+  }
+
+  function report(name, obj) {
+    R.event(name, obj);
+    try { log(name, JSON.stringify(obj)); } catch (e) { log(name, String(obj)); }
+    R.flushNow();
+  }
+
+  function attempt(tag, outerKind, innerKind, resetInside) {
+    var c = document.createElement("canvas");
+    c.width = c.height = 64;
+    document.body.appendChild(c);
+    var inner = null;
+    var resetDone = false;
+    var r = { tag: tag, outerKind: outerKind, innerKind: innerKind,
+              getterCalls: 0, inner: false, outer: false };
+    var s = {};
+    Object.defineProperty(s, "alpha", {
+      configurable: true,
+      get: function () {
+        r.getterCalls++;
+        try {
+          inner = innerKind ? c.getContext(innerKind) : null;
+          r.inner = !!inner;
+          r.innerCtor = inner ? inner.constructor.name : null;
+          if (inner) inner.lineWidth = 1.25;
+        } catch (e) { r.innerError = String(e).slice(0, 100); }
+        if (resetInside) {
+          try {
+            c.width = 65;              /* should detach the context */
+            resetDone = true;
+            r.afterResetCtor = c.getContext(innerKind) ? "recreated" : "null";
+          } catch (e) { r.resetError = String(e).slice(0, 100); }
+        }
+        return true;
+      }
+    });
+    var outer = null;
+    try {
+      outer = c.getContext(outerKind, s);
+      r.outer = !!outer;
+      r.outerCtor = outer ? outer.constructor.name : null;
+    } catch (e) { r.outerError = String(e).slice(0, 100); }
+    r.same = (inner && outer) ? (inner === outer) : null;
+    r.resetDone = resetDone;
+
+    /* If an inner wrapper exists, read it after the outer request. */
+    if (inner) {
+      try { r.innerLineWidth = inner.lineWidth; }
+      catch (e) { r.innerLineWidthErr = String(e).slice(0, 100); }
+      try { r.innerDashLen = inner.getLineDash().length; }
+      catch (e) { r.innerDashErr = String(e).slice(0, 100); }
+      try {
+        inner.lineWidth = 7.75;
+        r.innerWrite = inner.lineWidth;
+      } catch (e) { r.innerWriteErr = String(e).slice(0, 100); }
+    }
+    return r;
+  }
+
+  document.getElementById("run").addEventListener("click", function () {
+    out.innerHTML = "";
+
+    /* 1. the 14.23 shape: inner 2d, outer bitmaprenderer. expect outer=false. */
+    report("bmr-after-2d", attempt("bmr-after-2d", "bitmaprenderer", "2d", false));
+
+    /* 2. reverse: inner bitmaprenderer, outer 2d. */
+    report("2d-after-bmr", attempt("2d-after-bmr", "2d", "bitmaprenderer", false));
+
+    /* 3. inner 2d, reset the canvas inside the getter, outer bitmaprenderer. */
+    report("bmr-after-2d-reset", attempt("bmr-after-2d-reset", "bitmaprenderer", "2d", true));
+
+    /* 4. inner 2d, reset, outer 2d. */
+    report("2d-after-2d-reset", attempt("2d-after-2d-reset", "2d", "2d", true));
+
+    /* 5. plain repeat of getContext('2d') after a context exists. */
+    (function () {
+      var c = document.createElement("canvas");
+      c.width = c.height = 32;
+      document.body.appendChild(c);
+      var a = c.getContext("2d");
+      var b = c.getContext("2d");
+      report("same-type-repeat", { same: a === b, b: !!b });
+    })();
+
+    R.event("done", { fw: R.firmware });
+  });
+
+  if (!/[?&]manual=1/.test(location.search)) {
+    setTimeout(function () { document.getElementById("run").click(); }, 400);
+  }
+})();
+</script>
+</body>
+</html>

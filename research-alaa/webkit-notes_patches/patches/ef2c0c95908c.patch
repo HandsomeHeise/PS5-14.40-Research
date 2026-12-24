@@ -1,0 +1,162 @@
+From ef2c0c95908c02bc3720b120d29e4172877f0bf5 Mon Sep 17 00:00:00 2001
+From: Ruthvik Konda <rkonda2@apple.com>
+Date: Sat, 10 Oct 2026 20:52:27 -0700
+Subject: [PATCH] REGRESSION(322953@main): [Site Isolation] UI process crashes
+ when a cross-site iframe is served with Content-Security-Policy:
+ upgrade-insecure-requests https://bugs.webkit.org/show_bug.cgi?id=326805
+ rdar://189511645
+
+Reviewed by Adrian Taylor and Alex Christensen.
+
+322953@main started checking that the frame's process speaks for the domain of each origin in
+WebFrameProxy's DidChangeCSPOriginsThatUpgradeInsecureNavigations message. It asked process(),
+which is the process the frame has committed to.
+
+A cross-site iframe whose response carries Content-Security-Policy: upgrade-insecure-requests
+applies that policy in DocumentWriter::begin, before its load commits, and its provisional process
+sends this message then. At that point process() is still the frame's previous process, which does
+not speak for the iframe's domain, so the check failed. A popup's main frame fails the same way when
+it loads a cross-site document with that header, because its WebFrameProxy is reused across the
+process swap and keeps its previous process until commit. With site isolation on, a failed message
+check crashes the UI process. The failure was also blamed on the frame's process connection rather
+than on the connection that sent the message.
+
+Validate the origins against the process that sent the message, and blame its connection, as
+DidCommitLoadForFrame already does for the same set. Then apply the set only if the sender is the
+process that hosts the frame. A provisional frame's set reaches the UI process again in
+DidCommitLoadForFrame, which reads the set at commit and validates it against the sender, so
+dropping the earlier copy loses nothing. This is also stricter than before: a process that does not
+host the frame can no longer replace the frame's set, even with origins it speaks for.
+
+To make validating against the sender the default, WebFrameProxy's EXTRACT_WITH_MESSAGE_CHECK now
+blames the connection the message arrived on, and callers pass ProcessSpeaksForDomain { connection },
+as ProxyingPageAgent does. Its only other caller, setAppBadge, now validates its origin against the
+sender too. setAppBadge is sent from script after commit, so it could only fail the same way if a
+frame's previous process sent it after the frame committed in another process; there is no test for
+that race, and the badging tests still pass.
+
+This also fixes imported/w3c/web-platform-tests/upgrade-insecure-requests/link-upgrade.sub.https.html,
+which has crashed on the site isolation bots since 322953@main.
+
+Test: Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm
+
+* Source/WebKit/UIProcess/WebFrameProxy.cpp:
+(WebKit::WebFrameProxy::setAppBadge):
+(WebKit::WebFrameProxy::didChangeCSPOriginsThatUpgradeInsecureNavigations):
+* Source/WebKit/UIProcess/WebFrameProxy.h:
+* Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm:
+(TestWebKitAPI::TEST(SiteIsolation, CrossSiteIframeWithUpgradeInsecureRequestsHeader)):
+(TestWebKitAPI::TEST(SiteIsolation, NavigationAfterWindowOpenWithUpgradeInsecureRequestsHeader)):
+
+Canonical link: https://commits.webkit.org/323364@main
+---
+ Source/WebKit/UIProcess/WebFrameProxy.cpp     | 15 ++++---
+ Source/WebKit/UIProcess/WebFrameProxy.h       |  4 +-
+ .../Tests/WebKit/WKWebView/SiteIsolation.mm   | 39 +++++++++++++++++++
+ 3 files changed, 51 insertions(+), 7 deletions(-)
+
+diff --git a/Source/WebKit/UIProcess/WebFrameProxy.cpp b/Source/WebKit/UIProcess/WebFrameProxy.cpp
+index a1fc6d906f77a..c1cff2ef502aa 100644
+--- a/Source/WebKit/UIProcess/WebFrameProxy.cpp
++++ b/Source/WebKit/UIProcess/WebFrameProxy.cpp
+@@ -113,7 +113,7 @@
+ #define MESSAGE_CHECK(assertion) MESSAGE_CHECK_BASE(assertion, process().connection())
+ 
+ #define EXTRACT_WITH_MESSAGE_CHECK(name, untrusted, ...) \
+-    EXTRACT_WITH_MESSAGE_CHECK_BASE(process().connection(), name, untrusted, (void)0, __VA_ARGS__)
++    EXTRACT_WITH_MESSAGE_CHECK_BASE(connection, name, untrusted, (void)0, __VA_ARGS__)
+ 
+ namespace WebKit {
+ using namespace WebCore;
+@@ -1174,17 +1174,22 @@ void WebFrameProxy::updateScrollingMode(WebCore::ScrollbarMode scrollingMode)
+         page->sendToProcessContainingFrame(m_frameID, Messages::WebPage::UpdateFrameScrollingMode(m_frameID, scrollingMode));
+ }
+ 
+-void WebFrameProxy::setAppBadge(IPC::Untrusted<WebCore::SecurityOriginData>&& untrustedOrigin, std::optional<uint64_t> badge)
++void WebFrameProxy::setAppBadge(IPC::Connection& connection, IPC::Untrusted<WebCore::SecurityOriginData>&& untrustedOrigin, std::optional<uint64_t> badge)
+ {
+-    EXTRACT_WITH_MESSAGE_CHECK(origin, untrustedOrigin, ProcessSpeaksForDomain { protect(process()), ShouldCheckWithoutSiteIsolation::Yes });
++    EXTRACT_WITH_MESSAGE_CHECK(origin, untrustedOrigin, ProcessSpeaksForDomain { connection, ShouldCheckWithoutSiteIsolation::Yes });
+ 
+     if (RefPtr webPageProxy = m_page.get())
+         webPageProxy->uiClient().updateAppBadge(*webPageProxy, origin, badge);
+ }
+ 
+-void WebFrameProxy::didChangeCSPOriginsThatUpgradeInsecureNavigations(IPC::Untrusted<HashSet<WebCore::SecurityOriginData>>&& untrustedCspOriginsThatUpgradeInsecureNavigations)
++void WebFrameProxy::didChangeCSPOriginsThatUpgradeInsecureNavigations(IPC::Connection& connection, IPC::Untrusted<HashSet<WebCore::SecurityOriginData>>&& untrustedCspOriginsThatUpgradeInsecureNavigations)
+ {
+-    EXTRACT_WITH_MESSAGE_CHECK(cspOriginsThatUpgradeInsecureNavigations, untrustedCspOriginsThatUpgradeInsecureNavigations, ProcessSpeaksForDomain { protect(process()) });
++    EXTRACT_WITH_MESSAGE_CHECK(cspOriginsThatUpgradeInsecureNavigations, untrustedCspOriginsThatUpgradeInsecureNavigations, ProcessSpeaksForDomain { connection });
++
++    // Only the process hosting the frame may replace its set.
++    if (!process().hasConnection(connection))
++        return;
++
+     setCSPOriginsThatUpgradeInsecureNavigations(WTF::move(cspOriginsThatUpgradeInsecureNavigations));
+ }
+ 
+diff --git a/Source/WebKit/UIProcess/WebFrameProxy.h b/Source/WebKit/UIProcess/WebFrameProxy.h
+index 042c2b167e959..a33a9285da799 100644
+--- a/Source/WebKit/UIProcess/WebFrameProxy.h
++++ b/Source/WebKit/UIProcess/WebFrameProxy.h
+@@ -303,8 +303,8 @@ class WebFrameProxy : public API::ObjectImpl<API::Object::Type::Frame>, public I
+     bool isShowingInitialAboutBlank() const { return m_isShowingInitialAboutBlank; }
+ 
+     WebCore::LayerHostingContextIdentifier layerHostingContextIdentifier() const { return m_layerHostingContextIdentifier; }
+-    void setAppBadge(IPC::Untrusted<WebCore::SecurityOriginData>&&, std::optional<uint64_t> badge);
+-    void didChangeCSPOriginsThatUpgradeInsecureNavigations(IPC::Untrusted<HashSet<WebCore::SecurityOriginData>>&&);
++    void setAppBadge(IPC::Connection&, IPC::Untrusted<WebCore::SecurityOriginData>&&, std::optional<uint64_t> badge);
++    void didChangeCSPOriginsThatUpgradeInsecureNavigations(IPC::Connection&, IPC::Untrusted<HashSet<WebCore::SecurityOriginData>>&&);
+     void findFocusableElementDescendingIntoRemoteFrame(WebCore::FocusDirection, const WebCore::FocusEventData&, WebCore::ShouldFocusElement, CompletionHandler<void(WebCore::FoundElementInRemoteFrame)>&&);
+     void findFocusableElementContinuingFromFrame(WebCore::FocusDirection, WebCore::FrameIdentifier, const WebCore::FocusEventData&, WebCore::ShouldFocusElement);
+ 
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm
+index 33cf8dd752b41..e77ef01307dc0 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm
+@@ -8170,6 +8170,45 @@ HTTPServer server({
+     EXPECT_WK_STREQ([webView _test_waitForAlert], "https://example.com");
+ }
+ 
++TEST(SiteIsolation, CrossSiteIframeWithUpgradeInsecureRequestsHeader)
++{
++    HTTPServer server({
++        { "/example"_s, { "<iframe src='https://webkit.org/webkit'></iframe>"_s } },
++        { "/webkit"_s, { { { "Content-Type"_s, "text/html"_s }, { "Content-Security-Policy"_s, "upgrade-insecure-requests"_s } }, "hi"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(server);
++    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
++    [navigationDelegate waitForDidFinishNavigation];
++
++    checkFrameTreesInProcesses(webView.get(), {
++        { "https://example.com"_s,
++            { { RemoteFrame } }
++        }, { RemoteFrame,
++            { { "https://webkit.org"_s } }
++        },
++    });
++}
++
++TEST(SiteIsolation, NavigationAfterWindowOpenWithUpgradeInsecureRequestsHeader)
++{
++    HTTPServer server({
++        { "/example"_s, { "<script>w = window.open('https://webkit.org/webkit')</script>"_s } },
++        { "/webkit"_s, { { { "Content-Type"_s, "text/html"_s }, { "Content-Security-Policy"_s, "upgrade-insecure-requests"_s } }, "hi"_s } },
++        { "/example_opened_after_navigation"_s, { { { "Content-Type"_s, "text/html"_s }, { "Content-Security-Policy"_s, "upgrade-insecure-requests"_s } }, "hi"_s } }
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [opener, opened] = openerAndOpenedViews(server);
++    checkFrameTreesInProcesses(opener.webView.get(), { { "https://example.com"_s }, { RemoteFrame } });
++    checkFrameTreesInProcesses(opened.webView.get(), { { RemoteFrame }, { "https://webkit.org"_s } });
++
++    [opened.webView evaluateJavaScript:@"window.location = 'https://example.com/example_opened_after_navigation'" completionHandler:nil];
++    [opened.navigationDelegate waitForDidFinishNavigation];
++
++    checkFrameTreesInProcesses(opener.webView.get(), { { "https://example.com"_s } });
++    checkFrameTreesInProcesses(opened.webView.get(), { { "https://example.com"_s } });
++}
++
+ TEST(SiteIsolation, MultipleWebViewsWithSameOpenedConfiguration)
+ {
+     HTTPServer server({

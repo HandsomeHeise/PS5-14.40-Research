@@ -1,0 +1,554 @@
+From 202ef7bf885383a0d23c93fe07f0993ee94adbc8 Mon Sep 17 00:00:00 2001
+From: Anne van Kesteren <annevk@annevk.nl>
+Date: Wed, 21 Oct 2026 20:18:23 -0700
+Subject: [PATCH] Serializing a SharedArrayBuffer only requires a cross-origin
+ isolated process https://bugs.webkit.org/show_bug.cgi?id=328319
+ rdar://190615408
+
+Reviewed by Yusuke Suzuki.
+
+HTML only lets cross-origin isolated contexts serialize a SharedArrayBuffer.
+SerializedScriptValue also allows it whenever
+JSC::Options::useSharedArrayBuffer() is set, as it is in cross-origin isolated
+processes to expose the constructor. So contexts in those processes that aren't
+cross-origin isolated could serialize one too, such as a cross-origin frame
+without allow="cross-origin-isolated", or a frame with a
+Document-Isolation-Policy that may not use that feature.
+
+Those processes no longer set the option. WebCore instead exposes the
+constructor on each of their global objects through the new
+JSGlobalObject::exposeSharedArrayBuffer(), as HTML exposes it throughout a
+cross-origin isolated agent cluster. The option remains for tests.
+
+On Cocoa platforms, setting the option had no effect in processes in Lockdown
+Mode or without the JIT, such as those for Enhanced Security (because
+JSC::Options::initialize() only takes effect the first time). The new
+allowSharedArrayBuffer option keeps the constructor out of them.
+
+As in HTML, a worklet now has its document's cross-origin isolated capability,
+so an AudioWorklet can still serialize a SharedArrayBuffer.
+audioworklet-postmessage-sharedarraybuffer.https.html already passed, so its
+Skip is removed.
+
+Tests: imported/w3c/web-platform-tests/html/document-isolation-policy/cross-origin-isolated-permissions-policy.tentative.https.html
+       imported/w3c/web-platform-tests/html/infrastructure/safe-passing-of-structured-data/shared-array-buffers/window-iframe-not-cross-origin-isolated.https.html
+
+Canonical link: https://commits.webkit.org/324414@main
+---
+ LayoutTests/TestExpectations                  |  3 -
+ ...ssions-policy.tentative.https-expected.txt |  5 ++
+ ...ed-permissions-policy.tentative.https.html | 59 ++++++++++++++++++
+ .../document-isolation-policy/w3c-import.log  |  1 +
+ .../shared-array-buffers/w3c-import.log       |  2 +
+ ...t-cross-origin-isolated.https-expected.txt |  4 ++
+ ...frame-not-cross-origin-isolated.https.html | 60 +++++++++++++++++++
+ ...t-cross-origin-isolated.https.html.headers |  2 +
+ ...ssage-sharedarraybuffer.https-expected.txt | 10 ++++
+ .../ios-site-isolation/TestExpectations       |  1 +
+ .../mac-site-isolation/TestExpectations       |  1 +
+ .../JavaScriptCore/runtime/JSGlobalObject.cpp |  8 +++
+ .../JavaScriptCore/runtime/JSGlobalObject.h   |  1 +
+ Source/JavaScriptCore/runtime/Options.cpp     |  1 +
+ Source/JavaScriptCore/runtime/OptionsList.h   |  4 +-
+ .../webaudio/AudioWorkletMessagingProxy.cpp   |  1 +
+ .../WebCore/bindings/js/JSDOMGlobalObject.cpp |  5 ++
+ .../WebCore/worklets/WorkletGlobalScope.cpp   |  2 +
+ Source/WebCore/worklets/WorkletGlobalScope.h  |  3 +
+ Source/WebCore/worklets/WorkletParameters.h   |  6 +-
+ .../Cocoa/XPCService/XPCServiceEntryPoint.mm  |  6 +-
+ .../UIProcess/Launcher/ProcessLauncher.h      |  1 -
+ .../Launcher/cocoa/ProcessLauncherCocoa.mm    |  2 -
+ Source/WebKit/UIProcess/WebProcessProxy.h     |  1 -
+ Source/WebKit/WebProcess/WebProcess.cpp       |  4 --
+ 25 files changed, 174 insertions(+), 19 deletions(-)
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/cross-origin-isolated-permissions-policy.tentative.https-expected.txt
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/cross-origin-isolated-permissions-policy.tentative.https.html
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/html/infrastructure/safe-passing-of-structured-data/shared-array-buffers/window-iframe-not-cross-origin-isolated.https-expected.txt
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/html/infrastructure/safe-passing-of-structured-data/shared-array-buffers/window-iframe-not-cross-origin-isolated.https.html
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/html/infrastructure/safe-passing-of-structured-data/shared-array-buffers/window-iframe-not-cross-origin-isolated.https.html.headers
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/webaudio/the-audio-api/the-audioworklet-interface/audioworklet-postmessage-sharedarraybuffer.https-expected.txt
+
+diff --git a/LayoutTests/TestExpectations b/LayoutTests/TestExpectations
+index 701356ba1a9b9..dc28048989f31 100644
+--- a/LayoutTests/TestExpectations
++++ b/LayoutTests/TestExpectations
+@@ -576,9 +576,6 @@ imported/w3c/web-platform-tests/webaudio/the-audio-api/the-audiobuffersourcenode
+ # This test crashes.
+ webkit.org/b/321393 imported/w3c/web-platform-tests/webaudio/the-audio-api/the-audiocontext-interface/audiocontextoptions.html [ Skip ]
+ 
+-# This test is timing out due to lack of support for SharedArrayBuffer.
+-imported/w3c/web-platform-tests/webaudio/the-audio-api/the-audioworklet-interface/audioworklet-postmessage-sharedarraybuffer.https.html [ Skip ]
+-
+ # Webaudio tests that are flaky.
+ imported/w3c/web-platform-tests/webaudio/the-audio-api/the-audioparam-interface/k-rate-stereo-panner.html [ Pass Failure ]
+ imported/w3c/web-platform-tests/webaudio/the-audio-api/the-mediaelementaudiosourcenode-interface/cors-check.https.html [ Pass Failure ]
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/cross-origin-isolated-permissions-policy.tentative.https-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/cross-origin-isolated-permissions-policy.tentative.https-expected.txt
+new file mode 100644
+index 0000000000000..083b7457aceca
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/cross-origin-isolated-permissions-policy.tentative.https-expected.txt
+@@ -0,0 +1,5 @@
++
++PASS A cross-origin frame with isolate-and-require-corp without allow="cross-origin-isolated" is not cross-origin isolated and cannot serialize a SharedArrayBuffer
++PASS A same-origin frame with isolate-and-require-corp and allow="cross-origin-isolated 'none'" is not cross-origin isolated and cannot serialize a SharedArrayBuffer
++PASS A cross-origin frame with isolate-and-require-corp and allow="cross-origin-isolated" is cross-origin isolated and can serialize a SharedArrayBuffer
++
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/cross-origin-isolated-permissions-policy.tentative.https.html b/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/cross-origin-isolated-permissions-policy.tentative.https.html
+new file mode 100644
+index 0000000000000..622d85e721ca8
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/cross-origin-isolated-permissions-policy.tentative.https.html
+@@ -0,0 +1,59 @@
++<!doctype html>
++<meta charset="utf-8">
++<meta name="timeout" content="long">
++<title>Document-Isolation-Policy: the "cross-origin-isolated" permissions policy feature</title>
++<link rel="help" href="https://html.spec.whatwg.org/#concept-settings-object-cross-origin-isolated-capability">
++<link rel="help" href="https://github.com/WICG/document-isolation-policy/issues/12">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<script src="/common/get-host-info.sub.js"></script>
++<script src="/common/utils.js"></script>
++<script src="/common/dispatcher/dispatcher.js"></script>
++<script src="./resources/common.js"></script>
++<body>
++<script>
++"use strict";
++
++// A document with a policy is in a cross-origin isolated agent cluster, which exposes the SharedArrayBuffer
++// constructor. But it is only cross-origin isolated, and can only serialize SharedArrayBuffer objects, if it is
++// allowed to use the "cross-origin-isolated" feature, whose default allowlist is 'self'. Whether a document
++// with a policy should be exempt from this is https://github.com/WICG/document-isolation-policy/issues/12.
++
++const getIsolation = `
++  let clone;
++  try {
++    structuredClone(new SharedArrayBuffer(8));
++    clone = "cloned";
++  } catch (e) {
++    clone = e.name;
++  }
++  return { crossOriginIsolated, SharedArrayBuffer: typeof SharedArrayBuffer, clone };
++`;
++
++[
++  {
++    origin: get_host_info().HTTPS_REMOTE_ORIGIN,
++    allow: undefined,
++    expected: { crossOriginIsolated: false, SharedArrayBuffer: "function", clone: "DataCloneError" },
++    description: `A cross-origin frame with isolate-and-require-corp without allow="cross-origin-isolated" is not cross-origin isolated and cannot serialize a SharedArrayBuffer`,
++  },
++  {
++    origin: get_host_info().HTTPS_ORIGIN,
++    allow: "cross-origin-isolated 'none'",
++    expected: { crossOriginIsolated: false, SharedArrayBuffer: "function", clone: "DataCloneError" },
++    description: `A same-origin frame with isolate-and-require-corp and allow="cross-origin-isolated 'none'" is not cross-origin isolated and cannot serialize a SharedArrayBuffer`,
++  },
++  {
++    origin: get_host_info().HTTPS_REMOTE_ORIGIN,
++    allow: "cross-origin-isolated",
++    expected: { crossOriginIsolated: true, SharedArrayBuffer: "function", clone: "cloned" },
++    description: `A cross-origin frame with isolate-and-require-corp and allow="cross-origin-isolated" is cross-origin isolated and can serialize a SharedArrayBuffer`,
++  },
++].forEach(({ origin, allow, expected, description }) => {
++  promise_test(async t => {
++    const uuid = token();
++    await createFrame(t, executorURL(dip_require_corp, uuid, origin), allow);
++    assert_object_equals(await runInContext(uuid, getIsolation), expected);
++  }, description);
++});
++</script>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/w3c-import.log b/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/w3c-import.log
+index 7fde6173e3daf..407aa22ae40bc 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/w3c-import.log
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/w3c-import.log
+@@ -34,6 +34,7 @@ List of files:
+ /LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/credentialless-video.https.tentative.window.js.headers
+ /LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/credentialless-websocket.https.tentative.window.js
+ /LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/cross-origin-frame.tentative.https.html
++/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/cross-origin-isolated-permissions-policy.tentative.https.html
+ /LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/cross-origin-isolated.tentative.https.html
+ /LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/dedicated-worker.tentative.https.html
+ /LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/header-parsing.tentative.https.html
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/infrastructure/safe-passing-of-structured-data/shared-array-buffers/w3c-import.log b/LayoutTests/imported/w3c/web-platform-tests/html/infrastructure/safe-passing-of-structured-data/shared-array-buffers/w3c-import.log
+index 2f0bdef482fb9..069388770c9aa 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/infrastructure/safe-passing-of-structured-data/shared-array-buffers/w3c-import.log
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/infrastructure/safe-passing-of-structured-data/shared-array-buffers/w3c-import.log
+@@ -40,6 +40,8 @@ List of files:
+ /LayoutTests/imported/w3c/web-platform-tests/html/infrastructure/safe-passing-of-structured-data/shared-array-buffers/window-failure.https.html.headers
+ /LayoutTests/imported/w3c/web-platform-tests/html/infrastructure/safe-passing-of-structured-data/shared-array-buffers/window-iframe-messagechannel.https.html
+ /LayoutTests/imported/w3c/web-platform-tests/html/infrastructure/safe-passing-of-structured-data/shared-array-buffers/window-iframe-messagechannel.https.html.headers
++/LayoutTests/imported/w3c/web-platform-tests/html/infrastructure/safe-passing-of-structured-data/shared-array-buffers/window-iframe-not-cross-origin-isolated.https.html
++/LayoutTests/imported/w3c/web-platform-tests/html/infrastructure/safe-passing-of-structured-data/shared-array-buffers/window-iframe-not-cross-origin-isolated.https.html.headers
+ /LayoutTests/imported/w3c/web-platform-tests/html/infrastructure/safe-passing-of-structured-data/shared-array-buffers/window-messagechannel-success.https.html
+ /LayoutTests/imported/w3c/web-platform-tests/html/infrastructure/safe-passing-of-structured-data/shared-array-buffers/window-messagechannel-success.https.html.headers
+ /LayoutTests/imported/w3c/web-platform-tests/html/infrastructure/safe-passing-of-structured-data/shared-array-buffers/window-serviceworker-failure.https.html
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/infrastructure/safe-passing-of-structured-data/shared-array-buffers/window-iframe-not-cross-origin-isolated.https-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/infrastructure/safe-passing-of-structured-data/shared-array-buffers/window-iframe-not-cross-origin-isolated.https-expected.txt
+new file mode 100644
+index 0000000000000..80b8b39423e4d
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/infrastructure/safe-passing-of-structured-data/shared-array-buffers/window-iframe-not-cross-origin-isolated.https-expected.txt
+@@ -0,0 +1,4 @@
++
++PASS A cross-origin frame without allow="cross-origin-isolated" is not cross-origin isolated and cannot serialize a SharedArrayBuffer
++PASS A cross-origin frame with allow="cross-origin-isolated" is cross-origin isolated and can serialize a SharedArrayBuffer
++
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/infrastructure/safe-passing-of-structured-data/shared-array-buffers/window-iframe-not-cross-origin-isolated.https.html b/LayoutTests/imported/w3c/web-platform-tests/html/infrastructure/safe-passing-of-structured-data/shared-array-buffers/window-iframe-not-cross-origin-isolated.https.html
+new file mode 100644
+index 0000000000000..fde17865b9955
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/infrastructure/safe-passing-of-structured-data/shared-array-buffers/window-iframe-not-cross-origin-isolated.https.html
+@@ -0,0 +1,60 @@
++<!doctype html>
++<meta charset="utf-8">
++<meta name="timeout" content="long">
++<title>SharedArrayBuffer serialization in a cross-origin frame with and without the "cross-origin-isolated" feature</title>
++<link rel="help" href="https://html.spec.whatwg.org/multipage/structured-data.html#structuredserializeinternal">
++<link rel="help" href="https://html.spec.whatwg.org/multipage/webappapis.html#concept-settings-object-cross-origin-isolated-capability">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<script src="/common/get-host-info.sub.js"></script>
++<script src="/common/utils.js"></script>
++<script src="/common/dispatcher/dispatcher.js"></script>
++<body>
++<script>
++"use strict";
++
++// A frame in this cross-origin isolated browsing context group has the SharedArrayBuffer constructor. But it can only
++// serialize a SharedArrayBuffer if it is cross-origin isolated, for which it needs the "cross-origin-isolated"
++// feature, whose default allowlist is 'self'.
++
++const executorPath = "/common/dispatcher/executor.html?pipe=header(Cross-Origin-Embedder-Policy,require-corp)|header(Cross-Origin-Resource-Policy,cross-origin)";
++
++[
++  {
++    allow: undefined,
++    expected: { crossOriginIsolated: false, SharedArrayBuffer: "function", clone: "DataCloneError" },
++    description: `A cross-origin frame without allow="cross-origin-isolated" is not cross-origin isolated and cannot serialize a SharedArrayBuffer`,
++  },
++  {
++    allow: "cross-origin-isolated",
++    expected: { crossOriginIsolated: true, SharedArrayBuffer: "function", clone: "cloned" },
++    description: `A cross-origin frame with allow="cross-origin-isolated" is cross-origin isolated and can serialize a SharedArrayBuffer`,
++  },
++].forEach(({ allow, expected, description }) => {
++  promise_test(async t => {
++    assert_true(crossOriginIsolated, "precondition: this document is cross-origin isolated");
++    const uuid = token();
++    const frame = document.createElement("iframe");
++    t.add_cleanup(() => frame.remove());
++    if (allow)
++      frame.allow = allow;
++    const loaded = new Promise(resolve => frame.onload = resolve);
++    frame.src = get_host_info().HTTPS_REMOTE_ORIGIN + executorPath + `&uuid=${uuid}`;
++    document.body.append(frame);
++    await loaded;
++
++    const reply = token();
++    send(uuid, `
++      let clone;
++      try {
++        structuredClone(new SharedArrayBuffer(8));
++        clone = "cloned";
++      } catch (e) {
++        clone = e.name;
++      }
++      send("${reply}", JSON.stringify({ crossOriginIsolated, SharedArrayBuffer: typeof SharedArrayBuffer, clone }));
++    `);
++    assert_object_equals(JSON.parse(await receive(reply)), expected);
++  }, description);
++});
++</script>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/infrastructure/safe-passing-of-structured-data/shared-array-buffers/window-iframe-not-cross-origin-isolated.https.html.headers b/LayoutTests/imported/w3c/web-platform-tests/html/infrastructure/safe-passing-of-structured-data/shared-array-buffers/window-iframe-not-cross-origin-isolated.https.html.headers
+new file mode 100644
+index 0000000000000..63b60e490f47f
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/infrastructure/safe-passing-of-structured-data/shared-array-buffers/window-iframe-not-cross-origin-isolated.https.html.headers
+@@ -0,0 +1,2 @@
++Cross-Origin-Opener-Policy: same-origin
++Cross-Origin-Embedder-Policy: require-corp
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/webaudio/the-audio-api/the-audioworklet-interface/audioworklet-postmessage-sharedarraybuffer.https-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/webaudio/the-audio-api/the-audioworklet-interface/audioworklet-postmessage-sharedarraybuffer.https-expected.txt
+new file mode 100644
+index 0000000000000..79c42340eed6e
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/webaudio/the-audio-api/the-audioworklet-interface/audioworklet-postmessage-sharedarraybuffer.https-expected.txt
+@@ -0,0 +1,10 @@
++
++PASS # AUDIT TASK RUNNER STARTED.
++PASS Executing "Test postMessage from AudioWorkletProcessor to AudioWorkletNode"
++PASS Audit report
++PASS > [Test postMessage from AudioWorkletProcessor to AudioWorkletNode]
++PASS   event.data.sab from worklet is an instance of SharedArrayBuffer is true.
++PASS   event.data from main thread is an instance of SharedArrayBuffer is true.
++PASS < [Test postMessage from AudioWorkletProcessor to AudioWorkletNode] All assertions passed. (total 2 assertions)
++PASS # AUDIT TASK RUNNER FINISHED: 1 tasks ran successfully.
++
+diff --git a/LayoutTests/platform/ios-site-isolation/TestExpectations b/LayoutTests/platform/ios-site-isolation/TestExpectations
+index a52c1efadc164..03898fa81a475 100644
+--- a/LayoutTests/platform/ios-site-isolation/TestExpectations
++++ b/LayoutTests/platform/ios-site-isolation/TestExpectations
+@@ -66,6 +66,7 @@ imported/w3c/web-platform-tests/html/document-isolation-policy/back-forward-cach
+ imported/w3c/web-platform-tests/html/document-isolation-policy/blob-document-inherits-policy.tentative.https.html [ Pass ]
+ imported/w3c/web-platform-tests/html/document-isolation-policy/broadcast-channel.tentative.https.html [ Pass ]
+ imported/w3c/web-platform-tests/html/document-isolation-policy/cross-origin-frame.tentative.https.html [ Pass ]
++imported/w3c/web-platform-tests/html/document-isolation-policy/cross-origin-isolated-permissions-policy.tentative.https.html [ Pass ]
+ imported/w3c/web-platform-tests/html/document-isolation-policy/cross-origin-isolated.tentative.https.html [ Pass ]
+ imported/w3c/web-platform-tests/html/document-isolation-policy/dedicated-worker.tentative.https.html [ Pass ]
+ imported/w3c/web-platform-tests/html/document-isolation-policy/header-parsing.tentative.https.html [ Pass ]
+diff --git a/LayoutTests/platform/mac-site-isolation/TestExpectations b/LayoutTests/platform/mac-site-isolation/TestExpectations
+index ee2fb5372ff92..570dd7c5c8683 100644
+--- a/LayoutTests/platform/mac-site-isolation/TestExpectations
++++ b/LayoutTests/platform/mac-site-isolation/TestExpectations
+@@ -79,6 +79,7 @@ imported/w3c/web-platform-tests/html/document-isolation-policy/back-forward-cach
+ imported/w3c/web-platform-tests/html/document-isolation-policy/blob-document-inherits-policy.tentative.https.html [ Pass ]
+ imported/w3c/web-platform-tests/html/document-isolation-policy/broadcast-channel.tentative.https.html [ Pass ]
+ imported/w3c/web-platform-tests/html/document-isolation-policy/cross-origin-frame.tentative.https.html [ Pass ]
++imported/w3c/web-platform-tests/html/document-isolation-policy/cross-origin-isolated-permissions-policy.tentative.https.html [ Pass ]
+ imported/w3c/web-platform-tests/html/document-isolation-policy/cross-origin-isolated.tentative.https.html [ Pass ]
+ imported/w3c/web-platform-tests/html/document-isolation-policy/dedicated-worker.tentative.https.html [ Pass ]
+ imported/w3c/web-platform-tests/html/document-isolation-policy/header-parsing.tentative.https.html [ Pass ]
+diff --git a/Source/JavaScriptCore/runtime/JSGlobalObject.cpp b/Source/JavaScriptCore/runtime/JSGlobalObject.cpp
+index da885f92e832f..660b7834c7bf4 100644
+--- a/Source/JavaScriptCore/runtime/JSGlobalObject.cpp
++++ b/Source/JavaScriptCore/runtime/JSGlobalObject.cpp
+@@ -3824,6 +3824,14 @@ void JSGlobalObject::finishCreation(VM& vm, JSObject* thisValue)
+     ASSERT(type() == GlobalObjectType);
+ }
+ 
++void JSGlobalObject::exposeSharedArrayBuffer()
++{
++    if (!Options::allowSharedArrayBuffer() || Options::useSharedArrayBuffer())
++        return;
++    VM& vm = this->vm();
++    putDirect(vm, vm.propertyNames->SharedArrayBuffer, m_sharedArrayBufferStructure.constructor(this), static_cast<unsigned>(PropertyAttribute::DontEnum));
++}
++
+ #ifdef JSC_GLIB_API_ENABLED
+ void JSGlobalObject::setWrapperMap(std::unique_ptr<WrapperMap>&& map)
+ {
+diff --git a/Source/JavaScriptCore/runtime/JSGlobalObject.h b/Source/JavaScriptCore/runtime/JSGlobalObject.h
+index d649368aee8e5..e2ff0846b03f9 100644
+--- a/Source/JavaScriptCore/runtime/JSGlobalObject.h
++++ b/Source/JavaScriptCore/runtime/JSGlobalObject.h
+@@ -1110,6 +1110,7 @@ class JSGlobalObject : public JSSegmentedVariableObject {
+     inline Structure* arrayBufferStructureConcurrently(ArrayBufferSharingMode) const;
+     template<ArrayBufferSharingMode sharingMode> Structure* arrayBufferStructureWithSharingMode() const { return arrayBufferStructure(sharingMode); }
+     inline JSObject* arrayBufferConstructor(ArrayBufferSharingMode) const;
++    JS_EXPORT_PRIVATE void exposeSharedArrayBuffer();
+     inline GetterSetter* arrayBufferSpeciesGetterSetter(ArrayBufferSharingMode) const;
+ 
+ #define DEFINE_ACCESSORS_FOR_SIMPLE_TYPE(capitalName, lowerName, properName, instanceType, jsName, prototypeBase, featureFlag) \
+diff --git a/Source/JavaScriptCore/runtime/Options.cpp b/Source/JavaScriptCore/runtime/Options.cpp
+index d4550c15099c9..c1be8f9de3e9c 100644
+--- a/Source/JavaScriptCore/runtime/Options.cpp
++++ b/Source/JavaScriptCore/runtime/Options.cpp
+@@ -761,6 +761,7 @@ static void LEGACY_NODELETE disableAllSignalHandlerBasedOptions()
+ {
+     Options::usePollingTraps() = true;
+     Options::useSharedArrayBuffer() = false;
++    Options::allowSharedArrayBuffer() = false;
+     Options::useWasmFastMemory() = false;
+     Options::useWasmFaultSignalHandler() = false;
+ }
+diff --git a/Source/JavaScriptCore/runtime/OptionsList.h b/Source/JavaScriptCore/runtime/OptionsList.h
+index 142266aa75084..b641e33b836ac 100644
+--- a/Source/JavaScriptCore/runtime/OptionsList.h
++++ b/Source/JavaScriptCore/runtime/OptionsList.h
+@@ -684,8 +684,10 @@ bool hasCapacityToUseLargeGigacage();
+     FOR_EACH_JSC_WEB_PREFERENCE_OPTION(v) \
+     /* Restricted so some app doesn't set this environment variable and start using it. */ \
+     v(Bool, disallowMixedWasmExceptions, true, Restricted, "Disallow using both legacy and modern (try_table) wasm exception specs in the same module."_s) \
+-    /* Not sourced from UnifiedWebPreferences.yaml: force-enabled via the cross-origin-isolation path and consumed in WebCore. */ \
++    /* Not sourced from UnifiedWebPreferences.yaml: exposes SharedArrayBuffer to every global object. */ \
+     v(Bool, useSharedArrayBuffer, false, Normal, nullptr) \
++    /* Not sourced from UnifiedWebPreferences.yaml: lets an embedder expose SharedArrayBuffer to some global objects, see JSGlobalObject::exposeSharedArrayBuffer(). */ \
++    v(Bool, allowSharedArrayBuffer, true, Normal, nullptr) \
+     /* Not sourced from UnifiedWebPreferences.yaml: shares its semantics with the WebCore-bound TrustedTypes feature. */ \
+     v(Bool, useTrustedTypes, true, Normal, "Enable trusted types eval protection feature."_s) \
+ 
+diff --git a/Source/WebCore/Modules/webaudio/AudioWorkletMessagingProxy.cpp b/Source/WebCore/Modules/webaudio/AudioWorkletMessagingProxy.cpp
+index cdc7fc3c7d418..aff96bbc9e14c 100644
+--- a/Source/WebCore/Modules/webaudio/AudioWorkletMessagingProxy.cpp
++++ b/Source/WebCore/Modules/webaudio/AudioWorkletMessagingProxy.cpp
+@@ -68,6 +68,7 @@ static WorkletParameters generateWorkletParameters(AudioWorklet& worklet)
+         document->advancedPrivacyProtections(),
+         document->noiseInjectionHashSalt(),
+         document->agentClusterID(),
++        document->crossOriginIsolated() ? CanBeCrossOriginIsolated::Yes : CanBeCrossOriginIsolated::No,
+         protect(document->contentSecurityPolicy())->responseHeaders(),
+         document->networkLoadPolicy()
+     };
+diff --git a/Source/WebCore/bindings/js/JSDOMGlobalObject.cpp b/Source/WebCore/bindings/js/JSDOMGlobalObject.cpp
+index 5aff35a91c7b7..11eb1b8bc9372 100644
+--- a/Source/WebCore/bindings/js/JSDOMGlobalObject.cpp
++++ b/Source/WebCore/bindings/js/JSDOMGlobalObject.cpp
+@@ -27,6 +27,7 @@
+ #include "config.h"
+ #include "JSDOMGlobalObject.h"
+ 
++#include "CrossOriginMode.h"
+ #include "DOMConstructors.h"
+ #include "DeprecatedGlobalSettings.h"
+ #include "DocumentInlines.h"
+@@ -56,6 +57,7 @@
+ #include "LocalDOMWindow.h"
+ #include "RejectedPromiseTracker.h"
+ #include "ScriptController.h"
++#include "ScriptExecutionContext.h"
+ #include "ScriptModuleLoader.h"
+ #include "StructuredClone.h"
+ #include "TrustedType.h"
+@@ -340,6 +342,9 @@ SUPPRESS_ASAN void JSDOMGlobalObject::addBuiltinGlobals(VM& vm)
+         JSDOMGlobalObject::GlobalPropertyInfo(builtinNames.createWritableStreamFromInternalPrivateName(), JSFunction::create(vm, this, 1, String(), createWritableStreamFromInternal, ImplementationVisibility::Public), PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly),
+     };
+     addStaticGlobals(staticGlobals);
++
++    if (ScriptExecutionContext::crossOriginMode() == CrossOriginMode::Isolated)
++        exposeSharedArrayBuffer();
+ }
+ 
+ void JSDOMGlobalObject::finishCreation(VM& vm)
+diff --git a/Source/WebCore/worklets/WorkletGlobalScope.cpp b/Source/WebCore/worklets/WorkletGlobalScope.cpp
+index 00aff838dcfc3..8d9623fb273f9 100644
+--- a/Source/WebCore/worklets/WorkletGlobalScope.cpp
++++ b/Source/WebCore/worklets/WorkletGlobalScope.cpp
+@@ -59,6 +59,7 @@ WorkletGlobalScope::WorkletGlobalScope(WorkerOrWorkletThread& thread, Ref<JSC::V
+     , m_jsRuntimeFlags(parameters.jsRuntimeFlags)
+     , m_settingsValues(parameters.settingsValues)
+     , m_agentClusterID(parameters.agentClusterID)
++    , m_canBeCrossOriginIsolated(parameters.canBeCrossOriginIsolated)
+     , m_networkLoadPolicy(parameters.networkLoadPolicy)
+ {
+     ++gNumberOfWorkletGlobalScopes;
+@@ -77,6 +78,7 @@ WorkletGlobalScope::WorkletGlobalScope(Document& document, Ref<JSC::VM>&& vm, Sc
+     , m_code(WTF::move(code))
+     , m_settingsValues(document.settingsValues().isolatedCopy())
+     , m_agentClusterID(document.agentClusterID())
++    , m_canBeCrossOriginIsolated(document.crossOriginIsolated() ? CanBeCrossOriginIsolated::Yes : CanBeCrossOriginIsolated::No)
+     , m_networkLoadPolicy(document.networkLoadPolicy().isolatedCopy())
+ {
+     ++gNumberOfWorkletGlobalScopes;
+diff --git a/Source/WebCore/worklets/WorkletGlobalScope.h b/Source/WebCore/worklets/WorkletGlobalScope.h
+index d1644d8a672d1..4fb8c81799500 100644
+--- a/Source/WebCore/worklets/WorkletGlobalScope.h
++++ b/Source/WebCore/worklets/WorkletGlobalScope.h
+@@ -26,6 +26,7 @@
+ 
+ #pragma once
+ 
++#include "CanBeCrossOriginIsolated.h"
+ #include "Document.h"
+ #include "EventTargetInterfaces.h"
+ #include "FetchRequestCredentials.h"
+@@ -80,6 +81,7 @@ class WorkletGlobalScope : public WorkerOrWorkletGlobalScope {
+     bool isSecureContext() const final { return true; }
+ 
+     String agentClusterID() const final { return m_agentClusterID; }
++    bool crossOriginIsolated() const final { return m_canBeCrossOriginIsolated == CanBeCrossOriginIsolated::Yes; }
+ 
+     JSC::RuntimeFlags jsRuntimeFlags() const { return m_jsRuntimeFlags; }
+ 
+@@ -127,6 +129,7 @@ class WorkletGlobalScope : public WorkerOrWorkletGlobalScope {
+ 
+     SettingsValues m_settingsValues;
+     String m_agentClusterID;
++    const CanBeCrossOriginIsolated m_canBeCrossOriginIsolated;
+     const NetworkLoadPolicy m_networkLoadPolicy;
+ };
+ 
+diff --git a/Source/WebCore/worklets/WorkletParameters.h b/Source/WebCore/worklets/WorkletParameters.h
+index 438cf9111bb35..5da4b1d31e27b 100644
+--- a/Source/WebCore/worklets/WorkletParameters.h
++++ b/Source/WebCore/worklets/WorkletParameters.h
+@@ -26,6 +26,7 @@
+ #pragma once
+ 
+ #include "AdvancedPrivacyProtections.h"
++#include "CanBeCrossOriginIsolated.h"
+ #include "ContentSecurityPolicyResponseHeaders.h"
+ #include "NetworkLoadPolicy.h"
+ #include "Settings.h"
+@@ -48,11 +49,12 @@ struct WorkletParameters {
+     OptionSet<AdvancedPrivacyProtections> advancedPrivacyProtections;
+     std::optional<uint64_t> noiseInjectionHashSalt;
+     String agentClusterID;
++    CanBeCrossOriginIsolated canBeCrossOriginIsolated { CanBeCrossOriginIsolated::No };
+     ContentSecurityPolicyResponseHeaders contentSecurityPolicyResponseHeaders;
+     NetworkLoadPolicy networkLoadPolicy;
+ 
+-    WorkletParameters isolatedCopy() const & { return { windowURL.isolatedCopy(), jsRuntimeFlags, sampleRate, currentFrame, identifier.isolatedCopy(), sessionID, settingsValues.isolatedCopy(), referrerPolicy, isAudioContextRealTime, advancedPrivacyProtections, noiseInjectionHashSalt, agentClusterID.isolatedCopy(), contentSecurityPolicyResponseHeaders.isolatedCopy(), networkLoadPolicy.isolatedCopy() }; }
+-    WorkletParameters isolatedCopy() && { return { WTF::move(windowURL).isolatedCopy(), jsRuntimeFlags, sampleRate, currentFrame, WTF::move(identifier).isolatedCopy(), sessionID, WTF::move(settingsValues).isolatedCopy(), referrerPolicy, isAudioContextRealTime, advancedPrivacyProtections, WTF::move(noiseInjectionHashSalt), WTF::move(agentClusterID).isolatedCopy(), WTF::move(contentSecurityPolicyResponseHeaders).isolatedCopy(), networkLoadPolicy.isolatedCopy() }; }
++    WorkletParameters isolatedCopy() const & { return { windowURL.isolatedCopy(), jsRuntimeFlags, sampleRate, currentFrame, identifier.isolatedCopy(), sessionID, settingsValues.isolatedCopy(), referrerPolicy, isAudioContextRealTime, advancedPrivacyProtections, noiseInjectionHashSalt, agentClusterID.isolatedCopy(), canBeCrossOriginIsolated, contentSecurityPolicyResponseHeaders.isolatedCopy(), networkLoadPolicy.isolatedCopy() }; }
++    WorkletParameters isolatedCopy() && { return { WTF::move(windowURL).isolatedCopy(), jsRuntimeFlags, sampleRate, currentFrame, WTF::move(identifier).isolatedCopy(), sessionID, WTF::move(settingsValues).isolatedCopy(), referrerPolicy, isAudioContextRealTime, advancedPrivacyProtections, WTF::move(noiseInjectionHashSalt), WTF::move(agentClusterID).isolatedCopy(), canBeCrossOriginIsolated, WTF::move(contentSecurityPolicyResponseHeaders).isolatedCopy(), networkLoadPolicy.isolatedCopy() }; }
+ };
+ 
+ } // namespace WebCore
+diff --git a/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceEntryPoint.mm b/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceEntryPoint.mm
+index 2748ec04f6086..97c41013cba41 100644
+--- a/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceEntryPoint.mm
++++ b/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceEntryPoint.mm
+@@ -221,11 +221,7 @@ void setJSCOptions(xpc_object_t initializerMessage, EnableLockdownMode enableLoc
+     } else if (xpc_dictionary_get_bool(initializerMessage, "disable-jit") || enableEnhancedSecurity == EnableEnhancedSecurity::Yes) {
+         JSC::Options::initialize([] {
+             JSC::ExecutableAllocator::disableJIT();
+-        });
+-    }
+-    if (xpc_dictionary_get_bool(initializerMessage, "enable-shared-array-buffer")) {
+-        JSC::Options::initialize([] {
+-            JSC::Options::useSharedArrayBuffer() = true;
++            JSC::Options::allowSharedArrayBuffer() = false;
+         });
+     }
+     // FIXME (276012): Remove this XPC bootstrap message when it's no longer necessary. See rdar://130669638 for more context.
+diff --git a/Source/WebKit/UIProcess/Launcher/ProcessLauncher.h b/Source/WebKit/UIProcess/Launcher/ProcessLauncher.h
+index 4cd2a109f24ab..bf73875c225bc 100644
+--- a/Source/WebKit/UIProcess/Launcher/ProcessLauncher.h
++++ b/Source/WebKit/UIProcess/Launcher/ProcessLauncher.h
+@@ -132,7 +132,6 @@ class ProcessLauncher : public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<P
+         virtual void didFinishLaunching(ProcessLauncher*, IPC::Connection::Identifier&&) = 0;
+         virtual bool shouldConfigureJSCForTesting() const { return false; }
+         virtual bool isJITEnabled() const { return true; }
+-        virtual bool shouldEnableSharedArrayBuffer() const { return false; }
+         virtual bool shouldEnableLockdownMode() const { return false; }
+         virtual bool shouldEnableEnhancedSecurity() const { return false; }
+         virtual bool shouldDisableJITCage() const { return false; }
+diff --git a/Source/WebKit/UIProcess/Launcher/cocoa/ProcessLauncherCocoa.mm b/Source/WebKit/UIProcess/Launcher/cocoa/ProcessLauncherCocoa.mm
+index 8700fd97255dc..ad95bcf172274 100644
+--- a/Source/WebKit/UIProcess/Launcher/cocoa/ProcessLauncherCocoa.mm
++++ b/Source/WebKit/UIProcess/Launcher/cocoa/ProcessLauncherCocoa.mm
+@@ -394,8 +394,6 @@ static ASCIILiteral serviceName(const ProcessLauncher::LaunchOptions& launchOpti
+             xpc_dictionary_set_bool(bootstrapMessage.get(), "configure-jsc-for-testing", true);
+         if (!client->isJITEnabled())
+             xpc_dictionary_set_bool(bootstrapMessage.get(), "disable-jit", true);
+-        if (client->shouldEnableSharedArrayBuffer())
+-            xpc_dictionary_set_bool(bootstrapMessage.get(), "enable-shared-array-buffer", true);
+         if (client->shouldDisableJITCage())
+             xpc_dictionary_set_bool(bootstrapMessage.get(), "disable-jit-cage", true);
+     }
+diff --git a/Source/WebKit/UIProcess/WebProcessProxy.h b/Source/WebKit/UIProcess/WebProcessProxy.h
+index fd5764d44faf4..7ef44874ec1b5 100644
+--- a/Source/WebKit/UIProcess/WebProcessProxy.h
++++ b/Source/WebKit/UIProcess/WebProcessProxy.h
+@@ -742,7 +742,6 @@ class WebProcessProxy final : public AuxiliaryProcessProxy {
+     void didFinishLaunching(ProcessLauncher*, IPC::Connection::Identifier&&) override;
+     bool shouldConfigureJSCForTesting() const final;
+     bool isJITEnabled() const final;
+-    bool shouldEnableSharedArrayBuffer() const final { return crossOriginMode() == WebCore::CrossOriginMode::Isolated; }
+     bool shouldEnableLockdownMode() const final { return m_lockdownMode == LockdownMode::Enabled; }
+     bool shouldEnableEnhancedSecurity() const final { return isEnhancedSecurityEnabledForState(m_enhancedSecurity); }
+     bool shouldDisableJITCage() const final;
+diff --git a/Source/WebKit/WebProcess/WebProcess.cpp b/Source/WebKit/WebProcess/WebProcess.cpp
+index 4838f16aa4811..e0b873691e98d 100644
+--- a/Source/WebKit/WebProcess/WebProcess.cpp
++++ b/Source/WebKit/WebProcess/WebProcess.cpp
+@@ -742,10 +742,6 @@ void WebProcess::initializeWebProcess(WebProcessCreationParameters&& parameters,
+ #define WEBKIT_APPLY_JSC_OPTION_FROM_SHARED_PREFERENCE(jscOption, preferenceField) JSC::Options::jscOption() = jscOptions.preferenceField;
+         FOR_EACH_JSC_OPTION_SHARED_PREFERENCE(WEBKIT_APPLY_JSC_OPTION_FROM_SHARED_PREFERENCE)
+ #undef WEBKIT_APPLY_JSC_OPTION_FROM_SHARED_PREFERENCE
+-#if PLATFORM(GTK) || PLATFORM(WPE)
+-        if (parameters.crossOriginMode == WebCore::CrossOriginMode::Isolated)
+-            JSC::Options::useSharedArrayBuffer() = true;
+-#endif
+         JSC::Options::notifyOptionsChanged();
+     }
+ 

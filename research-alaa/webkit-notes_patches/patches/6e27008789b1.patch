@@ -1,0 +1,241 @@
+From 6e27008789b1c363f31ca5c0498cdf16402c17a2 Mon Sep 17 00:00:00 2001
+From: Anne van Kesteren <annevk@annevk.nl>
+Date: Fri, 20 Nov 2026 07:03:36 -0800
+Subject: [PATCH] Reset TextDecoder when decode() throws
+ https://bugs.webkit.org/show_bug.cgi?id=332174 rdar://193118928
+
+Reviewed by Ryosuke Niwa.
+
+The Encoding Standard now has a decode() call that throws reset the decoder, so
+that the next call doesn't continue with state from before the error, such as
+the ISO-2022-JP mode or whether a BOM was seen:
+https://github.com/whatwg/encoding/pull/369
+
+security/decode-buffer-size.html relied on that state for its second exception,
+so give that decode() call its own partial sequence.
+
+Tests: imported/w3c/web-platform-tests/encoding/textdecoder-fatal-streaming.any.html
+       imported/w3c/web-platform-tests/encoding/textdecoder-mistakes.any.html
+       security/decode-buffer-size.html
+
+Canonical link: https://commits.webkit.org/327445@main
+---
+ ...xtdecoder-fatal-streaming.any-expected.txt |  6 +++++
+ .../textdecoder-fatal-streaming.any.js        | 24 +++++++++++++++++++
+ ...er-fatal-streaming.any.worker-expected.txt |  6 +++++
+ .../textdecoder-mistakes.any-expected.txt     |  2 +-
+ .../encoding/textdecoder-mistakes.any.js      | 13 +++++-----
+ ...xtdecoder-mistakes.any.worker-expected.txt |  2 +-
+ .../textdecoder-mistakes.any-expected.txt     |  2 +-
+ ...xtdecoder-mistakes.any.worker-expected.txt |  2 +-
+ LayoutTests/security/decode-buffer-size.html  |  1 +
+ Source/WebCore/dom/TextDecoder.cpp            |  6 +++--
+ Source/WebCore/dom/TextDecoder.h              |  2 +-
+ 11 files changed, 52 insertions(+), 14 deletions(-)
+
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/encoding/textdecoder-fatal-streaming.any-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/encoding/textdecoder-fatal-streaming.any-expected.txt
+index 87bc6df0ea82c..dca7694da7332 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/encoding/textdecoder-fatal-streaming.any-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/encoding/textdecoder-fatal-streaming.any-expected.txt
+@@ -1,4 +1,10 @@
+ 
+ PASS Fatal flag, non-streaming cases
+ PASS Fatal flag, streaming cases
++PASS Fatal flag, streaming error discards the remaining input: utf-8
++PASS Fatal flag, streaming error resets BOM handling: utf-8
++PASS Fatal flag, streaming error discards the remaining input: utf-16le
++PASS Fatal flag, streaming error resets BOM handling: utf-16le
++PASS Fatal flag, streaming error discards the remaining input: utf-16be
++PASS Fatal flag, streaming error resets BOM handling: utf-16be
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/encoding/textdecoder-fatal-streaming.any.js b/LayoutTests/imported/w3c/web-platform-tests/encoding/textdecoder-fatal-streaming.any.js
+index 872962fbd014a..78a7219d74820 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/encoding/textdecoder-fatal-streaming.any.js
++++ b/LayoutTests/imported/w3c/web-platform-tests/encoding/textdecoder-fatal-streaming.any.js
+@@ -43,3 +43,27 @@ test(function() {
+     assert_equals(decoder.decode(even), '\u0000');
+ 
+ }, 'Fatal flag, streaming cases');
++
++[
++    {encoding: 'utf-8', bom: [0xEF, 0xBB, 0xBF], invalid: [0xFF], a: [0x41]},
++    {encoding: 'utf-16le', bom: [0xFF, 0xFE], invalid: [0x00, 0xDC], a: [0x41, 0x00]},
++    {encoding: 'utf-16be', bom: [0xFE, 0xFF], invalid: [0xDC, 0x00], a: [0x00, 0x41]}
++].forEach(function(testCase) {
++
++    test(function() {
++        var decoder = new TextDecoder(testCase.encoding, {fatal: true});
++        assert_throws_js(TypeError, function() {
++            decoder.decode(new Uint8Array(testCase.invalid.concat(testCase.a)), {stream: true});
++        });
++        assert_equals(decoder.decode(new Uint8Array(testCase.a)), 'A');
++    }, 'Fatal flag, streaming error discards the remaining input: ' + testCase.encoding);
++
++    test(function() {
++        var decoder = new TextDecoder(testCase.encoding, {fatal: true});
++        assert_equals(decoder.decode(new Uint8Array(testCase.bom), {stream: true}), '');
++        assert_throws_js(TypeError, function() {
++            decoder.decode(new Uint8Array(testCase.invalid), {stream: true});
++        });
++        assert_equals(decoder.decode(new Uint8Array(testCase.bom.concat(testCase.a))), 'A');
++    }, 'Fatal flag, streaming error resets BOM handling: ' + testCase.encoding);
++});
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/encoding/textdecoder-fatal-streaming.any.worker-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/encoding/textdecoder-fatal-streaming.any.worker-expected.txt
+index 87bc6df0ea82c..dca7694da7332 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/encoding/textdecoder-fatal-streaming.any.worker-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/encoding/textdecoder-fatal-streaming.any.worker-expected.txt
+@@ -1,4 +1,10 @@
+ 
+ PASS Fatal flag, non-streaming cases
+ PASS Fatal flag, streaming cases
++PASS Fatal flag, streaming error discards the remaining input: utf-8
++PASS Fatal flag, streaming error resets BOM handling: utf-8
++PASS Fatal flag, streaming error discards the remaining input: utf-16le
++PASS Fatal flag, streaming error resets BOM handling: utf-16le
++PASS Fatal flag, streaming error discards the remaining input: utf-16be
++PASS Fatal flag, streaming error resets BOM handling: utf-16be
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/encoding/textdecoder-mistakes.any-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/encoding/textdecoder-mistakes.any-expected.txt
+index dce4f0095284a..5d7f8ae9b9cac 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/encoding/textdecoder-mistakes.any-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/encoding/textdecoder-mistakes.any-expected.txt
+@@ -76,7 +76,7 @@ PASS EUC-JP JIS0212 state: 143,162,175,161,161, split at 1
+ PASS EUC-JP JIS0212 state: 143,162,175,161,161, split at 2
+ PASS EUC-JP JIS0212 state: 143,162,175,161,161, split at 3
+ PASS EUC-JP JIS0212 state: 143,162,175,161,161, split at 4
+-FAIL EUC-JP JIS0212 state after a fatal streaming error assert_equals: expected " 　" but got "　"
++PASS EUC-JP JIS0212 state after a fatal streaming error
+ PASS Sticky multibyte state: iso-2022-jp
+ PASS Sticky multibyte state: gb18030
+ PASS Sticky multibyte state: big5
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/encoding/textdecoder-mistakes.any.js b/LayoutTests/imported/w3c/web-platform-tests/encoding/textdecoder-mistakes.any.js
+index 83e016eeb45ef..a81c1f362f3a8 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/encoding/textdecoder-mistakes.any.js
++++ b/LayoutTests/imported/w3c/web-platform-tests/encoding/textdecoder-mistakes.any.js
+@@ -384,8 +384,8 @@ test(() => {
+   const d = new TextDecoder('euc-jp', {fatal: true});
+   assert_throws_js(TypeError,
+                    () => d.decode(u(0x8f, 0xa2, 0x20), {stream: true}));
+-  // The ASCII byte is restored to the input queue before the error is returned.
+-  assert_equals(d.decode(u(0xa1, 0xa1)), ' \u3000');
++  // The ASCII byte is restored to the input queue, but the decoder is reset when decode() throws.
++  assert_equals(d.decode(u(0xa1, 0xa1)), '\u3000');
+ }, 'EUC-JP JIS0212 state after a fatal streaming error');
+ 
+ // Chrome, Firefox and Safari all fail on this
+@@ -701,22 +701,21 @@ for (const encoding of ['utf-16le', 'utf-16be']) {
+   }, `fatal stream: ${encoding}`)
+ }
+ 
+-// Bun is incorrect
+ test(() => {
+-  // This is the only decoder which does not clear internal state before throwing in stream mode (non-EOF throws)
+-  // So the internal state of this decoder can legitimately persist after an error was thrown
++  // This is the only decoder which does not clear internal state when returning an error
++  // But decode() resets the decoder when it throws, so that state does not persist
+   {
+     const d = new TextDecoder('iso-2022-jp', { fatal: true })
+     assert_equals(d.decode(Uint8Array.of(0x7e)), '\x7E')
+     assert_throws_js(TypeError, () => d.decode(u(0x1b, 0x28, 0x4a, 0xff), { stream: true })) // Switch to Roman, error
+-    assert_equals(d.decode(Uint8Array.of(0x7e)), '\u203E')
++    assert_equals(d.decode(Uint8Array.of(0x7e)), '\x7E')
+   }
+ 
+   {
+     const d = new TextDecoder('iso-2022-jp', { fatal: true })
+     assert_equals(d.decode(Uint8Array.of(0x42)), 'B')
+     assert_throws_js(TypeError, () => d.decode(u(0x1b, 0x28, 0x49, 0xff), { stream: true })) // Switch to Katakana, error
+-    assert_equals(d.decode(Uint8Array.of(0x42)), '\uFF82')
++    assert_equals(d.decode(Uint8Array.of(0x42)), 'B')
+   }
+ }, 'fatal stream: iso-2022-jp')
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/encoding/textdecoder-mistakes.any.worker-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/encoding/textdecoder-mistakes.any.worker-expected.txt
+index dce4f0095284a..5d7f8ae9b9cac 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/encoding/textdecoder-mistakes.any.worker-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/encoding/textdecoder-mistakes.any.worker-expected.txt
+@@ -76,7 +76,7 @@ PASS EUC-JP JIS0212 state: 143,162,175,161,161, split at 1
+ PASS EUC-JP JIS0212 state: 143,162,175,161,161, split at 2
+ PASS EUC-JP JIS0212 state: 143,162,175,161,161, split at 3
+ PASS EUC-JP JIS0212 state: 143,162,175,161,161, split at 4
+-FAIL EUC-JP JIS0212 state after a fatal streaming error assert_equals: expected " 　" but got "　"
++PASS EUC-JP JIS0212 state after a fatal streaming error
+ PASS Sticky multibyte state: iso-2022-jp
+ PASS Sticky multibyte state: gb18030
+ PASS Sticky multibyte state: big5
+diff --git a/LayoutTests/platform/glib/imported/w3c/web-platform-tests/encoding/textdecoder-mistakes.any-expected.txt b/LayoutTests/platform/glib/imported/w3c/web-platform-tests/encoding/textdecoder-mistakes.any-expected.txt
+index 5d629fac0b79d..2c20c20eb6abf 100644
+--- a/LayoutTests/platform/glib/imported/w3c/web-platform-tests/encoding/textdecoder-mistakes.any-expected.txt
++++ b/LayoutTests/platform/glib/imported/w3c/web-platform-tests/encoding/textdecoder-mistakes.any-expected.txt
+@@ -76,7 +76,7 @@ PASS EUC-JP JIS0212 state: 143,162,175,161,161, split at 1
+ PASS EUC-JP JIS0212 state: 143,162,175,161,161, split at 2
+ PASS EUC-JP JIS0212 state: 143,162,175,161,161, split at 3
+ PASS EUC-JP JIS0212 state: 143,162,175,161,161, split at 4
+-FAIL EUC-JP JIS0212 state after a fatal streaming error assert_equals: expected " 　" but got "　"
++PASS EUC-JP JIS0212 state after a fatal streaming error
+ PASS Sticky multibyte state: iso-2022-jp
+ PASS Sticky multibyte state: gb18030
+ PASS Sticky multibyte state: big5
+diff --git a/LayoutTests/platform/glib/imported/w3c/web-platform-tests/encoding/textdecoder-mistakes.any.worker-expected.txt b/LayoutTests/platform/glib/imported/w3c/web-platform-tests/encoding/textdecoder-mistakes.any.worker-expected.txt
+index 5d629fac0b79d..2c20c20eb6abf 100644
+--- a/LayoutTests/platform/glib/imported/w3c/web-platform-tests/encoding/textdecoder-mistakes.any.worker-expected.txt
++++ b/LayoutTests/platform/glib/imported/w3c/web-platform-tests/encoding/textdecoder-mistakes.any.worker-expected.txt
+@@ -76,7 +76,7 @@ PASS EUC-JP JIS0212 state: 143,162,175,161,161, split at 1
+ PASS EUC-JP JIS0212 state: 143,162,175,161,161, split at 2
+ PASS EUC-JP JIS0212 state: 143,162,175,161,161, split at 3
+ PASS EUC-JP JIS0212 state: 143,162,175,161,161, split at 4
+-FAIL EUC-JP JIS0212 state after a fatal streaming error assert_equals: expected " 　" but got "　"
++PASS EUC-JP JIS0212 state after a fatal streaming error
+ PASS Sticky multibyte state: iso-2022-jp
+ PASS Sticky multibyte state: gb18030
+ PASS Sticky multibyte state: big5
+diff --git a/LayoutTests/security/decode-buffer-size.html b/LayoutTests/security/decode-buffer-size.html
+index 6ac2466952ae2..5ea0495fc7c57 100644
+--- a/LayoutTests/security/decode-buffer-size.html
++++ b/LayoutTests/security/decode-buffer-size.html
+@@ -5,6 +5,7 @@
+ const decoder = new TextDecoder('utf-8', { fatal: true });
+ decoder.decode(new Uint8Array([0xf0]), {stream: true});
+ try { decoder.decode(new Uint8Array(0xffffffff)) } catch (e) { alert('successfully caught exception ' + e); }
++decoder.decode(new Uint8Array([0xf0]), {stream: true});
+ try { decoder.decode(new Uint8Array(0x7fffffff)) } catch (e) { alert('successfully caught exception ' + e); }
+ 
+ var array = new Uint8Array(0x80000000);
+diff --git a/Source/WebCore/dom/TextDecoder.cpp b/Source/WebCore/dom/TextDecoder.cpp
+index 385cee82ed15d..4617e00ca05e6 100644
+--- a/Source/WebCore/dom/TextDecoder.cpp
++++ b/Source/WebCore/dom/TextDecoder.cpp
+@@ -59,7 +59,7 @@ ExceptionOr<String> TextDecoder::decode(std::optional<BufferSource> input, Decod
+         data = input->span();
+ 
+     if (!m_codec) {
+-        lazyInitialize(m_codec, newTextCodec(m_textEncoding));
++        m_codec = newTextCodec(m_textEncoding);
+         if (!m_options.ignoreBOM)
+             m_codec->stripByteOrderMark();
+     }
+@@ -70,8 +70,10 @@ ExceptionOr<String> TextDecoder::decode(std::optional<BufferSource> input, Decod
+     if (!options.stream && !m_options.ignoreBOM)
+         m_codec->stripByteOrderMark();
+ 
+-    if (sawError && m_options.fatal)
++    if (sawError && m_options.fatal) {
++        m_codec = nullptr;
+         return Exception { ExceptionCode::TypeError };
++    }
+     return result;
+ }
+ 
+diff --git a/Source/WebCore/dom/TextDecoder.h b/Source/WebCore/dom/TextDecoder.h
+index 8c5ca0234e97c..2fbc7d1d62ee5 100644
+--- a/Source/WebCore/dom/TextDecoder.h
++++ b/Source/WebCore/dom/TextDecoder.h
+@@ -60,7 +60,7 @@ class TextDecoder final : public RefCounted<TextDecoder> {
+ 
+     const PAL::TextEncoding m_textEncoding;
+     const Options m_options;
+-    const std::unique_ptr<PAL::TextCodec> m_codec;
++    std::unique_ptr<PAL::TextCodec> m_codec;
+ };
+ 
+ }

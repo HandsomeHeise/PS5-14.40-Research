@@ -1,0 +1,119 @@
+From ce6491a144c1351e04f48ec661e3a1fce2192e3e Mon Sep 17 00:00:00 2001
+From: Antti Koivisto <antti@apple.com>
+Date: Tue, 1 Dec 2026 08:04:05 -0800
+Subject: [PATCH] [SVG] Changing -webkit-text-security on SVG text leaves stale
+ text metrics https://bugs.webkit.org/show_bug.cgi?id=333732 rdar://192343487
+
+Reviewed by Alan Baradlay.
+
+A style change to -webkit-text-security or text-transform rebuilds the rendered
+text through RenderText::updateRenderedText(), which bypasses
+RenderSVGInlineText::setTextInternal(), so the cached text metrics were not
+invalidated. The rebuild starts from the DOM data, so it can also bring back a
+newline the constructor had removed, changing the character count. The stale
+metrics then no longer match the text.
+
+Invalidate the metrics and lay out the text ancestor in setRenderedText(), which
+every rendered text update goes through.
+
+Test: svg/text/text-security-dynamic-change.html
+
+* LayoutTests/svg/text/text-security-dynamic-change-expected.txt: Added.
+* LayoutTests/svg/text/text-security-dynamic-change.html: Added.
+* Source/WebCore/rendering/svg/RenderSVGInlineText.cpp:
+(WebCore::RenderSVGInlineText::setRenderedText):
+
+Canonical link: https://commits.webkit.org/328296@main
+---
+ .../text-security-dynamic-change-expected.txt |  9 ++++
+ .../text/text-security-dynamic-change.html    | 50 +++++++++++++++++++
+ .../rendering/svg/RenderSVGInlineText.cpp     |  3 ++
+ 3 files changed, 62 insertions(+)
+ create mode 100644 LayoutTests/svg/text/text-security-dynamic-change-expected.txt
+ create mode 100644 LayoutTests/svg/text/text-security-dynamic-change.html
+
+diff --git a/LayoutTests/svg/text/text-security-dynamic-change-expected.txt b/LayoutTests/svg/text/text-security-dynamic-change-expected.txt
+new file mode 100644
+index 0000000000000..9ec909e791aa6
+--- /dev/null
++++ b/LayoutTests/svg/text/text-security-dynamic-change-expected.txt
+@@ -0,0 +1,9 @@
++■■■■■
++■■■■■
++Text
++Text
++
++PASS Adding text-security to text with a segment break
++PASS Adding text-security to text without a segment break
++PASS Removing text-security
++
+diff --git a/LayoutTests/svg/text/text-security-dynamic-change.html b/LayoutTests/svg/text/text-security-dynamic-change.html
+new file mode 100644
+index 0000000000000..087c2b5790394
+--- /dev/null
++++ b/LayoutTests/svg/text/text-security-dynamic-change.html
+@@ -0,0 +1,50 @@
++<!DOCTYPE html>
++<title>Changing -webkit-text-security on SVG text updates the text metrics</title>
++<script src="../../resources/testharness.js"></script>
++<script src="../../resources/testharnessreport.js"></script>
++<style>
++.secure { -webkit-text-security: square; }
++</style>
++<svg width="300" height="200" font-size="16">
++<text id="static" class="secure" y="20">
++Text</text>
++<text id="dynamic" y="40">
++Text</text>
++<text id="static-no-break" class="secure" y="60">Text</text>
++<text id="dynamic-no-break" y="80">Text</text>
++</svg>
++<script>
++function assertSameMetrics(element, reference) {
++    const count = reference.getNumberOfChars();
++    assert_equals(element.getNumberOfChars(), count, "number of chars");
++    assert_equals(element.getComputedTextLength(), reference.getComputedTextLength(), "computed text length");
++    for (let i = 0; i < count; ++i) {
++        assert_equals(element.getStartPositionOfChar(i).x, reference.getStartPositionOfChar(i).x, `char ${i} start`);
++        assert_equals(element.getEndPositionOfChar(i).x, reference.getEndPositionOfChar(i).x, `char ${i} end`);
++        assert_equals(element.getRotationOfChar(i), 0, `char ${i} rotation`);
++    }
++    assert_throws_dom("IndexSizeError", () => element.getRotationOfChar(count));
++}
++
++test(() => {
++    const dynamic = document.getElementById("dynamic");
++    dynamic.getComputedTextLength();
++    dynamic.setAttribute("class", "secure");
++    assertSameMetrics(dynamic, document.getElementById("static"));
++}, "Adding text-security to text with a segment break");
++
++test(() => {
++    const dynamic = document.getElementById("dynamic-no-break");
++    dynamic.getComputedTextLength();
++    dynamic.setAttribute("class", "secure");
++    assertSameMetrics(dynamic, document.getElementById("static-no-break"));
++}, "Adding text-security to text without a segment break");
++
++test(() => {
++    const dynamic = document.getElementById("dynamic-no-break");
++    dynamic.removeAttribute("class");
++    const reference = document.getElementById("static-no-break");
++    reference.removeAttribute("class");
++    assertSameMetrics(dynamic, reference);
++}, "Removing text-security");
++</script>
+diff --git a/Source/WebCore/rendering/svg/RenderSVGInlineText.cpp b/Source/WebCore/rendering/svg/RenderSVGInlineText.cpp
+index 428685571a850..7fefcb1ae8759 100644
+--- a/Source/WebCore/rendering/svg/RenderSVGInlineText.cpp
++++ b/Source/WebCore/rendering/svg/RenderSVGInlineText.cpp
+@@ -110,6 +110,9 @@ void RenderSVGInlineText::setTextInternal(const String& newText, bool force)
+ void RenderSVGInlineText::setRenderedText(const String& text)
+ {
+     RenderText::setRenderedText(preservesSegmentBreaks(style()) ? applySVGWhitespaceRules(text, true) : text);
++    m_hasValidTextMetrics = false;
++    if (CheckedPtr textAncestor = RenderSVGText::locateRenderSVGTextAncestor(*this))
++        textAncestor->setNeedsLayout();
+ }
+ 
+ void RenderSVGInlineText::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)

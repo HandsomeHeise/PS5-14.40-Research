@@ -1,0 +1,434 @@
+From 84a5fb8f4815808a6bcccdfa02a3249777070e6f Mon Sep 17 00:00:00 2001
+From: Richard Robinson <richard_robinson2@apple.com>
+Date: Sun, 29 Nov 2026 20:46:19 -0800
+Subject: [PATCH] [Swift] Import WTF::StringView as a non-escapable view
+ https://bugs.webkit.org/show_bug.cgi?id=333469 rdar://193811450
+
+Reviewed by Zak Ridouh.
+
+StringView is marked SWIFT_VIEW, so Swift imports it as a ~Escapable type and checks that a StringView doesn't
+outlive the string it views.
+
+Each initializer and function that returns a StringView needs a lifetime Swift can import, and the Swift versions
+WebKit builds with don't read lifetimes the same way:
+- Swift 6.3 and 6.5 reject StringView(ASCIILiteral), since an initializer can't borrow an argument passed by value.
+  Apple's Swift 6.4 accepts it.
+- Swift 6.5 reads a bound on a view's this as a borrow of that view, so a substring can't outlive the StringView it
+  came from, as it can on Swift 6.3 and 6.4.
+- Swift 6.5 treats StringView as unsafe, since it can't tell what the untyped m_characters points at.
+
+So LIFETIME_BOUND_FOR_SWIFT, LIFETIME_BOUND for Swift alone, bounds the iterators' operator* and the StringView
+accessors of CSSParserToken, CachedLineBreakIteratorFactory and UnlinkedSourceCode. Their results point at what the
+argument points at rather than at the argument, which in C++ the bound would flag as dangling. For Swift 6.5 and
+later, LIFETIME_FOR_SWIFT_6_5 states the lifetime in Swift's terms: copy self for substring(), left(), right() and
+trim(), and immortal for the ASCIILiteral initializer, nullStringView() and emptyStringView(). Earlier versions report
+those as missing, so LIFETIME_BOUND_FOR_SWIFT_BEFORE_6_5 bounds them there instead. __swift__, which Swift's Clang
+importer defines as the compiler's version in Swift 6 mode, chooses between the two. fromLatin1() and the private
+const char* initializer are LIFETIME_BOUND.
+
+StringView is SWIFT_SAFE, and the members that would let safe Swift misuse its characters are SWIFT_UNSAFE:
+toStringWithoutCopying(), createCFStringWithoutCopying() and createNSStringWithoutCopying() return values that don't
+keep the characters alive, and span8() and span16() check is8Bit() only when security assertions are enabled.
+SWIFT_UNSAFE takes full effect from Swift 6.5: Swift 6.4 still generates safe Span overloads of span8() and span16(),
+and for Swift 6.3, whose bridging header lacks SWIFT_UNSAFE, SwiftBridging.h defines it as nothing.
+
+ClangDeclarationImport warnings, such as "its lifetime dependencies must be annotated", become errors from Swift 6.4
+on. Swift 6.3 also warns about headers WebKit can't change, such as the 26.x SDKs' BEDownloads.h and the MSVC C++
+library's <span>.
+
+The CMake ports other than Apple's now build their Swift with the experimental features and memory safety flags the
+Apple ports use, from Swift 6.4 on: with them, Swift 6.3 can't import the MSVC C++ library's std::optional. CMake
+knows the Swift compiler's version only after enable_language(Swift), so the flags that depend on it are added then.
+That also stops adding the deprecated SuppressedAssociatedTypes feature for Swift 6.4 and later, which the previous
+check, run before the version was known, always added.
+
+No change in behavior.
+
+* CMakeLists.txt: Add the Swift flags that depend on the compiler's version right after enabling Swift.
+* Configurations/CommonBase.xcconfig: Treat ClangDeclarationImport warnings as errors, except with the 26.x SDKs.
+* Source/JavaScriptCore/parser/UnlinkedSourceCode.h: Bound view() for Swift.
+* Source/WTF/wtf/Compiler.h:
+  Add LIFETIME_BOUND_FOR_SWIFT, LIFETIME_BOUND for Swift alone, and LIFETIME_FOR_SWIFT_6_5 and
+  LIFETIME_BOUND_FOR_SWIFT_BEFORE_6_5, which state a lifetime in Swift's terms from Swift 6.5 and bound it before.
+* Source/WTF/wtf/text/StringView.h:
+  Default the copy constructor and assignment where lifetimes are not checked, without which Swift won't call
+  methods such as URL::path() safely. Mark the class SWIFT_VIEW and SWIFT_SAFE, and the WithoutCopying functions,
+  span8() and span16() SWIFT_UNSAFE. Give the ASCIILiteral and const char* initializers, fromLatin1(), substring(),
+  left(), right(), trim(), nullStringView(), emptyStringView() and the operator* of the SplitResult and
+  GraphemeClusters iterators lifetimes for Swift.
+* Source/WTF/wtf/text/TextBreakIterator.h: Bound CachedLineBreakIteratorFactory::stringView() for Swift.
+* Source/WebCore/css/parser/CSSParserToken.h: Bound value(), originalText() and unitString() for Swift.
+* Source/cmake/WebKitSwiftFlags.cmake:
+  Add webkit_add_swift_compiler_version_options(), which applies the experimental feature and memory safety flags on
+  the Apple ports and from Swift 6.4 on the others, SuppressedAssociatedTypes before Swift 6.4, and
+  -Werror ClangDeclarationImport from Swift 6.4.
+
+Canonical link: https://commits.webkit.org/328058@main
+---
+ CMakeLists.txt                                |  3 ++
+ Configurations/CommonBase.xcconfig            |  8 ++-
+ .../parser/UnlinkedSourceCode.h               |  2 +-
+ Source/WTF/wtf/Compiler.h                     | 37 +++++++++++++
+ Source/WTF/wtf/text/StringView.h              | 52 +++++++++++++------
+ Source/WTF/wtf/text/TextBreakIterator.h       |  2 +-
+ Source/WebCore/css/parser/CSSParserToken.h    |  6 +--
+ Source/cmake/WebKitSwiftFlags.cmake           | 39 +++++++++-----
+ 8 files changed, 114 insertions(+), 35 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index c0f5ee526746f..c13daebd17b2f 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -37,6 +37,9 @@ if (SWIFT_REQUIRED)
+ 
+     enable_language(Swift)
+ 
++    # Now that CMake knows the Swift compiler's version, add the flags that depend on it.
++    webkit_add_swift_compiler_version_options()
++
+     # CMake knows no implicit include directories for Swift, so the C++ ones
+     # would reach the Clang importer as -I and pull in host headers.
+     if (CMAKE_CROSSCOMPILING)
+diff --git a/Configurations/CommonBase.xcconfig b/Configurations/CommonBase.xcconfig
+index 4ff2e6d94db9f..da2096b23dcdc 100644
+--- a/Configurations/CommonBase.xcconfig
++++ b/Configurations/CommonBase.xcconfig
+@@ -155,6 +155,12 @@ WK_SWIFT_UNUSED_IMPORT_ACCESS_ERROR_FLAGS[sdk=*26.*] = ;
+ WK_SWIFT_DEPRECATED_DECLARATION_ERROR_FLAGS = -Werror DeprecatedDeclaration;
+ WK_SWIFT_DEPRECATED_DECLARATION_ERROR_FLAGS[sdk=*26.*] = ;
+ 
++// Treat ClangDeclarationImport warnings as errors only with SDKs that ship Swift 6.4 or later. Swift 6.3 warns about
++// declarations it can't import, both in WebKit's headers and in headers WebKit can't change, such as the 26.x SDKs'
++// BEDownloads.h.
++WK_SWIFT_CLANG_DECLARATION_IMPORT_ERROR_FLAGS = -Werror ClangDeclarationImport;
++WK_SWIFT_CLANG_DECLARATION_IMPORT_ERROR_FLAGS[sdk=*26.*] = ;
++
+ // Enable the experimental SuppressedAssociatedTypes feature only with SDKs that ship Swift 6.3. Later Swift
+ // versions deprecate it in favor of SE-503, which SuppressedAssociatedTypesWithDefaults enables.
+ WK_SWIFT_SUPPRESSED_ASSOCIATED_TYPES_FLAGS = ;
+@@ -168,6 +174,6 @@ WK_SWIFT_CLANG_DEPLOYMENT_TARGET_macosx = -clang-target $(CURRENT_ARCH)-apple-ma
+ 
+ // rdar://170129992: remove -track-system-dependencies when resolved
+ // FIXME(rdar://189511928, rdar://189512247): remove -disable-round-trip-debug-types when both are resolved
+-OTHER_SWIFT_FLAGS = $(inherited) $(WK_AVAILABILITY_OVERLAY_SWIFT_FLAGS) -Xcc -fvisibility=hidden -Werror ExistentialAny -Werror NoUseUnstructuredThrowingTask -Werror NoUsage -Werror UnnecessaryEffectMarker $(WK_SWIFT_VARIABLE_NEVER_MUTATED_ERROR_FLAGS) $(WK_SWIFT_UNUSED_IMPORT_ACCESS_ERROR_FLAGS) $(WK_SWIFT_DEPRECATED_DECLARATION_ERROR_FLAGS) -enable-upcoming-feature ExistentialAny $(WK_SWIFT_MEMORY_SAFETY_FLAGS) $(WK_SWIFT_MEMORY_SAFETY_ERROR_FLAGS) $(WK_SWIFT_CLANG_DEPLOYMENT_TARGET) $(WK_SANITIZER_OTHER_SWIFT_FLAGS) -enable-upcoming-feature InternalImportsByDefault -enable-upcoming-feature MemberImportVisibility -enable-upcoming-feature NonisolatedNonsendingByDefault -track-system-dependencies -enable-experimental-feature ImportCxxMembersLazily $(WK_SWIFT_SUPPRESSED_ASSOCIATED_TYPES_FLAGS) -enable-experimental-feature SuppressedAssociatedTypesWithDefaults -enable-experimental-feature ForeignReferenceTypeInheritance -Xfrontend -disable-round-trip-debug-types -enable-experimental-feature SafeInteropWrappers;
++OTHER_SWIFT_FLAGS = $(inherited) $(WK_AVAILABILITY_OVERLAY_SWIFT_FLAGS) -Xcc -fvisibility=hidden -Werror ExistentialAny -Werror NoUseUnstructuredThrowingTask -Werror NoUsage -Werror UnnecessaryEffectMarker $(WK_SWIFT_VARIABLE_NEVER_MUTATED_ERROR_FLAGS) $(WK_SWIFT_UNUSED_IMPORT_ACCESS_ERROR_FLAGS) $(WK_SWIFT_DEPRECATED_DECLARATION_ERROR_FLAGS) $(WK_SWIFT_CLANG_DECLARATION_IMPORT_ERROR_FLAGS) -enable-upcoming-feature ExistentialAny $(WK_SWIFT_MEMORY_SAFETY_FLAGS) $(WK_SWIFT_MEMORY_SAFETY_ERROR_FLAGS) $(WK_SWIFT_CLANG_DEPLOYMENT_TARGET) $(WK_SANITIZER_OTHER_SWIFT_FLAGS) -enable-upcoming-feature InternalImportsByDefault -enable-upcoming-feature MemberImportVisibility -enable-upcoming-feature NonisolatedNonsendingByDefault -track-system-dependencies -enable-experimental-feature ImportCxxMembersLazily $(WK_SWIFT_SUPPRESSED_ASSOCIATED_TYPES_FLAGS) -enable-experimental-feature SuppressedAssociatedTypesWithDefaults -enable-experimental-feature ForeignReferenceTypeInheritance -Xfrontend -disable-round-trip-debug-types -enable-experimental-feature SafeInteropWrappers;
+ 
+ OTHER_LIBTOOLFLAGS = -no_warning_for_no_symbols;
+diff --git a/Source/JavaScriptCore/parser/UnlinkedSourceCode.h b/Source/JavaScriptCore/parser/UnlinkedSourceCode.h
+index d5e3c9017437e..497a699b165f1 100644
+--- a/Source/JavaScriptCore/parser/UnlinkedSourceCode.h
++++ b/Source/JavaScriptCore/parser/UnlinkedSourceCode.h
+@@ -85,7 +85,7 @@ namespace JSC {
+             return m_provider->hash();
+         }
+ 
+-        StringView view() const
++        StringView view() const LIFETIME_BOUND_FOR_SWIFT
+         {
+             if (!m_provider)
+                 return StringView();
+diff --git a/Source/WTF/wtf/Compiler.h b/Source/WTF/wtf/Compiler.h
+index 5bf855b03fbf6..5024db8675579 100644
+--- a/Source/WTF/wtf/Compiler.h
++++ b/Source/WTF/wtf/Compiler.h
+@@ -708,6 +708,43 @@
+ #endif
+ #endif
+ 
++/* LIFETIME_BOUND_FOR_SWIFT */
++/* LIFETIME_BOUND for Swift alone, which needs a lifetime on each initializer and function that returns a SWIFT_VIEW
++   type, where the result points at what the argument points at rather than at the argument: an iterator's element,
++   or the string a view's substring comes from. In C++ the bound would tie the result to the argument itself, so
++   clang would flag a view of a temporary, parameter or local as dangling. Swift reads it as a borrow of the argument,
++   except that Swift 6.3 and 6.4 read it on the this of a SWIFT_VIEW type as a copy of that view's lifetime. */
++
++#if !defined(LIFETIME_BOUND_FOR_SWIFT)
++#if defined(__swift__)
++#define LIFETIME_BOUND_FOR_SWIFT LIFETIME_BOUND
++#else
++#define LIFETIME_BOUND_FOR_SWIFT
++#endif
++#endif
++
++/* LIFETIME_FOR_SWIFT_6_5, LIFETIME_BOUND_FOR_SWIFT_BEFORE_6_5 */
++/* LIFETIME_FOR_SWIFT_6_5(copy self) or LIFETIME_FOR_SWIFT_6_5(immortal) states a lifetime in Swift's own terms,
++   which only Swift 6.5 and later read on a C++ declaration. Earlier versions report it as missing, so pair it with
++   LIFETIME_BOUND_FOR_SWIFT_BEFORE_6_5 where they need a bound instead. __swift__ is the language version Swift's
++   Clang importer defines, which in Swift 6 mode is the compiler's version. */
++// FIXME: Use LIFETIME_FOR_SWIFT_6_5 alone once WebKit no longer builds its Swift with Swift 6.4 or earlier.
++
++#if !defined(LIFETIME_FOR_SWIFT_6_5) && !defined(LIFETIME_BOUND_FOR_SWIFT_BEFORE_6_5)
++#if defined(__swift__)
++#if __swift__ >= 60500
++#define LIFETIME_FOR_SWIFT_6_5(...) __attribute__((swift_attr("@_lifetime(" #__VA_ARGS__ ")")))
++#define LIFETIME_BOUND_FOR_SWIFT_BEFORE_6_5
++#else
++#define LIFETIME_FOR_SWIFT_6_5(...)
++#define LIFETIME_BOUND_FOR_SWIFT_BEFORE_6_5 LIFETIME_BOUND
++#endif
++#else
++#define LIFETIME_FOR_SWIFT_6_5(...)
++#define LIFETIME_BOUND_FOR_SWIFT_BEFORE_6_5
++#endif
++#endif
++
+ /* NO_UNIQUE_ADDRESS */
+ 
+ #if !defined(NO_UNIQUE_ADDRESS)
+diff --git a/Source/WTF/wtf/text/StringView.h b/Source/WTF/wtf/text/StringView.h
+index 67dfd88c834fd..bfc725cfca4db 100644
+--- a/Source/WTF/wtf/text/StringView.h
++++ b/Source/WTF/wtf/text/StringView.h
+@@ -29,6 +29,7 @@
+ #include <unicode/utypes.h>
+ #include <wtf/Forward.h>
+ #include <wtf/RetainPtr.h>
++#include <wtf/SwiftBridging.h>
+ #include <wtf/Vector.h>
+ #include <wtf/text/CString.h>
+ #include <wtf/text/ConversionMode.h>
+@@ -50,8 +51,12 @@ class AdaptiveStringSearcherTables;
+ template<typename T> class ValueOrReference;
+ 
+ // StringView is a non-owning reference to a string, similar to the proposed std::string_view.
++// SWIFT_SAFE because Swift 6.5 can't tell what the untyped m_characters points at, so it would treat every StringView
++// as unsafe. SWIFT_VIEW keeps a StringView from outliving its characters, except through a StringView& parameter,
++// whose lifetime Swift doesn't check. Members that hand out the characters without that protection, or read them
++// without checking is8Bit(), are SWIFT_UNSAFE.
+ 
+-class WTF_VIEW_TYPE StringView final {
++class WTF_VIEW_TYPE SWIFT_VIEW SWIFT_SAFE StringView final {
+     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(StringView);
+ public:
+     StringView();
+@@ -61,6 +66,13 @@ class WTF_VIEW_TYPE StringView final {
+     StringView(const StringView&);
+     NODELETE StringView& operator=(StringView&&);
+     StringView& operator=(const StringView&);
++#else
++    // FIXME: (rdar://193741772) Swift counts a class that declares a copy constructor as owning what it points at, and
++    // takes a method that returns a class that doesn't, from one that does, for an unsafe projection: Swift 6.3 and 6.4
++    // drop it and Swift 6.5 requires unsafe, despite SWIFT_VIEW and LIFETIME_BOUND. Declaring the copy operations,
++    // though StringView owns nothing, keeps methods such as URL::path() safe.
++    StringView(const StringView&) = default;
++    StringView& operator=(const StringView&) = default;
+ #endif
+ 
+     StringView(const AtomString& string LIFETIME_BOUND);
+@@ -72,10 +84,10 @@ class WTF_VIEW_TYPE StringView final {
+     StringView(std::span<const char16_t> span LIFETIME_BOUND);
+     StringView(std::span<const char> span LIFETIME_BOUND); // FIXME: Consider dropping this overload. Callers should pass Latin1Character/char16_t instead.
+     StringView(const void* string LIFETIME_BOUND, unsigned length, bool is8bit);
+-    StringView(ASCIILiteral);
++    StringView(ASCIILiteral literal LIFETIME_BOUND_FOR_SWIFT_BEFORE_6_5) LIFETIME_FOR_SWIFT_6_5(immortal);
+     StringView(const ASCIICString& string LIFETIME_BOUND);
+ 
+-    ALWAYS_INLINE static StringView fromLatin1(const char* characters) { return StringView { characters }; }
++    ALWAYS_INLINE static StringView fromLatin1(const char* characters LIFETIME_BOUND) { return StringView { characters }; }
+ 
+     unsigned length() const;
+     bool isEmpty() const;
+@@ -102,8 +114,9 @@ class WTF_VIEW_TYPE StringView final {
+     unsigned sizeInBytes() const;
+ 
+     const void* rawCharacters() const LIFETIME_BOUND { return m_characters; }
+-    std::span<const Latin1Character> span8() const LIFETIME_BOUND;
+-    std::span<const char16_t> span16() const LIFETIME_BOUND;
++    // SWIFT_UNSAFE because these check is8Bit() only when security assertions are enabled.
++    SWIFT_UNSAFE std::span<const Latin1Character> span8() const LIFETIME_BOUND;
++    SWIFT_UNSAFE std::span<const char16_t> span16() const LIFETIME_BOUND;
+     std::span<const char16_t> unsafeSpan16() const { return span16(); }
+     template<typename CharacterType> std::span<const CharacterType> span() const LIFETIME_BOUND;
+ 
+@@ -112,20 +125,21 @@ class WTF_VIEW_TYPE StringView final {
+     bool containsOnlyASCII() const;
+ 
+     String toString() const;
+-    String toStringWithoutCopying() const;
++    // SWIFT_UNSAFE because what the WithoutCopying functions return doesn't keep the characters alive.
++    SWIFT_UNSAFE String toStringWithoutCopying() const;
+     AtomString toAtomString() const;
+     AtomString toExistingAtomString() const;
+ 
+ #if USE(CF)
+     // These functions convert null strings to empty strings.
+     WTF_EXPORT_PRIVATE RetainPtr<CFStringRef> createCFString() const;
+-    WTF_EXPORT_PRIVATE RetainPtr<CFStringRef> createCFStringWithoutCopying() const;
++    WTF_EXPORT_PRIVATE SWIFT_UNSAFE RetainPtr<CFStringRef> createCFStringWithoutCopying() const;
+ #endif
+ 
+ #ifdef __OBJC__
+     // These functions convert null strings to empty strings.
+     WTF_EXPORT_PRIVATE RetainPtr<NSString> createNSString() const;
+-    WTF_EXPORT_PRIVATE RetainPtr<NSString> createNSStringWithoutCopying() const;
++    WTF_EXPORT_PRIVATE SWIFT_UNSAFE RetainPtr<NSString> createNSStringWithoutCopying() const;
+ #endif
+ 
+     WTF_EXPORT_PRIVATE ASCIICString ascii() const;
+@@ -145,11 +159,11 @@ class WTF_VIEW_TYPE StringView final {
+     WTF_EXPORT_PRIVATE void getCharactersWithASCIICase(CaseConvertType, std::span<Latin1Character>) const;
+     WTF_EXPORT_PRIVATE void getCharactersWithASCIICase(CaseConvertType, std::span<char16_t>) const;
+ 
+-    StringView substring(unsigned start, unsigned length = std::numeric_limits<unsigned>::max()) const;
+-    StringView left(unsigned length) const { return substring(0, length); }
+-    StringView right(unsigned length) const { return substring(this->length() - length, length); }
++    StringView substring(unsigned start, unsigned length = std::numeric_limits<unsigned>::max()) const LIFETIME_BOUND_FOR_SWIFT_BEFORE_6_5 LIFETIME_FOR_SWIFT_6_5(copy self);
++    StringView left(unsigned length) const LIFETIME_BOUND_FOR_SWIFT_BEFORE_6_5 LIFETIME_FOR_SWIFT_6_5(copy self) { return substring(0, length); }
++    StringView right(unsigned length) const LIFETIME_BOUND_FOR_SWIFT_BEFORE_6_5 LIFETIME_FOR_SWIFT_6_5(copy self) { return substring(this->length() - length, length); }
+ 
+-    StringView trim(CodeUnitMatchFunction) const;
++    StringView trim(CodeUnitMatchFunction) const LIFETIME_BOUND_FOR_SWIFT_BEFORE_6_5 LIFETIME_FOR_SWIFT_6_5(copy self);
+ 
+     class SplitResult;
+     SplitResult split(char16_t) const;
+@@ -216,7 +230,7 @@ class WTF_VIEW_TYPE StringView final {
+ 
+ private:
+     // Clients should use StringView(ASCIILiteral) or StringView::fromLatin1() instead.
+-    explicit StringView(const char*);
++    explicit StringView(const char* characters LIFETIME_BOUND);
+ 
+     friend bool equal(StringView, StringView);
+     friend bool equal(StringView, StringView, unsigned length);
+@@ -258,6 +272,10 @@ class WTF_VIEW_TYPE StringView final {
+ #endif
+ };
+ 
++#if !CHECK_STRINGVIEW_LIFETIME
++static_assert(std::is_trivially_copyable_v<StringView>);
++#endif
++
+ template<typename CharacterType, size_t inlineCapacity> void append(Vector<CharacterType, inlineCapacity>&, StringView);
+ 
+ bool equal(StringView, StringView);
+@@ -287,8 +305,8 @@ WTF_EXPORT_PRIVATE String normalizedNFC(const String&);
+ 
+ WTF_EXPORT_PRIVATE Vector<uint8_t> utf8Bytes(StringView);
+ 
+-inline StringView nullStringView() { return { }; }
+-inline StringView emptyStringView() { return ""_span; }
++LIFETIME_FOR_SWIFT_6_5(immortal) inline StringView nullStringView() { return { }; }
++LIFETIME_FOR_SWIFT_6_5(immortal) inline StringView emptyStringView() { return ""_span; }
+ 
+ NODELETE WTF_EXPORT_PRIVATE std::strong_ordering codePointCompare(StringView, StringView);
+ NODELETE inline bool codePointCompareLessThan(StringView a, StringView b)
+@@ -940,7 +958,7 @@ class StringView::SplitResult::Iterator {
+     using pointer = value_type*;
+     using reference = value_type&;
+ 
+-    NODELETE StringView operator*() const;
++    NODELETE StringView operator*() const LIFETIME_BOUND_FOR_SWIFT;
+ 
+     NODELETE WTF_EXPORT_PRIVATE Iterator& operator++();
+ 
+@@ -973,7 +991,7 @@ class StringView::GraphemeClusters::Iterator {
+     Iterator& operator=(const Iterator&) = delete;
+     Iterator& operator=(Iterator&&) = delete;
+ 
+-    NODELETE WTF_EXPORT_PRIVATE StringView operator*() const;
++    NODELETE WTF_EXPORT_PRIVATE StringView operator*() const LIFETIME_BOUND_FOR_SWIFT;
+     WTF_EXPORT_PRIVATE Iterator& operator++();
+ 
+     NODELETE WTF_EXPORT_PRIVATE bool operator==(const Iterator&) const;
+diff --git a/Source/WTF/wtf/text/TextBreakIterator.h b/Source/WTF/wtf/text/TextBreakIterator.h
+index f512a07763ce6..7bf09c0c0c5c6 100644
+--- a/Source/WTF/wtf/text/TextBreakIterator.h
++++ b/Source/WTF/wtf/text/TextBreakIterator.h
+@@ -303,7 +303,7 @@ class CachedLineBreakIteratorFactory {
+     {
+     }
+ 
+-    StringView stringView() const { return m_stringView; }
++    StringView stringView() const LIFETIME_BOUND_FOR_SWIFT { return m_stringView; }
+     TextBreakIterator::LineMode::Behavior mode() const { return m_mode; }
+     TextBreakIterator::ContentAnalysis contentAnalysis() const { return m_contentAnalysis; }
+ 
+diff --git a/Source/WebCore/css/parser/CSSParserToken.h b/Source/WebCore/css/parser/CSSParserToken.h
+index b418fec4defb9..dd8b1da799d18 100644
+--- a/Source/WebCore/css/parser/CSSParserToken.h
++++ b/Source/WebCore/css/parser/CSSParserToken.h
+@@ -120,17 +120,17 @@ class CSSParserToken {
+     NODELETE void convertToPercentage();
+ 
+     CSSParserTokenType type() const { return static_cast<CSSParserTokenType>(m_type); }
+-    StringView value() const { return { m_valueDataCharRaw, m_valueLength, m_valueIs8Bit }; }
++    StringView value() const LIFETIME_BOUND_FOR_SWIFT { return { m_valueDataCharRaw, m_valueLength, m_valueIs8Bit }; }
+ 
+     NODELETE char16_t delimiter() const;
+     NODELETE NumericSign numericSign() const;
+     NODELETE NumericValueType numericValueType() const;
+     NODELETE double numericValue() const;
+-    NODELETE StringView originalText() const;
++    NODELETE StringView originalText() const LIFETIME_BOUND_FOR_SWIFT;
+     HashTokenType getHashTokenType() const { ASSERT(m_type == HashToken); return m_hashTokenType; }
+     BlockType getBlockType() const { return static_cast<BlockType>(m_blockType); }
+     CSSUnitType unitType() const { return static_cast<CSSUnitType>(m_unit); }
+-    NODELETE StringView unitString() const;
++    NODELETE StringView unitString() const LIFETIME_BOUND_FOR_SWIFT;
+     CSSValueID id() const;
+     CSSValueID functionId() const;
+ 
+diff --git a/Source/cmake/WebKitSwiftFlags.cmake b/Source/cmake/WebKitSwiftFlags.cmake
+index 8847f1cb898b1..f64446bfd43d6 100644
+--- a/Source/cmake/WebKitSwiftFlags.cmake
++++ b/Source/cmake/WebKitSwiftFlags.cmake
+@@ -130,13 +130,6 @@ set(WEBKIT_SWIFT_EXPERIMENTAL_FEATURE_FLAGS
+     "-enable-experimental-feature SuppressedAssociatedTypesWithDefaults"
+ )
+ 
+-# Enable the experimental SuppressedAssociatedTypes feature only before Swift 6.4, as CommonBase.xcconfig does for
+-# the 26.x SDKs. Later Swift versions deprecate it in favor of SE-503, which
+-# SuppressedAssociatedTypesWithDefaults enables.
+-if (CMAKE_Swift_COMPILER_VERSION VERSION_LESS 6.4)
+-    list(APPEND WEBKIT_SWIFT_EXPERIMENTAL_FEATURE_FLAGS "-enable-experimental-feature SuppressedAssociatedTypes")
+-endif ()
+-
+ set(WEBKIT_SWIFT_MEMORY_SAFETY_FLAGS
+     "-enable-experimental-feature ImportNonPublicCxxMembers"
+     "-enable-experimental-feature LifetimeDependence"
+@@ -204,6 +197,33 @@ webkit_add_swift_options(
+     ${WEBKIT_SWIFT_DEBUG_INFO_FLAGS}
+ )
+ 
++# Applies the flags that depend on the Swift compiler's version. CMake knows the version only after
++# enable_language(Swift), which CMakeLists.txt calls after including this file, so it calls this function right after.
++function(webkit_add_swift_compiler_version_options)
++    # The Apple ports always use the experimental features and memory safety flags, as Xcode does. Other ports use
++    # them from Swift 6.4: with them, Swift 6.3 can't import the MSVC C++ library's std::optional on Windows.
++    if (APPLE OR CMAKE_Swift_COMPILER_VERSION VERSION_GREATER_EQUAL 6.4)
++        webkit_add_swift_options(
++            ${WEBKIT_SWIFT_EXPERIMENTAL_FEATURE_FLAGS}
++            ${WEBKIT_SWIFT_MEMORY_SAFETY_FLAGS}
++        )
++
++        # Enable the experimental SuppressedAssociatedTypes feature only before Swift 6.4, as CommonBase.xcconfig
++        # does for the 26.x SDKs. Later Swift versions deprecate it in favor of SE-503, which
++        # SuppressedAssociatedTypesWithDefaults enables.
++        if (CMAKE_Swift_COMPILER_VERSION VERSION_LESS 6.4)
++            webkit_add_swift_options("-enable-experimental-feature SuppressedAssociatedTypes")
++        endif ()
++    endif ()
++
++    # Treat ClangDeclarationImport warnings as errors only from Swift 6.4, as CommonBase.xcconfig does for SDKs that
++    # ship it. Swift 6.3 warns about declarations it can't import in headers WebKit can't change, such as the MSVC C++
++    # library's <span>.
++    if (CMAKE_Swift_COMPILER_VERSION VERSION_GREATER_EQUAL 6.4)
++        webkit_add_swift_options("-Werror ClangDeclarationImport")
++    endif ()
++endfunction()
++
+ webkit_add_swift_options(
+     "-module-cache-path ${CMAKE_BINARY_DIR}/SwiftModuleCache"
+     # Needed because WebKit's modules are marked [system].
+@@ -219,11 +239,6 @@ if (CMAKE_GENERATOR STREQUAL "Ninja")
+ endif ()
+ 
+ if (APPLE)
+-    webkit_add_swift_options(
+-        ${WEBKIT_SWIFT_EXPERIMENTAL_FEATURE_FLAGS}
+-        ${WEBKIT_SWIFT_MEMORY_SAFETY_FLAGS}
+-    )
+-
+     webkit_add_swift_options(
+         -explicit-module-build
+         # Reuse the previous build's dependency scan, revalidated against its

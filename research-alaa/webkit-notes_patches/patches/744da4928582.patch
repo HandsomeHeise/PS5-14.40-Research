@@ -1,0 +1,865 @@
+From 744da492858226549bda4e1092030903f172f3cf Mon Sep 17 00:00:00 2001
+From: Mark Lam <mark.lam@apple.com>
+Date: Thu, 19 Nov 2026 12:36:12 -0800
+Subject: [PATCH] Fix mya and testLibJSCTools entitlements.
+ https://bugs.webkit.org/show_bug.cgi?id=330471 rdar://192081526
+
+Reviewed by Vassili Bykov.
+
+This also means fixing JSC.xcconfig and TestExecutable.xcconfig based on Justin Michaud's
+work in https://bugs.webkit.org/show_bug.cgi?id=325093.  On public SDK builds, Xcode was
+adding a separate entitlement file that replaces the one we generated.  This is not the
+behavior we want, and it is now fixed.
+
+Also added a Corpse::Symbol negative test to verify that absent symbols do fail a lookup.
+To achieve this, we add a testLibJSCToolsHelper target that deliberately does not link
+against WTF nor JavaScriptCore.  As a result, the test expects that we'll not find the
+`g_config` symbol in it.
+
+We ensure that the following entitlements are installed properly:
+1. On macOS, testLibJSCToolsHelper should have the com.apple.security.get-task-allow
+   entitlement, because its sole purpose is to be a debuggee.
+2. On iOS, mya and testLibJSCTools should have the com.apple.system-task-ports.read
+   Internal SDK only entitlement because they serve as Internal debugging tools.
+3. On iOS, testLibJSCToolsHelper should have the get-task-allow entitlement because its
+   sole purpose is to be a debuggee.  get-task-allow is the iOS equivalent of
+   com.apple.security.get-task-allow.
+
+Additional changes:
+4. In Corpse::Process::attach(), for internal SDK builds, we switch to using
+   `task_read_for_pid` instead of `task_for_pid`.  `task_read_for_pid` is more
+   restricted (grants read-only access), and is the exact fit for purpose.
+   Unfortunately, it's not available for public SDKs.  So, we'll stick with
+   `task_for_pid` for the public SDK build.
+
+5. Also refactored killChild() out of CorpseProcessTest.cpp to
+   LibJSCToolsTestUtilities.cpp so that it can also be used in the new test.
+
+6. Also adjusted a leak and double free test in CorpseProcessTest to accommodate our
+   adopting task_read_for_pid for Internal SDK builds.  Public SDK builds still use
+   task_for_pid.
+
+   The test logic was based on ref counts on task port names (an integer ID similar to a
+   file descriptor). Previously, Corpse::Process::attach used task_for_pid on the test
+   process itself.  As a result, the name's refCount never decrements to 0 for the self
+   process.  With the switch to task_read_for_pid, we're getting the name for a different
+   read-only port.  As a result, without any change, the tested name can have its refCount
+   decremented to 0 in the middle of the test.  To fix this, we simply create an "anchor"
+   Corpse::Process up front which keeps the name alive (refCount is at least 1 now).  The
+   subsequent tested Corpse::Process' request for a name will get the same name (and hence,
+   the same refCount counter), and this satisfies the assumptions of the original test logic.
+
+   Also added some clarifying comments (and error string prefixes) to document the intent
+   of the test.
+
+New test added in testSymbol() in CorpseSymbolTest.cpp.
+
+* Source/JavaScriptCore/Configurations/JSC.xcconfig:
+* Source/JavaScriptCore/Configurations/TestExecutable.xcconfig:
+* Source/JavaScriptCore/Configurations/TestLibJSCToolsHelper.xcconfig: Added.
+* Source/JavaScriptCore/JavaScriptCore.xcodeproj/project.pbxproj:
+* Source/JavaScriptCore/Scripts/process-entitlements.sh:
+* Source/JavaScriptCore/corpse/CorpseProcess.cpp:
+(JSC::Corpse::Process::attach):
+* Source/JavaScriptCore/corpse/tests/CorpseProcessTest.cpp:
+(JSCToolsTest::testProcess):
+* Source/JavaScriptCore/corpse/tests/CorpseSymbolTest.cpp:
+(JSCToolsTest::helperPath):
+(JSCToolsTest::spawnChildWithoutJavaScriptCore):
+(JSCToolsTest::testSymbol):
+* Source/JavaScriptCore/corpse/tests/LibJSCToolsTestUtilities.cpp:
+(JSCToolsTest::killChild):
+* Source/JavaScriptCore/corpse/tests/LibJSCToolsTestUtilities.h:
+* Source/JavaScriptCore/corpse/tests/testLibJSCToolsHelper.cpp: Added.
+(main):
+* Source/JavaScriptCore/shell/CMakeLists.txt:
+* Source/JavaScriptCore/shell/PlatformCocoa.cmake:
+
+Canonical link: https://commits.webkit.org/327339@main
+---
+ .../Configurations/JSC.xcconfig               |   5 +
+ .../Configurations/TestExecutable.xcconfig    |   5 +
+ .../TestLibJSCToolsHelper.xcconfig            |  29 ++++
+ .../JavaScriptCore.xcodeproj/project.pbxproj  | 129 ++++++++++++++++++
+ .../Scripts/process-entitlements.sh           |  20 +++
+ .../JavaScriptCore/corpse/CorpseProcess.cpp   |   8 ++
+ .../corpse/tests/CorpseProcessTest.cpp        |  92 ++++++++-----
+ .../corpse/tests/CorpseSymbolTest.cpp         |  82 +++++++++++
+ .../corpse/tests/LibJSCToolsTestUtilities.cpp |  10 ++
+ .../corpse/tests/LibJSCToolsTestUtilities.h   |   5 +
+ .../corpse/tests/testLibJSCToolsHelper.cpp    |  42 ++++++
+ Source/JavaScriptCore/shell/CMakeLists.txt    |   6 +
+ .../JavaScriptCore/shell/PlatformCocoa.cmake  |   1 +
+ 13 files changed, 398 insertions(+), 36 deletions(-)
+ create mode 100644 Source/JavaScriptCore/Configurations/TestLibJSCToolsHelper.xcconfig
+ create mode 100644 Source/JavaScriptCore/corpse/tests/testLibJSCToolsHelper.cpp
+
+diff --git a/Source/JavaScriptCore/Configurations/JSC.xcconfig b/Source/JavaScriptCore/Configurations/JSC.xcconfig
+index 48ea6dd500cc7..57602d0d79709 100644
+--- a/Source/JavaScriptCore/Configurations/JSC.xcconfig
++++ b/Source/JavaScriptCore/Configurations/JSC.xcconfig
+@@ -44,6 +44,11 @@ CODE_SIGN_INJECT_BASE_ENTITLEMENTS[sdk=macosx*] = NO;
+ OTHER_CODE_SIGN_FLAGS[sdk=iphone*] = -i com.apple.jsc --entitlements ${WK_PROCESSED_XCENT_FILE};
+ OTHER_CODE_SIGN_FLAGS[sdk=macosx*] = --entitlements ${WK_PROCESSED_XCENT_FILE};
+ 
++ENTITLEMENTS_REQUIRED = $(ENTITLEMENTS_REQUIRED_USE_INTERNAL_SDK_$(USE_INTERNAL_SDK));
++ENTITLEMENTS_REQUIRED_USE_INTERNAL_SDK_ = NO;
++ENTITLEMENTS_REQUIRED_USE_INTERNAL_SDK_NO = NO;
++ENTITLEMENTS_REQUIRED_USE_INTERNAL_SDK_YES = $(ENTITLEMENTS_REQUIRED);
++
+ // Explicitly add the PrivateHeaders directory to the search path so that generated header files can be found in production builds.
+ HEADER_SEARCH_PATHS = "$(JAVASCRIPTCORE_FRAMEWORKS_DIR)/JavaScriptCore.framework/PrivateHeaders" $(inherited);
+ HEADER_SEARCH_PATHS = "${BUILT_PRODUCTS_DIR}/DerivedSources/JavaScriptCore" $(HEADER_SEARCH_PATHS);
+diff --git a/Source/JavaScriptCore/Configurations/TestExecutable.xcconfig b/Source/JavaScriptCore/Configurations/TestExecutable.xcconfig
+index b88bce8a35ca3..c84134553ffcd 100644
+--- a/Source/JavaScriptCore/Configurations/TestExecutable.xcconfig
++++ b/Source/JavaScriptCore/Configurations/TestExecutable.xcconfig
+@@ -32,6 +32,11 @@ CODE_SIGN_INJECT_BASE_ENTITLEMENTS[sdk=macosx*] = NO;
+ OTHER_CODE_SIGN_FLAGS[sdk=iphone*] = -i com.apple.jsc --entitlements ${WK_PROCESSED_XCENT_FILE};
+ OTHER_CODE_SIGN_FLAGS[sdk=macosx*] = --entitlements ${WK_PROCESSED_XCENT_FILE};
+ 
++ENTITLEMENTS_REQUIRED = $(ENTITLEMENTS_REQUIRED_USE_INTERNAL_SDK_$(USE_INTERNAL_SDK));
++ENTITLEMENTS_REQUIRED_USE_INTERNAL_SDK_ = NO;
++ENTITLEMENTS_REQUIRED_USE_INTERNAL_SDK_NO = NO;
++ENTITLEMENTS_REQUIRED_USE_INTERNAL_SDK_YES = $(ENTITLEMENTS_REQUIRED);
++
+ SKIP_INSTALL = $(SKIP_INSTALL_$(FORCE_TOOL_INSTALL));
+ SKIP_INSTALL_ = YES;
+ SKIP_INSTALL_NO = YES;
+diff --git a/Source/JavaScriptCore/Configurations/TestLibJSCToolsHelper.xcconfig b/Source/JavaScriptCore/Configurations/TestLibJSCToolsHelper.xcconfig
+new file mode 100644
+index 0000000000000..123cb7cfeefc7
+--- /dev/null
++++ b/Source/JavaScriptCore/Configurations/TestLibJSCToolsHelper.xcconfig
+@@ -0,0 +1,29 @@
++// Copyright (C) 2026 Apple Inc. All rights reserved.
++//
++// Redistribution and use in source and binary forms, with or without
++// modification, are permitted provided that the following conditions
++// are met:
++// 1. Redistributions of source code must retain the above copyright
++//    notice, this list of conditions and the following disclaimer.
++// 2. Redistributions in binary form must reproduce the above copyright
++//    notice, this list of conditions and the following disclaimer in the
++//    documentation and/or other materials provided with the distribution.
++//
++// THIS SOFTWARE IS PROVIDED BY APPLE INC. ``AS IS'' AND ANY
++// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++// PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL APPLE INC. OR
++// CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++// EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++// PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
++// PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
++// OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++
++// The attach target testLibJSCTools spawns. It must link neither WTF nor JavaScriptCore,
++// so nothing is added to the link beyond what TestExecutable.xcconfig provides.
++
++#include "TestExecutable.xcconfig"
++
++EXCLUDED_SOURCE_FILE_NAMES = $(WK_JAVASCRIPTCORE_TOOLS_EXCLUDED_SOURCE_FILE_NAMES);
+diff --git a/Source/JavaScriptCore/JavaScriptCore.xcodeproj/project.pbxproj b/Source/JavaScriptCore/JavaScriptCore.xcodeproj/project.pbxproj
+index ceb968ad415ab..8f50469c77d26 100644
+--- a/Source/JavaScriptCore/JavaScriptCore.xcodeproj/project.pbxproj
++++ b/Source/JavaScriptCore/JavaScriptCore.xcodeproj/project.pbxproj
+@@ -1854,6 +1854,7 @@
+ 		7E83C40D17D785F3003DC41B /* CorpseSnapshotTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7E83C40617D785F3003DC41B /* CorpseSnapshotTest.cpp */; };
+ 		7E83C40E17D785F3003DC41B /* CorpseSymbolTest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7E83C40817D785F3003DC41B /* CorpseSymbolTest.cpp */; };
+ 		7E83C40A17D785F3003DC41B /* testLibJSCTools.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7E83C40017D785F3003DC41B /* testLibJSCTools.cpp */; };
++		FD724E7CFA59100B7F427C3A /* testLibJSCToolsHelper.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5E90780EAB0181B560FB706B /* testLibJSCToolsHelper.cpp */; };
+ 		7E83C43717D785F3003DC41B /* CorpseExportsTrie.h in Headers */ = {isa = PBXBuildFile; fileRef = 7E83C43517D785F3003DC41B /* CorpseExportsTrie.h */; settings = {ATTRIBUTES = (Private, ); }; };
+ 		56C6C2B7EBDCC63B6ECEA9AD /* CorpseThread.h in Headers */ = {isa = PBXBuildFile; fileRef = 211E3D6CA97F31CEB385A75A /* CorpseThread.h */; settings = {ATTRIBUTES = (Private, ); }; };
+ 		EF648B9EEAF54C44048B416A /* CorpseThread.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 960BD2B783EAEBE3233F91BF /* CorpseThread.cpp */; };
+@@ -2886,6 +2887,20 @@
+ 			remoteGlobalIDString = FF0F56862E33437C002A232A;
+ 			remoteInfo = testwasmdebugger;
+ 		};
++		4310D2180977366CEBD71131 /* PBXContainerItemProxy */ = {
++			isa = PBXContainerItemProxy;
++			containerPortal = 0867D690FE84028FC02AAC07 /* Project object */;
++			proxyType = 1;
++			remoteGlobalIDString = 84A030410B40D71DD21ADF40;
++			remoteInfo = testLibJSCToolsHelper;
++		};
++		4871D2FA900A0028023635D8 /* PBXContainerItemProxy */ = {
++			isa = PBXContainerItemProxy;
++			containerPortal = 0867D690FE84028FC02AAC07 /* Project object */;
++			proxyType = 1;
++			remoteGlobalIDString = E1AC2E2720F7B94C00B0897D;
++			remoteInfo = "Unlock Keychain";
++		};
+ /* End PBXContainerItemProxy section */
+ 
+ /* Begin PBXCopyFilesBuildPhase section */
+@@ -4523,6 +4538,7 @@
+ 		7E83C40817D785F3003DC41B /* CorpseSymbolTest.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = CorpseSymbolTest.cpp; sourceTree = "<group>"; };
+ 		7E83C40717D785F3003DC41B /* CorpseSymbolTest.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = CorpseSymbolTest.h; sourceTree = "<group>"; };
+ 		7E83C40017D785F3003DC41B /* testLibJSCTools.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = testLibJSCTools.cpp; sourceTree = "<group>"; };
++		5E90780EAB0181B560FB706B /* testLibJSCToolsHelper.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = testLibJSCToolsHelper.cpp; sourceTree = "<group>"; };
+ 		7E83C40917D785F3003DC41B /* testLibJSCTools */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = testLibJSCTools; sourceTree = BUILT_PRODUCTS_DIR; };
+ 		44F93E0D2AE71F9F00FFA37C /* JavaScriptCoreFramework.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = JavaScriptCoreFramework.cpp; sourceTree = "<group>"; };
+ 		451539B812DC994500EF7AC4 /* Yarr.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = Yarr.h; path = yarr/Yarr.h; sourceTree = "<group>"; };
+@@ -6786,6 +6802,8 @@
+ 		FFFAF8CC2EC9A7C000042238 /* ExecutionHandlerTestSupport.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ExecutionHandlerTestSupport.h; sourceTree = "<group>"; };
+ 		FFFAF8CD2EC9A7C000042238 /* ExecutionHandlerTestSupport.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ExecutionHandlerTestSupport.cpp; sourceTree = "<group>"; };
+ 		FFFAFBE02E6ABDCB006BFA2E /* WasmVirtualAddress.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = WasmVirtualAddress.cpp; sourceTree = "<group>"; };
++		BB9C5F659DA58B7454BE5936 /* testLibJSCToolsHelper */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = testLibJSCToolsHelper; sourceTree = BUILT_PRODUCTS_DIR; };
++		9D861E09712F44B52E323FBC /* TestLibJSCToolsHelper.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = TestLibJSCToolsHelper.xcconfig; sourceTree = "<group>"; };
+ /* End PBXFileReference section */
+ 
+ /* Begin PBXFrameworksBuildPhase section */
+@@ -6961,6 +6979,7 @@
+ 				7E83C40417D785F3003DC41B /* LibJSCToolsTestUtilities.cpp */,
+ 				7E83C40317D785F3003DC41B /* LibJSCToolsTestUtilities.h */,
+ 				7E83C40017D785F3003DC41B /* testLibJSCTools.cpp */,
++				5E90780EAB0181B560FB706B /* testLibJSCToolsHelper.cpp */,
+ 			);
+ 			path = tests;
+ 			sourceTree = "<group>";
+@@ -7013,6 +7032,7 @@
+ 				FE533CAC1F217DB40016A1FE /* testmasm */,
+ 				79281BDC20B62B3E002E2A60 /* testmem */,
+ 				7E83C40917D785F3003DC41B /* testLibJSCTools */,
++				BB9C5F659DA58B7454BE5936 /* testLibJSCToolsHelper */,
+ 				6511230514046A4C002B101D /* testRegExp */,
+ 				932F5BD90822A1C700736975 /* JavaScriptCore.framework */,
+ 				44F93E022AE71F5400FFA37C /* libJavaScriptCore.a */,
+@@ -8217,6 +8237,7 @@
+ 				3E812A1EEBE0D5AEA7D3C74B /* Mya.xcconfig */,
+ 				FEE0A12229FE250400CED5E4 /* TestExecutable.xcconfig */,
+ 				A1B2C30001E5B4A700C0FFEE /* TestLibJSCTools.xcconfig */,
++				9D861E09712F44B52E323FBC /* TestLibJSCToolsHelper.xcconfig */,
+ 				BC021BF2136900C300FC5467 /* ToolExecutable.xcconfig */,
+ 			);
+ 			path = Configurations;
+@@ -13605,6 +13626,7 @@
+ 			dependencies = (
+ 				F7DDEC2D6CAFD2ACDD19D991 /* PBXTargetDependency */,
+ 				7E83C41B17D785F3003DC41B /* PBXTargetDependency */,
++				24B6A74C4B266E19E7CB74DF /* PBXTargetDependency */,
+ 				7E83C41D17D785F3003DC41B /* PBXTargetDependency */,
+ 			);
+ 			name = testLibJSCTools;
+@@ -13632,6 +13654,24 @@
+ 			productReference = FF0F56942E33437C002A232A /* testwasmdebugger */;
+ 			productType = "com.apple.product-type.tool";
+ 		};
++		84A030410B40D71DD21ADF40 /* testLibJSCToolsHelper */ = {
++			isa = PBXNativeTarget;
++			buildConfigurationList = C8D4EE19DBC75F365C514312 /* Build configuration list for PBXNativeTarget "testLibJSCToolsHelper" */;
++			buildPhases = (
++				404F31BC5B737203325DEBA8 /* Generate Entitlements */,
++				BD3312A18A5CF8612C2C8C44 /* Sources */,
++			);
++			buildRules = (
++			);
++			dependencies = (
++				9F4640BDAE9BC3B9B2F29FC0 /* PBXTargetDependency */,
++			);
++			name = testLibJSCToolsHelper;
++			productInstallPath = /usr/local/bin;
++			productName = testLibJSCToolsHelper;
++			productReference = BB9C5F659DA58B7454BE5936 /* testLibJSCToolsHelper */;
++			productType = "com.apple.product-type.tool";
++		};
+ /* End PBXNativeTarget section */
+ 
+ /* Begin PBXProject section */
+@@ -13693,6 +13733,7 @@
+ 				52CD0F592242F569004A18A5 /* testdfg */,
+ 				FF0F56862E33437C002A232A /* testwasmdebugger */,
+ 				7E83C41317D785F3003DC41B /* testLibJSCTools */,
++				84A030410B40D71DD21ADF40 /* testLibJSCToolsHelper */,
+ 			);
+ 		};
+ /* End PBXProject section */
+@@ -14350,6 +14391,26 @@
+ 			shellPath = /bin/sh;
+ 			shellScript = "Scripts/process-entitlements.sh\n";
+ 		};
++		404F31BC5B737203325DEBA8 /* Generate Entitlements */ = {
++			isa = PBXShellScriptBuildPhase;
++			buildActionMask = 2147483647;
++			files = (
++			);
++			inputFileListPaths = (
++			);
++			inputPaths = (
++				"$(SRCROOT)/Scripts/process-entitlements.sh",
++			);
++			name = "Generate Entitlements";
++			outputFileListPaths = (
++			);
++			outputPaths = (
++				"$(WK_PROCESSED_XCENT_FILE)",
++			);
++			runOnlyForDeploymentPostprocessing = 0;
++			shellPath = /bin/sh;
++			shellScript = "Scripts/process-entitlements.sh\n";
++		};
+ /* End PBXShellScriptBuildPhase section */
+ 
+ /* Begin PBXSourcesBuildPhase section */
+@@ -14770,6 +14831,14 @@
+ 			);
+ 			runOnlyForDeploymentPostprocessing = 0;
+ 		};
++		BD3312A18A5CF8612C2C8C44 /* Sources */ = {
++			isa = PBXSourcesBuildPhase;
++			buildActionMask = 2147483647;
++			files = (
++				FD724E7CFA59100B7F427C3A /* testLibJSCToolsHelper.cpp in Sources */,
++			);
++			runOnlyForDeploymentPostprocessing = 0;
++		};
+ /* End PBXSourcesBuildPhase section */
+ 
+ /* Begin PBXTargetDependency section */
+@@ -15045,6 +15114,23 @@
+ 			target = FF0F56862E33437C002A232A /* testwasmdebugger */;
+ 			targetProxy = FF0F56972E33479D002A232A /* PBXContainerItemProxy */;
+ 		};
++		24B6A74C4B266E19E7CB74DF /* PBXTargetDependency */ = {
++			isa = PBXTargetDependency;
++			platformFilters = (
++				ios,
++				macos,
++				tvos,
++				watchos,
++				xros,
++			);
++			target = 84A030410B40D71DD21ADF40 /* testLibJSCToolsHelper */;
++			targetProxy = 4310D2180977366CEBD71131 /* PBXContainerItemProxy */;
++		};
++		9F4640BDAE9BC3B9B2F29FC0 /* PBXTargetDependency */ = {
++			isa = PBXTargetDependency;
++			target = E1AC2E2720F7B94C00B0897D /* Unlock Keychain */;
++			targetProxy = 4871D2FA900A0028023635D8 /* PBXContainerItemProxy */;
++		};
+ /* End PBXTargetDependency section */
+ 
+ /* Begin XCBuildConfiguration section */
+@@ -15796,6 +15882,38 @@
+ 			};
+ 			name = Production;
+ 		};
++		A2881900D111E8D2A71F2D00 /* Debug */ = {
++			isa = XCBuildConfiguration;
++			baseConfigurationReference = 9D861E09712F44B52E323FBC /* TestLibJSCToolsHelper.xcconfig */;
++			buildSettings = {
++				PRODUCT_NAME = "$(TARGET_NAME)";
++			};
++			name = Debug;
++		};
++		0E2DC052CD93382D9902F767 /* Release */ = {
++			isa = XCBuildConfiguration;
++			baseConfigurationReference = 9D861E09712F44B52E323FBC /* TestLibJSCToolsHelper.xcconfig */;
++			buildSettings = {
++				PRODUCT_NAME = "$(TARGET_NAME)";
++			};
++			name = Release;
++		};
++		6C140DC1C3F81D771F1C6CC2 /* Profiling */ = {
++			isa = XCBuildConfiguration;
++			baseConfigurationReference = 9D861E09712F44B52E323FBC /* TestLibJSCToolsHelper.xcconfig */;
++			buildSettings = {
++				PRODUCT_NAME = "$(TARGET_NAME)";
++			};
++			name = Profiling;
++		};
++		49E857A7437DD6B69F76A6CF /* Production */ = {
++			isa = XCBuildConfiguration;
++			baseConfigurationReference = 9D861E09712F44B52E323FBC /* TestLibJSCToolsHelper.xcconfig */;
++			buildSettings = {
++				PRODUCT_NAME = "$(TARGET_NAME)";
++			};
++			name = Production;
++		};
+ /* End XCBuildConfiguration section */
+ 
+ /* Begin XCConfigurationList section */
+@@ -16074,6 +16192,17 @@
+ 			defaultConfigurationIsVisible = 0;
+ 			defaultConfigurationName = Production;
+ 		};
++		C8D4EE19DBC75F365C514312 /* Build configuration list for PBXNativeTarget "testLibJSCToolsHelper" */ = {
++			isa = XCConfigurationList;
++			buildConfigurations = (
++				A2881900D111E8D2A71F2D00 /* Debug */,
++				0E2DC052CD93382D9902F767 /* Release */,
++				6C140DC1C3F81D771F1C6CC2 /* Profiling */,
++				49E857A7437DD6B69F76A6CF /* Production */,
++			);
++			defaultConfigurationIsVisible = 0;
++			defaultConfigurationName = Production;
++		};
+ /* End XCConfigurationList section */
+ 	};
+ 	rootObject = 0867D690FE84028FC02AAC07 /* Project object */;
+diff --git a/Source/JavaScriptCore/Scripts/process-entitlements.sh b/Source/JavaScriptCore/Scripts/process-entitlements.sh
+index 7192b2df4aa73..7392e09d14846 100755
+--- a/Source/JavaScriptCore/Scripts/process-entitlements.sh
++++ b/Source/JavaScriptCore/Scripts/process-entitlements.sh
+@@ -73,6 +73,16 @@ function mac_process_jsc_tools_entitlements()
+     fi
+ }
+ 
++function mac_process_testLibJSCToolsHelper_entitlements()
++{
++    # testLibJSCToolsHelper's purpose is to be a test debuggee target for testLibJSCTools.
++    # So, always allow debuggers to attach to it. However, for non-XBS builds, this entitlement
++    # was already added. So, only add if needed.
++    if [[ "${RC_XBS}" == YES ]]; then
++        plistbuddy Add :com.apple.security.get-task-allow bool YES
++    fi
++}
++
+ # ========================================
+ # macCatalyst entitlements
+ # ========================================
+@@ -130,6 +140,14 @@ function ios_family_process_jsc_tools_entitlements()
+ 
+     plistbuddy Add :com.apple.developer.hardened-process bool YES
+     plistbuddy Add :com.apple.developer.kernel.extended-virtual-addressing bool YES
++    plistbuddy Add :com.apple.system-task-ports.read bool YES
++}
++
++function ios_family_process_testLibJSCToolsHelper_entitlements()
++{
++    # testLibJSCToolsHelper's purpose is to be a test debuggee target for testLibJSCTools.
++    # So, always allow debuggers to attach to it.
++    plistbuddy Add :get-task-allow bool YES
+ }
+ 
+ rm -f "${WK_PROCESSED_XCENT_FILE}"
+@@ -154,6 +172,7 @@ then
+     elif [[ "${PRODUCT_NAME}" == testapi ]]; then mac_process_testapi_entitlements
+     elif [[ "${PRODUCT_NAME}" == mya ||
+         "${PRODUCT_NAME}" == testLibJSCTools ]]; then mac_process_jsc_tools_entitlements
++    elif [[ "${PRODUCT_NAME}" == testLibJSCToolsHelper ]]; then mac_process_testLibJSCToolsHelper_entitlements
+     else echo "Unsupported/unknown product: ${PRODUCT_NAME}"
+     fi
+ elif [[ "${WK_PLATFORM_NAME}" == maccatalyst || "${WK_PLATFORM_NAME}" == iosmac ]]
+@@ -189,6 +208,7 @@ then
+           "${PRODUCT_NAME}" == testRegExp ]]; then ios_family_process_jsc_entitlements
+     elif [[ "${PRODUCT_NAME}" == mya ||
+         "${PRODUCT_NAME}" == testLibJSCTools ]]; then ios_family_process_jsc_tools_entitlements
++    elif [[ "${PRODUCT_NAME}" == testLibJSCToolsHelper ]]; then ios_family_process_testLibJSCToolsHelper_entitlements
+     else echo "Unsupported/unknown product: ${PRODUCT_NAME}"
+     fi
+ else
+diff --git a/Source/JavaScriptCore/corpse/CorpseProcess.cpp b/Source/JavaScriptCore/corpse/CorpseProcess.cpp
+index 1cee5f6c45c3d..0dfc0888a2316 100644
+--- a/Source/JavaScriptCore/corpse/CorpseProcess.cpp
++++ b/Source/JavaScriptCore/corpse/CorpseProcess.cpp
+@@ -38,6 +38,10 @@
+ #include <sys/proc.h>
+ #include <sys/sysctl.h>
+ 
++#if USE(APPLE_INTERNAL_SDK)
++#include <sys/proc_private.h>
++#endif
++
+ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
+ 
+ namespace JSC {
+@@ -79,7 +83,11 @@ bool Process::attach()
+     }
+ 
+     mach_port_t taskPort = MACH_PORT_NULL;
++#if USE(APPLE_INTERNAL_SDK)
++    kern_return_t kr = task_read_for_pid(mach_task_self(), m_pid, &taskPort);
++#else
+     kern_return_t kr = task_for_pid(mach_task_self(), m_pid, &taskPort);
++#endif
+     if (kr == KERN_SUCCESS) {
+         m_taskPort = taskPort;
+         return true;
+diff --git a/Source/JavaScriptCore/corpse/tests/CorpseProcessTest.cpp b/Source/JavaScriptCore/corpse/tests/CorpseProcessTest.cpp
+index 6c3784ece41b0..280cb3e1e1118 100644
+--- a/Source/JavaScriptCore/corpse/tests/CorpseProcessTest.cpp
++++ b/Source/JavaScriptCore/corpse/tests/CorpseProcessTest.cpp
+@@ -32,7 +32,6 @@
+ 
+ #include <JavaScriptCore/CorpseProcess.h>
+ #include <errno.h>
+-#include <signal.h>
+ #include <spawn.h>
+ #include <string.h>
+ #include <sys/wait.h>
+@@ -125,43 +124,66 @@ void testProcess()
+         process->detach();
+         TEST_ASSERT(!process->isAttached(), "detaching twice is harmless");
+     }
++
++    // Test 2 things:
++    // 1. leak test:
++    //    - attach and detach handle Mach send right refCounts correctly, and do not produce leaks.
++    //    - relevant operations of concern:
++    //      a. re-attaching while a Process is already attached.
++    //      b. detaching from an attached Process.
++    //      c. destruction of a Process while attached.
++    // 2. no double release:
++    //    - detaching an already detached Process should not repeat the "free" of the send right.
+     {
+-        // Attaching takes a send right to the target's task port, and every path out of
+-        // an attach has to give it back. Attaching to this very process yields the name
+-        // this task already holds for itself, so the kernel adds a reference to that
+-        // name rather than handing out a new one: a right that is never given back
+-        // shows up in the reference count and not in the size of the name space.
++        // We'll conduct this test by checking the refCount on the send right via machPortSendRightCount()
++        // on its name (i.e. something like a file descriptor ID). Once the refCount decrements to 0,
++        // the send right name will be released. Acquiring a send right again subsequently for this Process
++        // will give us a different name and a different refCount counter. So, for this test (for leak and
++        // double free detection) to work, we want to make sure we're checking the refCount on the same name.
++        //
++        // To achieve this, we first create a Process before the test merely to serve as an "anchor" to keep
++        // the name refCount from going to 0. Subsequent requests for a send right name for the tested Process
++        // while its name is still alive will be given the same name. Hence, the "anchor" will keep the name
++        // alive for the duration of the test.
++
+         unsigned namesBefore = machPortNameCount();
+-        mach_port_t port = MACH_PORT_NULL;
+-        unsigned refsAttached = 0;
+         {
+-            RefPtr<Process> process = Process::create(getpid());
+-            TEST_ASSERT(process->attach(), "attaching to this process succeeds");
+-            if (process->isAttached()) {
+-                port = process->taskPort();
+-                refsAttached = machPortSendRightCount(port);
+-                TEST_ASSERT(refsAttached, "an attached Process holds a send right to the task port");
+-
+-                process->attach();
+-                TEST_ASSERT_EQ(machPortSendRightCount(port), refsAttached,
+-                    "attaching an attached Process takes no further send right");
+-
+-                process->detach();
+-                TEST_ASSERT_EQ(machPortSendRightCount(port), refsAttached - 1,
+-                    "detaching gives the send right back");
+-                process->detach();
+-                TEST_ASSERT_EQ(machPortSendRightCount(port), refsAttached - 1,
+-                    "detaching twice gives back only what one attach took");
+-
+-                process->attach(); // Left attached, so the destructor has to release it.
++            RefPtr<Process> anchor = Process::create(getpid());
++            TEST_ASSERT(anchor->attach(), "an anchor Process attaches to this process");
++            if (anchor->isAttached()) {
++                mach_port_t port = anchor->taskPort();
++                unsigned refsAttached = 0;
++                {
++                    RefPtr<Process> process = Process::create(getpid());
++                    TEST_ASSERT(process->attach(), "attaching to this process succeeds");
++                    if (process->isAttached()) {
++                        TEST_ASSERT_HEX_EQ(process->taskPort(), port, "attaching shares the anchor's name for the task port");
++                        refsAttached = machPortSendRightCount(port);
++                        TEST_ASSERT(refsAttached >= 2, "the anchor and an attached Process each hold a reference to the name");
++
++                        process->attach();
++                        TEST_ASSERT_EQ(machPortSendRightCount(port), refsAttached,
++                            "leak test: attaching an attached Process takes no further send right");
++
++                        process->detach();
++                        TEST_ASSERT_EQ(machPortSendRightCount(port), refsAttached - 1,
++                            "leak test: detaching gives the send right back");
++                        process->detach();
++                        TEST_ASSERT_EQ(machPortSendRightCount(port), refsAttached - 1,
++                            "no double release: detaching twice gives back only what one attach took");
++
++                        process->attach(); // Left attached, so the destructor has to release it.
++                        TEST_ASSERT_HEX_EQ(process->taskPort(), port, "attaching again shares the anchor's name");
++                    }
++                }
++                if (refsAttached) {
++                    TEST_ASSERT_EQ(machPortSendRightCount(port), refsAttached - 1,
++                        "leak test: destroying an attached Process gives its send right back");
++                }
+             }
+         }
+-        if (refsAttached) {
+-            TEST_ASSERT_EQ(machPortSendRightCount(port), refsAttached - 1,
+-                "destroying an attached Process gives its send right back");
+-            TEST_ASSERT_EQ(machPortNameCount(), namesBefore,
+-                "attaching and detaching leaves no port name behind");
+-        }
++        TEST_ASSERT_EQ(machPortNameCount(), namesBefore,
++            "leak test: attaching and detaching leaves no port name behind");
+     }
+     {
+         pid_t gone = reapedChildPid();
+@@ -201,9 +223,7 @@ void testProcess()
+         else {
+             RefPtr<Process> process = Process::create(translated);
+             TEST_ASSERT(process->isTranslated(), "a process running x86_64 code is translated");
+-            kill(translated, SIGKILL);
+-            int status = 0;
+-            while (waitpid(translated, &status, 0) < 0 && errno == EINTR) { }
++            killChild(translated);
+         }
+     }
+ #endif // CPU(ARM64)
+diff --git a/Source/JavaScriptCore/corpse/tests/CorpseSymbolTest.cpp b/Source/JavaScriptCore/corpse/tests/CorpseSymbolTest.cpp
+index b3c6936696dd5..403835248369a 100644
+--- a/Source/JavaScriptCore/corpse/tests/CorpseSymbolTest.cpp
++++ b/Source/JavaScriptCore/corpse/tests/CorpseSymbolTest.cpp
+@@ -31,13 +31,20 @@
+ #include "LibJSCToolsTestUtilities.h"
+ 
+ #include <JavaScriptCore/CorpseAddress.h>
++#include <JavaScriptCore/CorpseProcess.h>
+ #include <JavaScriptCore/CorpseSnapshot.h>
+ #include <JavaScriptCore/CorpseSymbol.h>
+ #include <dlfcn.h>
++#include <errno.h>
++#include <limits.h>
++#include <mach-o/dyld.h>
+ #include <mach/mach.h>
++#include <spawn.h>
+ #include <stdlib.h>
++#include <string>
+ #include <unistd.h>
+ #include <wtf/MonotonicTime.h>
++#include <wtf/RefPtr.h>
+ #include <wtf/WTFConfig.h>
+ 
+ // Exists in this binary but is not exported, so an exports trie cannot see it.
+@@ -48,9 +55,65 @@ int jscToolsTestHiddenGlobal = 42;
+ namespace JSCToolsTest {
+ 
+ using JSC::Corpse::Address;
++using JSC::Corpse::Process;
+ using JSC::Corpse::Snapshot;
+ using JSC::Corpse::Symbol;
+ 
++static std::string helperPath()
++{
++    char buffer[PATH_MAX];
++    uint32_t size = sizeof buffer;
++    if (_NSGetExecutablePath(buffer, &size))
++        return { };
++    std::string path(buffer);
++    size_t slash = path.find_last_of('/');
++    if (slash == std::string::npos)
++        return { };
++    return path.substr(0, slash + 1) + "testLibJSCToolsHelper";
++}
++
++// By design testLibJSCToolsHelper does NOT link WTF and JSC so that a symbol lookup
++// in it will not find g_config. We want to wait for it to reach its main() before commencing
++// with taking a snapshot for the test. A snapshot taken too early could miss images dyld
++// has yet to load, and hence, may pass the test with a false negative on the symbol load.
++static pid_t spawnChildWithoutJavaScriptCore()
++{
++    std::string helper = helperPath();
++    if (helper.empty())
++        return 0;
++
++    int readyPipe[2];
++    if (pipe(readyPipe))
++        return 0;
++
++    posix_spawn_file_actions_t actions;
++    posix_spawn_file_actions_init(&actions);
++    posix_spawn_file_actions_adddup2(&actions, readyPipe[1], STDOUT_FILENO);
++    posix_spawn_file_actions_addclose(&actions, readyPipe[0]);
++    posix_spawn_file_actions_addclose(&actions, readyPipe[1]);
++
++    char* const arguments[] = { const_cast<char*>(helper.c_str()), nullptr };
++    pid_t child = 0;
++    int spawnError = posix_spawn(&child, helper.c_str(), &actions, nullptr, arguments, nullptr);
++    posix_spawn_file_actions_destroy(&actions);
++    // Closed here so a child that dies before notifying reads as EOF rather than blocking.
++    close(readyPipe[1]);
++    if (spawnError) {
++        close(readyPipe[0]);
++        return 0;
++    }
++
++    char ready = 0;
++    ssize_t bytesRead;
++    while ((bytesRead = read(readyPipe[0], &ready, 1)) < 0 && errno == EINTR) { }
++    close(readyPipe[0]);
++    if (bytesRead != 1) {
++        killChild(child);
++        return 0;
++    }
++    return child;
++}
++
+ // A symbol resolved out of a corpse of this very process must land on the same
+ // address this process would use, because the corpse is a copy of this address
+ // space. That makes every look up below checkable against ground truth.
+@@ -75,6 +138,25 @@ void testSymbol()
+         TEST_ASSERT_HEX_EQ(found.toMachVMAddress(), expected,
+             "g_config resolves to the address this process uses for it");
+     }
++    {
++        // Process w/o JavaScriptCore should not have a g_config.
++        pid_t child = spawnChildWithoutJavaScriptCore();
++        TEST_ASSERT(child, "a child without JavaScriptCore could be spawned");
++        if (child) {
++            RefPtr<Process> process = Process::create(child);
++            TEST_ASSERT(process->attach(), "attaching to a process without JavaScriptCore succeeds");
++            if (process->isAttached()) {
++                Snapshot childSnapshot(process);
++                TEST_ASSERT(childSnapshot.isValid(), "a snapshot of that process is valid");
++                // Every process loads libSystem. So "tolower" should be in the findable set of symbols.
++                TEST_ASSERT(childSnapshot.symbol("tolower"),
++                    "a shared cache symbol is found in a process without JavaScriptCore");
++                TEST_ASSERT(!childSnapshot.symbol("g_config"),
++                    "a process without JavaScriptCore exports no g_config");
++            }
++            killChild(child);
++        }
++    }
+     {
+         // A function in the shared cache, where __LINKEDIT is shared between images
+         // and the trie is reached by a different route.
+diff --git a/Source/JavaScriptCore/corpse/tests/LibJSCToolsTestUtilities.cpp b/Source/JavaScriptCore/corpse/tests/LibJSCToolsTestUtilities.cpp
+index 1aa0c78d503b9..5a7547730ecb8 100644
+--- a/Source/JavaScriptCore/corpse/tests/LibJSCToolsTestUtilities.cpp
++++ b/Source/JavaScriptCore/corpse/tests/LibJSCToolsTestUtilities.cpp
+@@ -30,10 +30,13 @@
+ 
+ #include <JavaScriptCore/CorpseProcess.h>
+ #include <JavaScriptCore/CorpseSnapshot.h>
++#include <errno.h>
+ #include <mach/mach.h>
+ #include <mach/mach_vm.h>
+ #include <pthread.h>
++#include <signal.h>
+ #include <string>
++#include <sys/wait.h>
+ #include <unistd.h>
+ #include <wtf/MonotonicTime.h>
+ #include <wtf/StdLibExtras.h>
+@@ -112,6 +115,13 @@ unsigned machPortSendRightCount(mach_port_t port)
+     return refs; // Can still be 0 (which still means no send right).
+ }
+ 
++void killChild(pid_t child)
++{
++    kill(child, SIGKILL);
++    int status = 0;
++    while (waitpid(child, &status, 0) < 0 && errno == EINTR) { }
++}
++
+ SelfSnapshot::SelfSnapshot()
+ {
+     m_process = JSC::Corpse::Process::create(getpid());
+diff --git a/Source/JavaScriptCore/corpse/tests/LibJSCToolsTestUtilities.h b/Source/JavaScriptCore/corpse/tests/LibJSCToolsTestUtilities.h
+index d8b57b728fa50..643ca08717699 100644
+--- a/Source/JavaScriptCore/corpse/tests/LibJSCToolsTestUtilities.h
++++ b/Source/JavaScriptCore/corpse/tests/LibJSCToolsTestUtilities.h
+@@ -32,6 +32,7 @@
+ #include <span>
+ #include <stdint.h>
+ #include <string_view>
++#include <sys/types.h>
+ #include <wtf/DataLog.h>
+ #include <wtf/HexNumber.h>
+ #include <wtf/MonotonicTime.h>
+@@ -129,6 +130,10 @@ unsigned machPortNameCount();
+ // given back shows up here and not in machPortNameCount().
+ unsigned machPortSendRightCount(mach_port_t);
+ 
++// Kills a child this process spawned and reaps it, so that it neither outlives the
++// test nor lingers as a zombie.
++void killChild(pid_t);
++
+ // Attaches to this process and takes a corpse of it. That is what lets a test
+ // check what a corpse reports against what this process already knows about
+ // itself, and it needs no privilege: a task may always snapshot itself.
+diff --git a/Source/JavaScriptCore/corpse/tests/testLibJSCToolsHelper.cpp b/Source/JavaScriptCore/corpse/tests/testLibJSCToolsHelper.cpp
+new file mode 100644
+index 0000000000000..199a338977f6c
+--- /dev/null
++++ b/Source/JavaScriptCore/corpse/tests/testLibJSCToolsHelper.cpp
+@@ -0,0 +1,42 @@
++/*
++ * Copyright (C) 2026 Apple Inc. All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include <unistd.h>
++
++// Provides an attach target for testLibJSCTools to fail the symbol lookup for g_config.
++// Hence, this binary must:
++// 1. Have the get-task-allow entitlement so that testLibJSCTools can attach and "debug"/inspect it.
++// 2. Not link against WTF and JavaScriptCore so that it doesn't have g_config amongst its symbols.
++
++int main()
++{
++    // Write one byte out to signal testLibJSCTools that we've reached main and the symbol
++    // tables are fully loaded, and hence, the test may proceed without the chance of a false
++    // negative symbol lookup.
++    if (write(STDOUT_FILENO, "r", 1) != 1)
++        return 1;
++    sleep(30);
++    return 0;
++}
+diff --git a/Source/JavaScriptCore/shell/CMakeLists.txt b/Source/JavaScriptCore/shell/CMakeLists.txt
+index 8e0b3651822fd..e8f87e18011e1 100644
+--- a/Source/JavaScriptCore/shell/CMakeLists.txt
++++ b/Source/JavaScriptCore/shell/CMakeLists.txt
+@@ -125,6 +125,9 @@ if (DEVELOPER_MODE)
+         )
+         set(testLibJSCTools_FRAMEWORKS ${jsc_FRAMEWORKS})
+         set(testLibJSCTools_LIBRARIES JavaScriptCoreTools)
++
++        # testLibJSCToolsHelper is a test inspection target. Must NOT link WTF nor JavaScriptCore.
++        set(testLibJSCToolsHelper_SOURCES ../corpse/tests/testLibJSCToolsHelper.cpp)
+     endif ()
+ 
+     set(testwasmdebugger_SOURCES
+@@ -161,6 +164,7 @@ if (DEVELOPER_MODE)
+ 
+     if (ENABLE_JAVASCRIPTCORE_TOOLS)
+         WEBKIT_EXECUTABLE_DECLARE(testLibJSCTools)
++        WEBKIT_EXECUTABLE_DECLARE(testLibJSCToolsHelper)
+     endif ()
+ 
+     if (COMPILER_IS_GCC_OR_CLANG)
+@@ -208,6 +212,8 @@ if (DEVELOPER_MODE)
+ 
+     if (ENABLE_JAVASCRIPTCORE_TOOLS)
+         WEBKIT_EXECUTABLE(testLibJSCTools)
++        WEBKIT_EXECUTABLE(testLibJSCToolsHelper)
++        add_dependencies(testLibJSCTools testLibJSCToolsHelper)
+     endif ()
+ 
+     WEBKIT_ADD_PREFIX_HEADER(testapi ../JavaScriptCorePrefix.h PREFIX_NO_CODEGEN PREFIX_LANGUAGES CXX)
+diff --git a/Source/JavaScriptCore/shell/PlatformCocoa.cmake b/Source/JavaScriptCore/shell/PlatformCocoa.cmake
+index 135eda20e78dc..e8bdaf2fc6183 100644
+--- a/Source/JavaScriptCore/shell/PlatformCocoa.cmake
++++ b/Source/JavaScriptCore/shell/PlatformCocoa.cmake
+@@ -26,6 +26,7 @@ if (DEVELOPER_MODE)
+     WEBKIT_GENERATE_ENTITLEMENTS(testdfg USING ../Scripts/process-entitlements.sh)
+     if (ENABLE_JAVASCRIPTCORE_TOOLS)
+         WEBKIT_GENERATE_ENTITLEMENTS(testLibJSCTools USING ../Scripts/process-entitlements.sh)
++        WEBKIT_GENERATE_ENTITLEMENTS(testLibJSCToolsHelper USING ../Scripts/process-entitlements.sh)
+     endif ()
+ 
+     target_link_options(testmasm PRIVATE "LINKER:-weak_framework,BrowserEngineCore")

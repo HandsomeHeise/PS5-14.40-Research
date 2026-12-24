@@ -1,0 +1,37 @@
+From 9cb1ea00cb5fe99e3f0e6c9c720aef84122665cd Mon Sep 17 00:00:00 2001
+From: Rupin Mittal <rupin@apple.com>
+Date: Tue, 6 Oct 2026 12:32:55 -0700
+Subject: [PATCH] [Site Isolation] Multiple security tests are no longer
+ crashing https://bugs.webkit.org/show_bug.cgi?id=326542 rdar://189332999
+
+Unreviewed, removing stale expectations.
+
+* LayoutTests/platform/mac-site-isolation/TestExpectations:
+
+Canonical link: https://commits.webkit.org/322883@main
+---
+ LayoutTests/platform/mac-site-isolation/TestExpectations | 6 ------
+ 1 file changed, 6 deletions(-)
+
+diff --git a/LayoutTests/platform/mac-site-isolation/TestExpectations b/LayoutTests/platform/mac-site-isolation/TestExpectations
+index 322038479194d..f286d51b1f15c 100644
+--- a/LayoutTests/platform/mac-site-isolation/TestExpectations
++++ b/LayoutTests/platform/mac-site-isolation/TestExpectations
+@@ -3,17 +3,11 @@
+ ####################
+ # Tests that crash #
+ ####################
+-http/tests/security/referrer-policy-header-empty.html [ Crash ]
+ http/tests/security/referrer-policy-header-invalid.html [ Crash ]
+ http/tests/security/referrer-policy-header-no-referrer-when-downgrade.html [ Crash ]
+ http/tests/security/referrer-policy-header-no-referrer.html [ Crash ]
+-http/tests/security/referrer-policy-header-origin-when-cross-origin.html [ Crash ]
+ http/tests/security/referrer-policy-header-origin.html [ Crash ]
+-http/tests/security/referrer-policy-header-same-origin.html [ Crash ]
+-http/tests/security/referrer-policy-header-strict-origin-when-cross-origin.html [ Crash ]
+ http/tests/security/referrer-policy-header-strict-origin.html [ Crash ]
+-http/tests/security/referrer-policy-header-unsafe-url.html [ Crash ]
+-imported/w3c/web-platform-tests/content-security-policy/inheritance/about-blank-from-javascript-url-inherits-csp-from-initiator.sub.html [ Crash ]
+ 
+ #######################
+ # Tests that time out #

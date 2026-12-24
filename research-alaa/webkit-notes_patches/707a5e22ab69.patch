@@ -1,0 +1,240 @@
+From 707a5e22ab690b80a3dc1482f6318ecbe9da67e6 Mon Sep 17 00:00:00 2001
+From: Anne van Kesteren <annevk@annevk.nl>
+Date: Tue, 17 Nov 2026 07:30:05 -0800
+Subject: [PATCH] Share the checks of whether a browsing context group can use
+ a process https://bugs.webkit.org/show_bug.cgi?id=331784 rdar://192866508
+
+Reviewed by Alex Christensen and Ryosuke Niwa.
+
+The processes of a browsing context group have its cross-origin isolation,
+website data store, Lockdown Mode, and Enhanced Security, and several places
+checked these one by one, some against the group and some against a
+navigation.
+
+BrowsingContextGroup::canUseProcess() now checks whether the group can place
+frames in a process. ensureProcessForSite() asserts it, and a new page only
+joins a group when it holds. Without site isolation, a page only starts out
+in its related page's process when hasSameModesAs() says their groups have
+the same modes. canUseProcessForNavigation() checks whether a
+navigation can continue in a process with its own data store, Lockdown Mode,
+and Enhanced Security. Unlike canUseProcess(), it doesn't accept a subframe
+process with Enhanced Security the navigation lacks, such as the shared
+process. It is used when going back or forward to a suspended or cached
+page, and by the new processForNavigationToSite(), which returns the group's
+process for a site when a navigation can use it. The navigation's request
+and response use that to look for the group's process for a site, as does a
+page that starts out in a process of its related page's group.
+
+The checks are now the same everywhere, which changes a few cases that the
+asserts in ensureProcessForSite() would otherwise catch: a page only starts
+out in a process of its related page's group when that process has the data
+store, Lockdown Mode, and Enhanced Security of the page's configuration, so
+preferredBrowsingContextGroup() again only checks cross-origin isolation;
+going back or forward requires the navigation's data store; and the
+response skips a process in the WebProcess cache, as the request did. The
+request no longer also requires the page's data store, which only differs
+from the navigation's when the navigation switches stores and so starts a
+new group.
+
+Canonical link: https://commits.webkit.org/326999@main
+---
+ .../UIProcess/API/APIPageConfiguration.cpp    |  6 ++--
+ .../WebKit/UIProcess/BrowsingContextGroup.cpp | 32 ++++++++++++++++---
+ .../WebKit/UIProcess/BrowsingContextGroup.h   |  4 +++
+ Source/WebKit/UIProcess/WebPageProxy.cpp      |  9 ++----
+ Source/WebKit/UIProcess/WebProcessPool.cpp    | 19 +++++------
+ 5 files changed, 45 insertions(+), 25 deletions(-)
+
+diff --git a/Source/WebKit/UIProcess/API/APIPageConfiguration.cpp b/Source/WebKit/UIProcess/API/APIPageConfiguration.cpp
+index bebef73b59a8e..3e89f97235168 100644
+--- a/Source/WebKit/UIProcess/API/APIPageConfiguration.cpp
++++ b/Source/WebKit/UIProcess/API/APIPageConfiguration.cpp
+@@ -277,11 +277,9 @@ BrowsingContextGroup* PageConfiguration::preferredBrowsingContextGroup() const
+     if (auto opener = openerInfo())
+         return opener->browsingContextGroup.ptr();
+ 
+-    // Without an opener, a page only joins a group whose cross-origin isolation and Lockdown Mode match its own.
+-    // FIXME: Also match its Enhanced Security and data store.
+-    auto lockdownMode = lockdownModeEnabled() ? WebKit::WebProcessProxy::LockdownMode::Enabled : WebKit::WebProcessProxy::LockdownMode::Disabled;
++    // Only an opener can bring a page into a cross-origin-isolated group.
+     if (auto* relatedPage = this->relatedPage()) {
+-        if (!relatedPage->isClosed() && relatedPage->browsingContextGroup().crossOriginMode() == WebCore::CrossOriginMode::Shared && relatedPage->browsingContextGroup().lockdownMode() == lockdownMode)
++        if (!relatedPage->isClosed() && relatedPage->browsingContextGroup().crossOriginMode() == WebCore::CrossOriginMode::Shared)
+             return &relatedPage->browsingContextGroup();
+     }
+ 
+diff --git a/Source/WebKit/UIProcess/BrowsingContextGroup.cpp b/Source/WebKit/UIProcess/BrowsingContextGroup.cpp
+index 011bc30813af3..ad966a784c6dd 100644
+--- a/Source/WebKit/UIProcess/BrowsingContextGroup.cpp
++++ b/Source/WebKit/UIProcess/BrowsingContextGroup.cpp
+@@ -156,12 +156,25 @@ bool BrowsingContextGroup::canUseProcessForEnhancedSecurity(const WebProcessProx
+         && (process.isolatedProcessType() == WebProcessProxy::IsolatedProcessType::SubFrame || process.isolatedProcessType() == WebProcessProxy::IsolatedProcessType::Shared);
+ }
+ 
++bool BrowsingContextGroup::canUseProcess(const WebProcessProxy& process, const WebPreferences& preferences) const
++{
++    return canUseProcessForCrossOriginIsolation(process) && process.websiteDataStore() == m_websiteDataStore.get() && process.lockdownMode() == m_lockdownMode && canUseProcessForEnhancedSecurity(process, preferences);
++}
++
++// Unlike canUseProcess(), this doesn't allow a subframe process with Enhanced Security the navigation doesn't have.
++bool BrowsingContextGroup::canUseProcessForNavigation(const WebProcessProxy& process, const WebsiteDataStore& websiteDataStore, WebProcessProxy::LockdownMode lockdownMode, EnhancedSecurity enhancedSecurity) const
++{
++    return canUseProcessForCrossOriginIsolation(process) && process.websiteDataStore() == &websiteDataStore && process.matchesLockdownModeAndEnhancedSecurity(lockdownMode, enhancedSecurity);
++}
++
++bool BrowsingContextGroup::hasSameModesAs(const BrowsingContextGroup& other) const
++{
++    return m_crossOriginMode == other.m_crossOriginMode && m_websiteDataStore.get() == other.m_websiteDataStore.get() && m_lockdownMode == other.m_lockdownMode && enhancedSecurityStatesAreConsistent(m_enhancedSecurity, other.m_enhancedSecurity);
++}
++
+ Ref<FrameProcess> BrowsingContextGroup::ensureProcessForSite(const Site& site, const Site& mainFrameSite, WebProcessProxy& process, const WebPreferences& preferences, LoadedWebArchive loadedWebArchive, BrowsingContextGroupUpdate browsingContextGroupUpdate)
+ {
+-    ASSERT(process.isDummyProcessProxy() || canUseProcessForCrossOriginIsolation(process));
+-    ASSERT(process.isDummyProcessProxy() || process.websiteDataStore() == m_websiteDataStore.get());
+-    ASSERT(process.isDummyProcessProxy() || process.lockdownMode() == m_lockdownMode);
+-    ASSERT(process.isDummyProcessProxy() || canUseProcessForEnhancedSecurity(process, preferences));
++    ASSERT(process.isDummyProcessProxy() || canUseProcess(process, preferences));
+ 
+     if (preferences.siteIsolationEnabled()) {
+         RefPtr sharedProcess = liveSharedProcess();
+@@ -232,6 +245,17 @@ RefPtr<FrameProcess> BrowsingContextGroup::processForSite(const Site& site, Proc
+     return process;
+ }
+ 
++RefPtr<WebProcessProxy> BrowsingContextGroup::processForNavigationToSite(const Site& site, ProcessCrossOriginIsolation crossOriginIsolation, const WebsiteDataStore& websiteDataStore, WebProcessProxy::LockdownMode lockdownMode, EnhancedSecurity enhancedSecurity)
++{
++    RefPtr frameProcess = processForSite(site, crossOriginIsolation);
++    if (!frameProcess)
++        return nullptr;
++    Ref process = frameProcess->process();
++    if (process->isInProcessCache() || !canUseProcessForNavigation(process, websiteDataStore, lockdownMode, enhancedSecurity))
++        return nullptr;
++    return process;
++}
++
+ void BrowsingContextGroup::processDidTerminate(WebPageProxy& page, WebProcessProxy& process)
+ {
+     if (&page.siteIsolatedProcess() != &process)
+diff --git a/Source/WebKit/UIProcess/BrowsingContextGroup.h b/Source/WebKit/UIProcess/BrowsingContextGroup.h
+index 2b8b5fd1bf7a5..d0ef324cd56ef 100644
+--- a/Source/WebKit/UIProcess/BrowsingContextGroup.h
++++ b/Source/WebKit/UIProcess/BrowsingContextGroup.h
+@@ -79,11 +79,15 @@ class BrowsingContextGroup : public RefCountedAndCanMakeWeakPtr<BrowsingContextG
+     EnhancedSecurity enhancedSecurity() const { return m_enhancedSecurity; }
+     NODELETE bool canUseProcessForCrossOriginIsolation(const WebProcessProxy&) const;
+     NODELETE bool canUseProcessForEnhancedSecurity(const WebProcessProxy&, const WebPreferences&) const;
++    NODELETE bool canUseProcess(const WebProcessProxy&, const WebPreferences&) const;
++    NODELETE bool canUseProcessForNavigation(const WebProcessProxy&, const WebsiteDataStore&, WebProcessProxy::LockdownMode, EnhancedSecurity) const;
++    NODELETE bool hasSameModesAs(const BrowsingContextGroup&) const;
+ 
+     void sharedProcessForSite(WebsiteDataStore&, API::WebsitePolicies*, const WebPreferences&, const WebCore::Site&, const WebCore::Site& mainFrameSite, WebProcessProxy::LockdownMode, EnhancedSecurity, API::PageConfiguration&, IsMainFrame, CompletionHandler<void(FrameProcess*)>&&);
+     Ref<FrameProcess> ensureProcessForSite(const WebCore::Site&, const WebCore::Site& mainFrameSite, WebProcessProxy&, const WebPreferences&, LoadedWebArchive = LoadedWebArchive::No, BrowsingContextGroupUpdate = BrowsingContextGroupUpdate::AddProcessAndInjectBrowsingContext);
+     RefPtr<FrameProcess> processForSite(const WebCore::Site&);
+     RefPtr<FrameProcess> processForSite(const WebCore::Site&, ProcessCrossOriginIsolation);
++    RefPtr<WebProcessProxy> processForNavigationToSite(const WebCore::Site&, ProcessCrossOriginIsolation, const WebsiteDataStore&, WebProcessProxy::LockdownMode, EnhancedSecurity);
+     void addFrameProcess(FrameProcess&);
+     void addFrameProcessAndInjectPageContextIf(FrameProcess&, Function<bool(WebPageProxy&)>);
+     bool addFrameProcessWithoutInjectingPageContext(FrameProcess&);
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
+index 0b306c23dde19..8e8fa3b29ffed 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.cpp
++++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
+@@ -955,7 +955,7 @@ WebPageProxy* WebPageProxy::fromIdentifier(std::optional<WebPageProxyIdentifier>
+ static Ref<BrowsingContextGroup> getOrCreateBrowsingContextGroup(const API::PageConfiguration& configuration, const WebProcessProxy& process)
+ {
+     Ref websiteDataStore = configuration.websiteDataStore();
+-    if (RefPtr preferredBrowsingContextGroup = configuration.preferredBrowsingContextGroup(); preferredBrowsingContextGroup && preferredBrowsingContextGroup->websiteDataStore() == websiteDataStore.ptr() && preferredBrowsingContextGroup->lockdownMode() == process.lockdownMode() && preferredBrowsingContextGroup->canUseProcessForEnhancedSecurity(process, protect(configuration.preferences())))
++    if (RefPtr preferredBrowsingContextGroup = configuration.preferredBrowsingContextGroup(); preferredBrowsingContextGroup && preferredBrowsingContextGroup->canUseProcess(process, protect(configuration.preferences())))
+         return *preferredBrowsingContextGroup;
+ 
+     return BrowsingContextGroup::create(CrossOriginMode::Shared, websiteDataStore, process.lockdownMode(), process.enhancedSecurity());
+@@ -1529,7 +1529,7 @@ void WebPageProxy::launchProcess(const Site& site, ProcessLaunchReason reason)
+     if (RefPtr frameProcess = protect(browsingContextGroup())->processForSite(site)) {
+         ASSERT(siteIsolationEnabled);
+         m_legacyMainFrameProcess = frameProcess->process();
+-    } else if (relatedPage && !relatedPage->isClosed() && reason == ProcessLaunchReason::InitialProcess && hasSameGPUAndNetworkProcessPreferencesAs(*relatedPage) && !siteIsolationEnabled && protect(relatedPage->browsingContextGroup())->crossOriginMode() == crossOriginMode && protect(relatedPage->browsingContextGroup())->lockdownMode() == protect(browsingContextGroup())->lockdownMode()) {
++    } else if (relatedPage && !relatedPage->isClosed() && reason == ProcessLaunchReason::InitialProcess && hasSameGPUAndNetworkProcessPreferencesAs(*relatedPage) && !siteIsolationEnabled && protect(browsingContextGroup())->hasSameModesAs(protect(relatedPage->browsingContextGroup()))) {
+         m_legacyMainFrameProcess = relatedPage->ensureRunningProcess();
+         WEBPAGEPROXY_RELEASE_LOG(Loading, "launchProcess: Using process (process=%p, PID=%i) from related page", m_legacyMainFrameProcess.ptr(), m_legacyMainFrameProcess->processID());
+     } else
+@@ -12812,12 +12812,9 @@ void WebPageProxy::triggerProcessSwapForDocumentIsolationPolicy(WebCore::Navigat
+ 
+     Site responseSite { response.url };
+     auto crossOriginIsolation = needsIsolation ? ProcessCrossOriginIsolation::DocumentIsolationPolicy : ProcessCrossOriginIsolation::None;
+-    RefPtr frameProcess = browsingContextGroupForSwap->processForSite(responseSite, crossOriginIsolation);
+-    RefPtr<WebProcessProxy> processForNavigation = frameProcess ? &frameProcess->process() : nullptr;
+     // The navigation already picked its website data store, Lockdown Mode and Enhanced Security.
+     Ref dataStore = websiteDataStoreOfLoad(*processLoadingNavigation, protect(websiteDataStore()));
+-    if (processForNavigation && (processForNavigation->websiteDataStore() != dataStore.ptr() || !processForNavigation->matchesLockdownModeAndEnhancedSecurity(processLoadingNavigation->lockdownMode(), processLoadingNavigation->enhancedSecurity())))
+-        processForNavigation = nullptr;
++    RefPtr processForNavigation = browsingContextGroupForSwap->processForNavigationToSite(responseSite, crossOriginIsolation, dataStore, processLoadingNavigation->lockdownMode(), processLoadingNavigation->enhancedSecurity());
+     if (!processForNavigation) {
+         auto isolatedProcessType = frame->isMainFrame() ? WebProcessProxy::IsolatedProcessType::MainFrame : WebProcessProxy::IsolatedProcessType::SubFrame;
+         auto mainFrameSite = frame->isMainFrame() ? responseSite : Site { protect(mainFrame())->url() };
+diff --git a/Source/WebKit/UIProcess/WebProcessPool.cpp b/Source/WebKit/UIProcess/WebProcessPool.cpp
+index e0cbacf60e42f..76ad37110127b 100644
+--- a/Source/WebKit/UIProcess/WebProcessPool.cpp
++++ b/Source/WebKit/UIProcess/WebProcessPool.cpp
+@@ -1615,14 +1615,14 @@ Ref<WebPageProxy> WebProcessPool::createWebPage(PageClient& pageClient, Ref<API:
+     if (siteIsolationEnabled)
+         protect(pageConfiguration->preferences())->setMultiProcessBackForwardCacheEnabled(true);
+     RefPtr preferredBrowsingContextGroup = pageConfiguration->preferredBrowsingContextGroup();
+-    RefPtr preferredFrameProcess = preferredBrowsingContextGroup ? preferredBrowsingContextGroup->processForSite(pageConfiguration->openedSite()) : nullptr;
++    RefPtr preferredProcess = preferredBrowsingContextGroup ? preferredBrowsingContextGroup->processForNavigationToSite(pageConfiguration->openedSite(), processCrossOriginIsolationForBrowsingContextGroup(preferredBrowsingContextGroup->crossOriginMode()), protect(pageConfiguration->websiteDataStore()), lockdownMode, enhancedSecurity) : nullptr;
+     auto crossOriginMode = pageConfiguration->crossOriginMode();
+     if (auto& openerInfo = pageConfiguration->openerInfo(); openerInfo && siteIsolationEnabled) {
+         ASSERT(openerInfo->browsingContextGroup->canUseProcessForCrossOriginIsolation(openerInfo->process));
+         process = openerInfo->process.ptr();
+         pageConfiguration->setProcessInheritedFromOpener(true);
+-    } else if (preferredFrameProcess)
+-        process = preferredFrameProcess->process();
++    } else if (preferredProcess)
++        process = preferredProcess;
+     else if (RefPtr openerProcess = pageConfiguration->preferredProcessFromOpener(); openerProcess && canShareProcessWithOpener(*openerProcess, pageConfiguration, lockdownMode, enhancedSecurity))
+         process = openerProcess;
+     else if (relatedPage && !relatedPage->isClosed() && relatedPage->hasSameGPUAndNetworkProcessPreferencesAs(pageConfiguration) && !siteIsolationEnabled && protect(relatedPage->browsingContextGroup())->crossOriginMode() == crossOriginMode) {
+@@ -2509,7 +2509,7 @@ void WebProcessPool::processForNavigation(WebPageProxy& page, WebFrameProxy& fra
+         if (RefPtr targetItem = navigation.targetItem(); targetItem && frame.isMainFrame()) {
+             if (RefPtr suspendedPage = targetItem->suspendedPage()) {
+                 Ref process = suspendedPage->process();
+-                if (process->state() != AuxiliaryProcessProxy::State::Terminated && browsingContextGroup.canUseProcessForCrossOriginIsolation(process) && process->matchesLockdownModeAndEnhancedSecurity(lockdownMode, enhancedSecurity)) {
++                if (process->state() != AuxiliaryProcessProxy::State::Terminated && browsingContextGroup.canUseProcessForNavigation(process, dataStore, lockdownMode, enhancedSecurity)) {
+                     ASSERT(isolatedProcessType != WebProcessProxy::IsolatedProcessType::Shared);
+                     prepareProcessForNavigation(WTF::move(process), page, suspendedPage.get(),
+                         "Using target back/forward item's process and suspended page"_s, isolatedProcessType,
+@@ -2523,7 +2523,7 @@ void WebProcessPool::processForNavigation(WebPageProxy& page, WebFrameProxy& fra
+                 backForwardCacheProcess = entry->process();
+             else if (auto processIdentifier = navigation.backForwardCacheMainFrameProcessIdentifier())
+                 backForwardCacheProcess = WebProcessProxy::processForIdentifier(*processIdentifier);
+-            if (backForwardCacheProcess && backForwardCacheProcess->state() != AuxiliaryProcessProxy::State::Terminated && browsingContextGroup.canUseProcessForCrossOriginIsolation(*backForwardCacheProcess) && backForwardCacheProcess->matchesLockdownModeAndEnhancedSecurity(lockdownMode, enhancedSecurity)) {
++            if (backForwardCacheProcess && backForwardCacheProcess->state() != AuxiliaryProcessProxy::State::Terminated && browsingContextGroup.canUseProcessForNavigation(*backForwardCacheProcess, dataStore, lockdownMode, enhancedSecurity)) {
+                 ASSERT(isolatedProcessType != WebProcessProxy::IsolatedProcessType::Shared);
+                 // The cached page may since have been evicted without the entry being dropped (e.g. its WebPage
+                 // closed after a client redirect), letting the process enter the WebProcessCache. Take it out
+@@ -2554,10 +2554,7 @@ void WebProcessPool::processForNavigation(WebPageProxy& page, WebFrameProxy& fra
+             if (!mainFrameProcess->isInProcessCache() && mainFrameProcess->crossOriginIsolation() == crossOriginIsolation)
+                 return completionHandler(mainFrameProcess.copyRef(), nullptr, "Found process for the same site as main frame"_s);
+         }
+-        RefPtr<WebProcessProxy> process;
+-        if (RefPtr frameProcess = browsingContextGroup.processForSite(site, crossOriginIsolation))
+-            process = &frameProcess->process();
+-        if (process && process->websiteDataStore() == dataStore.ptr() && process->websiteDataStore() == &page.websiteDataStore() && !process->isInProcessCache() && process->matchesLockdownModeAndEnhancedSecurity(lockdownMode, enhancedSecurity)) {
++        if (RefPtr process = browsingContextGroup.processForNavigationToSite(site, crossOriginIsolation, dataStore, lockdownMode, enhancedSecurity)) {
+             page.addAllowedFirstPartyForCookies(*process, mainFrameSite, LoadedWebArchive::No, [completionHandler = WTF::move(completionHandler), process, preventProcessShutdownScope = process->shutdownPreventingScope()] () mutable {
+                 completionHandler(process.releaseNonNull(), nullptr, "Found process for the same site"_s);
+             });
+@@ -2667,12 +2664,12 @@ std::tuple<Ref<WebProcessProxy>, RefPtr<SuspendedPageProxy>, ASCIILiteral> WebPr
+             return std::nullopt;
+ 
+         if (CheckedPtr suspendedPage = targetItem->suspendedPage()) {
+-            if (suspendedPage->process().state() != AuxiliaryProcessProxy::State::Terminated && suspendedPage->process().matchesLockdownModeAndEnhancedSecurity(lockdownMode, enhancedSecurity) && browsingContextGroup.canUseProcessForCrossOriginIsolation(suspendedPage->process()))
++            if (suspendedPage->process().state() != AuxiliaryProcessProxy::State::Terminated && browsingContextGroup.canUseProcessForNavigation(suspendedPage->process(), dataStore, lockdownMode, enhancedSecurity))
+                 return { { suspendedPage->process(), suspendedPage.get(), "Using target back/forward item's process and suspended page"_s } };
+         }
+ 
+         if (RefPtr process = WebProcessProxy::processForIdentifier(targetItem->lastProcessIdentifier())) {
+-            if (process->state() != WebProcessProxy::State::Terminated && process->matchesLockdownModeAndEnhancedSecurity(lockdownMode, enhancedSecurity) && process->hasSameGPUAndNetworkProcessPreferencesAs(pageConfiguration) && browsingContextGroup.canUseProcessForCrossOriginIsolation(*process)) {
++            if (process->state() != WebProcessProxy::State::Terminated && process->hasSameGPUAndNetworkProcessPreferencesAs(pageConfiguration) && browsingContextGroup.canUseProcessForNavigation(*process, dataStore, lockdownMode, enhancedSecurity)) {
+                 // Make sure we remove the process from the cache if it is in there since we're about to use it.
+                 if (process->isInProcessCache()) {
+                     m_webProcessCache->removeProcess(*process, WebProcessCache::ShouldShutDownProcess::No);

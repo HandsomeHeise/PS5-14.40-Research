@@ -1,0 +1,64 @@
+From 6c70588041c3d935f0823678985d04b1686488d8 Mon Sep 17 00:00:00 2001
+From: Jean-Yves Avenard <jya@apple.com>
+Date: Mon, 12 Oct 2026 18:54:14 -0700
+Subject: [PATCH] [cmake] iPhone com.apple.WebKit.WebContent.EnhancedSecurity
+ crashes on startup https://bugs.webkit.org/show_bug.cgi?id=327316
+ rdar://189855817
+
+Reviewed by Zak Ridouh.
+
+On device, WEBKIT_IOS_EXTENSION signed every process extension with the fixed
+WebContentProcessExtension.entitlements. WebContentEnhancedSecurityExtension
+thus carried com.apple.developer.cs.allow-jit and lacked
+com.apple.private.webkit.enhanced-security, and crashed at launch in
+JSC::ExecutableAllocator::disableJIT().
+
+Device builds now generate each extension's entitlements with
+process-entitlements.sh, as Xcode does. Simulator builds keep the fixed file.
+
+Fly-by: comment said the iOS process extensions use fixed entitlements, which is no longer true for device builds.
+
+* Source/WebKit/PlatformCocoa.cmake:
+
+Canonical link: https://commits.webkit.org/323524@main
+---
+ Source/WebKit/PlatformCocoa.cmake | 17 +++++++++++------
+ 1 file changed, 11 insertions(+), 6 deletions(-)
+
+diff --git a/Source/WebKit/PlatformCocoa.cmake b/Source/WebKit/PlatformCocoa.cmake
+index 6040c0c2c0aef..cca25cd46312a 100644
+--- a/Source/WebKit/PlatformCocoa.cmake
++++ b/Source/WebKit/PlatformCocoa.cmake
+@@ -82,8 +82,8 @@ set(WebKit_ENTITLEMENTS_DEPENDS
+     ${WEBKIT_DIR}/Resources/cocoa/NotificationAllowList/NonForwardedNotifications.def
+ )
+ 
+-# The iOS process extensions build with fixed entitlements, from
+-# Shared/AuxiliaryProcessExtensions.
++# The iOS process extensions generate theirs in WEBKIT_IOS_EXTENSION, where
++# their targets are created.
+ if (NOT USE_EXTENSIONKIT)
+     webkit_generate_entitlements(WebProcess
+         USING Scripts/process-entitlements.sh
+@@ -2231,12 +2231,17 @@ function(WEBKIT_DEFINE_PROCESS_EXTENSIONS)
+             "LINKER:-e,_NSExtensionMain"
+         )
+ 
+-        # Simulator: embed only. Device: embed and pass to codesign.
+-        WEBKIT_EMBED_ENTITLEMENTS(${_name} ${_entitlements})
++        # Simulator: embed only. Device: embed and pass to codesign the
++        # per-product entitlements from process-entitlements.sh.
+         if (NOT WEBKIT_SDK_IS_SIMULATOR)
+-            set_property(TARGET ${_name} PROPERTY
+-                CODE_SIGN_ENTITLEMENTS "${_entitlements}")
++            WEBKIT_GENERATE_ENTITLEMENTS(${_name}
++                USING Scripts/process-entitlements.sh
++                DEPENDS ${WebKit_ENTITLEMENTS_DEPENDS}
++                BUNDLE_IDENTIFIER ${_bundle_id}
++                PRODUCT_NAME ${_name})
++            get_target_property(_entitlements ${_name} CODE_SIGN_ENTITLEMENTS)
+         endif ()
++        WEBKIT_EMBED_ENTITLEMENTS(${_name} ${_entitlements})
+ 
+         WEBKIT_EXECUTABLE(${_name})
+     endfunction()

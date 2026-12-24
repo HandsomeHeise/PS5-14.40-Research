@@ -1,0 +1,1305 @@
+From 064aa09311e7a039460215eba307b47db84f85ba Mon Sep 17 00:00:00 2001
+From: Jonathan Bedard <jbedard@apple.com>
+Date: Fri, 6 Nov 2026 09:13:13 -0800
+Subject: [PATCH] [webkitscmpy] Separate cache by remote
+ https://bugs.webkit.org/show_bug.cgi?id=326753 rdar://189460513
+
+Reviewed by Sam Sneddon.
+
+Only cache commits from production branches on canonical remotes, since those branches never move
+backwards, tracking each remote's copy of a branch separately and computing identifiers on demand.
+
+* Tools/Scripts/libraries/webkitscmpy/webkitscmpy/local/git.py:
+(Git.Cache): Cache keys are full remote refs.
+(Git.Cache.load): Only read cached lists, discarding branches which aren't from canonical remotes.
+(Git.Cache.is_cacheable): Only the default branch and production branches are cached.
+(Git.Cache._remotes_for): The default branch is only tracked on the default remote.
+(Git.Cache._key): Construct a cache key from a remote and branch.
+(Git.Cache._parse_key): Extract the remote and branch from a cache key.
+(Git.Cache._keys_for): Cache keys for a branch, ordered by remote security level.
+(Git.Cache._save): Shared logic for atomically writing the cache to disk.
+(Git.Cache._reset): Discard computed identifiers.
+(Git.Cache._fill_branch): Compute identifiers for each copy of a branch.
+(Git.Cache._branch_point): Determine a branch point from its position on the default branch, only identifiers on the default branch are branch points.
+(Git.Cache._identifier_for):
+(Git.Cache._search): Compute identifiers one branch at a time until a commit is found.
+(Git.Cache._fill): Compute identifiers for a single remote's copy of a branch.
+(Git.Cache.populate): Update every canonical copy of a branch, populating the default branch for branches we don't cache.
+(Git.Cache._history_through): Find history shared with another copy of a branch.
+(Git.Cache._populate): Walk a remote branch, skipping the walk if another copy already contains the tip. Fail if a branch intersects with itself without shared history. Never abbreviate commit hashes.
+(Git.Cache._populate._append): Match branch names exactly.
+(Git.Cache._lookup): Find an identifier on any copy of a branch.
+(Git.Cache.to_hash): Use _lookup.
+(Git.Cache.to_revision): Ditto.
+(Git.Cache.to_identifier): Use _search.
+(Git): Define the default remote before constructing the cache.
+(Git.default_branch): Fall back to 'main' instead of None.
+(Git.commit): Never abbreviate commit hashes.
+(Git.commits): Ditto.
+(Git.find): The default branch can no longer be None.
+(Git.rebase): Local branches are no longer cached.
+(Git.pull): Ditto.
+(Git.remote_for):
+(Git.Cache.populate._append): Deleted.
+(Git.Cache.clear): Deleted.
+* Tools/Scripts/libraries/webkitscmpy/webkitscmpy/mocks/local/git.py:
+(resolve_all_commits): Handle remote refs moved by update-ref.
+(rev_list.resolve): Resolve remote refs by the branch they name.
+(rev_list): Use resolve.
+* Tools/Scripts/libraries/webkitscmpy/webkitscmpy/scm_base.py:
+(ScmBase.default_branch): The default branch can no longer be None.
+(ScmBase.branch_priority): Sort key used to canonicalize commits.
+(ScmBase.prioritize_branches): Use branch_priority.
+(ScmBase.find): The default branch can no longer be None.
+* Tools/Scripts/libraries/webkitscmpy/webkitscmpy/test/git_unittest.py:
+(TestGit.test_log):
+(test_remote_for_default_branch):
+* Tools/Scripts/libraries/webkitscmpy/webkitscmpy/test/scm_unittest.py:
+(TestScm.test_prod_branches):
+(TestScm):
+(TestScm._Repository):
+(TestScm.test_branch_priority):
+(TestScm.test_branch_priority_sorted):
+(TestScm.test_prioritize_branches):
+(TestScm.test_prioritize_branches_preferred):
+
+Canonical link: https://commits.webkit.org/325941@main
+---
+ .../webkitscmpy/webkitscmpy/local/git.py      | 432 +++++++++++-------
+ .../webkitscmpy/mocks/local/git.py            |  77 ++--
+ .../webkitscmpy/webkitscmpy/scm_base.py       |  34 +-
+ .../webkitscmpy/test/git_unittest.py          | 304 +++++++++++-
+ .../webkitscmpy/test/scm_unittest.py          |  48 +-
+ 5 files changed, 669 insertions(+), 226 deletions(-)
+
+diff --git a/Tools/Scripts/libraries/webkitscmpy/webkitscmpy/local/git.py b/Tools/Scripts/libraries/webkitscmpy/webkitscmpy/local/git.py
+index 7b3bd369e8600..b079243f21f5a 100644
+--- a/Tools/Scripts/libraries/webkitscmpy/webkitscmpy/local/git.py
++++ b/Tools/Scripts/libraries/webkitscmpy/webkitscmpy/local/git.py
+@@ -28,6 +28,7 @@
+ import re
+ import subprocess
+ import sys
++import tempfile
+ import time
+ from typing import Any, Iterator, TYPE_CHECKING, overload
+ 
+@@ -44,6 +45,13 @@
+ 
+ class Git(Scm):
+     class Cache(object):
++        REMOTE_REF_PREFIX = 'refs/remotes/'
++
++        # Older versions of webkitscmpy keyed top-level 'hashes' and 'revisions' by branch name. Worktrees share this file, so
++        # we ignore those keys and omit them when saving, leaving older versions with an empty cache to repopulate. Older versions
++        # only save their own keys, which leaves us with an empty cache to repopulate in turn.
++        CONTENT_KEY = 'remotes'
++
+         def __init__(self, repo: Git, guranteed_for: int = 10) -> None:
+             self.repo = repo
+             self._ordered_commits: dict[str, list[str]] = {}
+@@ -61,42 +69,133 @@ def load(self) -> None:
+ 
+             try:
+                 with open(self.path) as file:
+-                    content = json.load(file)
+-                    self._ordered_commits = content['hashes']
+-                    self._ordered_revisions = content['revisions']
+-
+-                default_branch = self.repo.default_branch
+-                assert default_branch is not None  # _fill(None) raises a KeyError, which is also caught below
+-                self._fill(default_branch)
+-                for branch in self._ordered_commits.keys():
+-                    if branch == self.repo.default_branch:
+-                        continue
+-                    if not self._ordered_commits[branch]:
+-                        caches: list[dict[str, Any]] = [self._ordered_commits, self._ordered_revisions, self._last_populated]
+-                        for d in caches:
+-                            if branch in d:
+-                                del d[branch]
+-                        continue
+-                    self._fill(branch)
++                    content = json.load(file)[self.CONTENT_KEY]
++                hashes: dict[str, list[str]] = content['hashes']
++                revisions: dict[str, list[int | None]] = content['revisions']
++
++                # Only branches from canonical remotes are cached, discard anything else
++                for key in list(hashes.keys()):
++                    remote, branch = self._parse_key(key)
++                    if not hashes[key] or not self.is_cacheable(branch) or remote not in self._remotes_for(branch) or key not in revisions:
++                        del hashes[key]
+             except BaseException:
+-                pass
++                return
++
++            self._ordered_commits = hashes
++            self._ordered_revisions = {key: revisions[key] for key in hashes.keys()}
+ 
+         @property
+         def path(self) -> str:
+             return os.path.join(self.repo.common_directory, 'identifiers.json')
+ 
+-        def _fill(self, branch: str) -> None:
++        def is_cacheable(self, branch: str) -> bool:
++            # Production branches on canonical remotes never move backwards, so their identifiers can't go stale
++            return branch == self.repo.default_branch or bool(self.repo.prod_branches.match(branch))
++
++        def _remotes_for(self, branch: str) -> list[str]:
++            if branch == self.repo.default_branch:
++                return [self.repo.default_remote]
++            return self.repo.source_remotes()
++
++        @classmethod
++        def _key(cls, remote: str, branch: str) -> str:
++            return '{}{}/{}'.format(cls.REMOTE_REF_PREFIX, remote, branch)
++
++        @classmethod
++        def _parse_key(cls, key: str) -> tuple[str, str]:
++            if not key.startswith(cls.REMOTE_REF_PREFIX):
++                return '', ''
++            remote, _, branch = key[len(cls.REMOTE_REF_PREFIX):].partition('/')
++            return remote, branch
++
++        def _keys_for(self, branch: str) -> list[str]:
++            keys = [self._key(remote, branch) for remote in self._remotes_for(branch)]
++            return [key for key in keys if key in self._ordered_commits]
++
++        def _save(self) -> None:
++            # Write to a temporary file and atomically replace the cache so concurrent readers never see a partial file
++            head, tail = os.path.split(self.path)
++            temporary = None
++            try:
++                with tempfile.NamedTemporaryFile('w', dir=head, prefix=os.path.splitext(tail)[0], suffix='.json.lock', delete=False) as file:
++                    temporary = file.name
++                    json.dump({
++                        self.CONTENT_KEY: {
++                            'hashes': self._ordered_commits,
++                            'revisions': self._ordered_revisions,
++                        },
++                    }, file)
++                os.replace(temporary, self.path)
++            except (IOError, OSError):
++                self.repo.log("Failed to write identifier cache to '{}'".format(self.path))
++                if temporary and os.path.exists(temporary):
++                    try:
++                        os.remove(temporary)
++                    except OSError:
++                        pass
++
++        def _reset(self) -> None:
++            self._hash_to_identifiers = NestedFuzzyDict(primary_size=6)
++            self._revisions_to_identifiers = {}
++
++        def _fill_branch(self, branch: str) -> None:
++            # Identifiers are computed when a branch is needed, filling stops at the first commit we already know about
++            for key in self._keys_for(branch):
++                self._fill(key)
++
++        def _branch_point(self, hash: str) -> int | None:
+             default_branch = self.repo.default_branch
+-            if branch == default_branch:
+-                branch_point = None
+-            elif self._ordered_commits[branch] and self._ordered_commits[branch][0] in self._hash_to_identifiers:
+-                branch_point = int(self._hash_to_identifiers[self._ordered_commits[branch][0]].split('@')[0])
++            parsed = Commit._parse_identifier(self._hash_to_identifiers.get(hash), do_assert=False)
++            if parsed and parsed[2] == default_branch:
++                return parsed[1]
++
++            # The default branch is huge, the position of a commit is its identifier, so looking up a branch point doesn't need every identifier
++            for key in self._keys_for(default_branch):
++                try:
++                    return self._ordered_commits[key].index(hash, 1)
++                except ValueError:
++                    continue
++            return None
++
++        def _identifier_for(self, hash: str | None, revision: int | None) -> str | None:
++            if revision:
++                return self._revisions_to_identifiers.get(revision)
++            if not hash:
++                return None
++            try:
++                return self._hash_to_identifiers.get(hash)
++            except KeyError:  # Means the hash wasn't specific enough
++                return None
++
++        def _search(self, branch: str | None, *, hash: str | None = None, revision: int | None = None) -> str | None:
++            # Compute identifiers one branch at a time until we find what we're looking for. The default branch is huge,
++            # so we check the caller's branch first. Without a branch, we check every cached branch in priority order.
++            default_branch = self.repo.default_branch
++            if branch:
++                candidates = [branch] if branch == default_branch else [branch, default_branch]
+             else:
+-                return
++                candidates = sorted({self._parse_key(key)[1] for key in self._ordered_commits.keys()}, key=self.repo.branch_priority)
+ 
+-            index = len(self._ordered_commits[branch]) - 1
++            for candidate in candidates:
++                self._fill_branch(candidate)
++                result = self._identifier_for(hash, revision)
++                # Without a branch, an identifier computed earlier may be from a lower priority branch than one we haven't filled yet
++                if result and (branch or self.repo.branch_priority(result.split('@')[-1]) <= self.repo.branch_priority(candidate)):
++                    return result
++            return self._identifier_for(hash, revision)
++
++        def _fill(self, key: str) -> None:
++            default_branch = self.repo.default_branch
++            branch = self._parse_key(key)[1]
++            branch_point = None
++            if branch != default_branch:
++                branch_point = self._branch_point(self._ordered_commits[key][0]) if self._ordered_commits[key] else None
++                if branch_point is None:
++                    return
++
++            index = len(self._ordered_commits[key]) - 1
+             while index:
+-                identifier = self._hash_to_identifiers.get(self._ordered_commits[branch][index])
++                identifier = self._hash_to_identifiers.get(self._ordered_commits[key][index])
+ 
+                 if identifier:
+                     id_branch = identifier.split('@')[-1]
+@@ -106,44 +205,100 @@ def _fill(self, branch: str) -> None:
+                         break
+ 
+                 identifier = '{}@{}'.format('{}.{}'.format(branch_point, index) if branch_point else index, branch)
+-                self._hash_to_identifiers[self._ordered_commits[branch][index]] = identifier
+-                revision = self._ordered_revisions[branch][index]
++                self._hash_to_identifiers[self._ordered_commits[key][index]] = identifier
++                revision = self._ordered_revisions[key][index]
+                 if revision:
+                     self._revisions_to_identifiers[revision] = identifier
+                 index -= 1
+ 
+-        def populate(self, branch: str | None = None, remote: str | None = None) -> None:
++        def populate(self, branch: str | None = None) -> None:
+             branch = branch or self.repo.branch
+-            if not branch:
+-                return
++            # Branches we don't cache can still contain commits from the default branch
++            if not branch or not self.is_cacheable(branch):
++                branch = self.repo.default_branch
+             if self._last_populated.get(branch, 0) + self._guranteed_for > time.time():
+                 return
+-            default_branch = self.repo.default_branch
+-            is_default_branch = branch == default_branch
+-            if branch not in self._ordered_commits:
+-                self._ordered_commits[branch] = [''] if is_default_branch else []
+-                self._ordered_revisions[branch] = [0] if is_default_branch else []
+ 
+             # If we aren't on the default branch, we will need the default branch to determine when
+             # our  branch  intersects with the default branch.
+-            if not is_default_branch:
+-                self.populate(branch=self.repo.default_branch, remote=self.repo.default_remote)
+-                self.populate(branch=self.repo.default_branch)
++            default_branch = self.repo.default_branch
++            if branch != default_branch:
++                self.populate(branch=default_branch)
++                # Walking a production branch stops at the first commit with an identifier on the default branch, so the default branch's
++                # identifiers need to be computed. populate() usually already did this, but not if it returned early after a _reset().
++                self._fill_branch(default_branch)
++            self._last_populated[branch] = time.time()
++            self._fill_branch(branch)
++
++            changed = False
++            stale = False
++            for remote in self._remotes_for(branch):
++                key = self._key(remote, branch)
++                # _populate assigns a new list rather than modifying this one, which is what lets us compare against it below
++                existing = self._ordered_commits.get(key, [])
++                if not self._populate(key):
++                    continue
++                changed = True
++                stale |= existing != self._ordered_commits[key][:len(existing)]
++
++                # Other copies of this branch may share the history we just found
++                self._fill(key)
++
++            if not changed:
++                return
++
++            # Cached branches should never move backwards, but if one does, commits which are no longer on it (and anything
++            # branched from them) have stale identifiers. This is a safety net, not something we expect to happen.
++            if stale:
++                self._reset()
++                self._fill_branch(branch)
++            self._save()
++
++        def _history_through(self, key: str, hash: str) -> tuple[list[str], list[int | None]] | None:
++            # Any copy of a branch which contains a commit shares that branch's history up to that commit, regardless of which remote it came from
++            branch = self._parse_key(key)[1]
++            parsed = Commit._parse_identifier(self._hash_to_identifiers.get(hash))
++            if not parsed or parsed[2] != branch:
++                return None
++            index = parsed[1]
++            for candidate in [key] + self._keys_for(branch):
++                commits = self._ordered_commits.get(candidate, [])
++                if len(commits) > index and commits[index] == hash:
++                    return commits[:index + 1], self._ordered_revisions[candidate][:index + 1]
++            return None
++
++        def _populate(self, key: str) -> bool:
++            branch = self._parse_key(key)[1]
++            default_branch = self.repo.default_branch
++            is_default_branch = branch == default_branch
++
++            tip = run(
++                [self.repo.executable(), 'rev-parse', key],
++                cwd=self.repo.root_path, capture_output=True, encoding='utf-8',
++            )
++            if tip.returncode:
++                return False
++            if self._ordered_commits.get(key, [None])[-1] == tip.stdout.strip():
++                return False
++
++            # If we already know about the tip, this copy of the branch is behind another copy and we don't need to walk it
++            shared = self._history_through(key, tip.stdout.strip())
++            if shared:
++                self._ordered_commits[key], self._ordered_revisions[key] = shared
++                return True
++
+             hashes: list[str] = []
+             revisions: list[int | None] = []
+ 
+-            def _append(branch: str, hash: str, revision: int | None = None) -> bool:
++            def _append(hash: str, revision: int | None = None) -> bool:
+                 hashes.append(hash)
+                 revisions.append(revision)
+-                identifier = self._hash_to_identifiers.get(hash, '')
+-                assert identifier is not None  # get() returns the default we provided
+-                assert default_branch is not None  # endswith(None) would raise a TypeError
+-                return identifier.endswith(default_branch) or identifier.endswith(branch)
++                identifier = self._hash_to_identifiers.get(hash)
++                return identifier is not None and identifier.split('@')[-1] in (default_branch, branch)
+ 
+             intersected = False
+-            self._last_populated[branch] = time.time()
+             with subprocess.Popen(
+-                [self.repo.executable(), '--no-replace-objects', 'log', '{}/{}'.format(remote, branch) if remote else branch, '--no-decorate', '--date=unix', '--'],
++                [self.repo.executable(), '--no-replace-objects', 'log', key, '--no-decorate', '--no-abbrev-commit', '--date=unix', '--'],
+                 cwd=self.repo.root_path,
+                 stdout=subprocess.PIPE,
+                 stderr=subprocess.PIPE,
+@@ -151,7 +306,7 @@ def _append(branch: str, hash: str, revision: int | None = None) -> bool:
+             ) as log:
+                 try:
+                     if log.poll():
+-                        raise self.repo.Exception("Failed to construct branch history for '{}'".format(branch))
++                        raise self.repo.Exception("Failed to construct branch history for '{}'".format(key))
+ 
+                     hash = None
+                     revision = None
+@@ -167,7 +322,7 @@ def _append(branch: str, hash: str, revision: int | None = None) -> bool:
+                             line = log.stdout.readline()
+                             continue
+ 
+-                        if hash and _append(branch, hash, revision=revision):
++                        if hash and _append(hash, revision=revision):
+                             hash = None
+                             intersected = True
+                             break
+@@ -177,70 +332,42 @@ def _append(branch: str, hash: str, revision: int | None = None) -> bool:
+                         line = log.stdout.readline()
+ 
+                     if hash:
+-                        intersected = _append(branch, hash, revision=revision)
++                        intersected = _append(hash, revision=revision)
+ 
+                     if log.poll():
+-                        return
++                        return False
+                 finally:
+                     log.kill()
+ 
+-            if not hashes or intersected and len(hashes) <= 1:
+-                return
+-
++            if not hashes:
++                return False
+             hashes.reverse()
+             revisions.reverse()
+ 
+-            intersected = False
+-            order = len(self._ordered_commits[branch]) - 1
+-            while order > 0:
+-                if hashes[0] == self._ordered_commits[branch][order]:
+-                    order -= 1
+-                    intersected = True
+-                    break
+-                order -= 1
+-            if intersected or branch == self.repo.default_branch:
+-                self._ordered_commits[branch] = self._ordered_commits[branch][:order + 1] + hashes
+-                self._ordered_revisions[branch] = self._ordered_revisions[branch][:order + 1] + revisions
+-            else:
+-                self._ordered_commits[branch] = hashes
+-                self._ordered_revisions[branch] = revisions
+-            self._fill(branch)
+-
+-            try:
+-                with open(self.path, 'w') as file:
+-                    json.dump(dict(
+-                        hashes=self._ordered_commits,
+-                        revisions=self._ordered_revisions,
+-                    ), file, indent=4)
+-            except (IOError, OSError):
+-                self.repo.log("Failed to write identifier cache to '{}'".format(self.path))
+-
+-        def clear(self, branch: str | None) -> None:
+-            caches: list[dict[str, Any]] = [self._ordered_commits, self._ordered_revisions, self._last_populated]
+-            for d in caches:
+-                if branch in d:
+-                    del d[branch]
+-
+-            self._hash_to_identifiers = NestedFuzzyDict(primary_size=6)
+-            self._revisions_to_identifiers = {}
+-
+-            default_branch = self.repo.default_branch
+-            if default_branch not in self._ordered_commits:
+-                return
+-            self._fill(default_branch)
+-            for branch in self._ordered_commits.keys():
+-                if branch == default_branch:
+-                    continue
+-                self._fill(branch)
+-
+-            try:
+-                with open(self.path, 'w') as file:
+-                    json.dump(dict(
+-                        hashes=self._ordered_commits,
+-                        revisions=self._ordered_revisions,
+-                    ), file, indent=4)
+-            except (IOError, OSError):
+-                self.repo.log("Failed to write identifier cache to '{}'".format(self.path))
++            # We stopped at a commit we already know about, either the branch point of a production branch or a commit on another copy of this branch
++            prefix: list[str] = []
++            prefix_revisions: list[int | None] = []
++            if intersected:
++                shared = self._history_through(key, hashes[0])
++                if shared:
++                    prefix, prefix_revisions = shared[0][:-1], shared[1][:-1]
++                # Only a commit on the default branch can be a branch point, other intersections need shared history
++                elif (self._hash_to_identifiers.get(hashes[0]) or '').split('@')[-1] == branch:
++                    self.repo.log("Failed to find history shared with '{}'".format(key))
++                    return False
++            elif is_default_branch:
++                prefix = ['']
++                prefix_revisions = [0]
++
++            self._ordered_commits[key] = prefix + hashes
++            self._ordered_revisions[key] = prefix_revisions + revisions
++            return True
++
++        def _lookup(self, table: dict[str, list[Any]], branch: str, b_count: int) -> Any:
++            for key in self._keys_for(branch):
++                if len(table.get(key, [])) > b_count:
++                    return table[key][b_count]
++            return None
+ 
+         def to_hash(self, revision: int | str | None = None, identifier: str | None = None, populate: bool = True, branch: str | None = None) -> str | None:
+             if revision:
+@@ -250,14 +377,16 @@ def to_hash(self, revision: int | str | None = None, identifier: str | None = No
+                 return None
+ 
+             _, b_count, branch = parts
+-            if b_count < 0:
++            if b_count < 0 or not branch:
+                 return None
+-            if branch in self._ordered_commits and len(self._ordered_commits[branch]) > b_count:
+-                return self._ordered_commits[branch][b_count]
++            result: str | None = self._lookup(self._ordered_commits, branch, b_count)
++            if result:
++                return result
+ 
+             self.load()
+-            if branch in self._ordered_commits and len(self._ordered_commits[branch]) > b_count:
+-                return self._ordered_commits[branch][b_count]
++            result = self._lookup(self._ordered_commits, branch, b_count)
++            if result:
++                return result
+             if populate:
+                 self.populate(branch=branch)
+                 return self.to_hash(identifier=identifier, populate=False)
+@@ -271,49 +400,38 @@ def to_revision(self, hash: str | None = None, identifier: str | None = None, po
+                 return None
+ 
+             _, b_count, branch = parts
+-            if b_count < 0:
++            if b_count < 0 or not branch:
+                 return None
+-            if branch in self._ordered_revisions and len(self._ordered_revisions[branch]) > b_count:
+-                return self._ordered_revisions[branch][b_count]
++            result: int | None = self._lookup(self._ordered_revisions, branch, b_count)
++            if result:
++                return result
+ 
+             self.load()
+-            if branch in self._ordered_revisions and len(self._ordered_revisions[branch]) > b_count:
+-                return self._ordered_revisions[branch][b_count]
++            result = self._lookup(self._ordered_revisions, branch, b_count)
++            if result:
++                return result
+             if populate:
+                 self.populate(branch=branch)
+                 return self.to_revision(identifier=identifier, populate=False)
+             return None
+ 
+         def to_identifier(self, hash: str | None = None, revision: int | str | None = None, populate: bool = True, branch: str | None = None) -> str | None:
+-            revision = Commit._parse_revision(revision, do_assert=False)
+-            if revision:
+-                if revision in self._revisions_to_identifiers:
+-                    return self._revisions_to_identifiers[revision]
+-
+-                self.load()
+-                if revision in self._revisions_to_identifiers:
+-                    return self._revisions_to_identifiers[revision]
+-                if populate:
+-                    self.populate(branch=branch)
+-                    return self.to_identifier(revision=revision, populate=False)
++            parsed_revision = Commit._parse_revision(revision, do_assert=False)
++            parsed_hash = None if parsed_revision else Commit._parse_hash(hash, do_assert=False)
++            if not parsed_revision and not parsed_hash:
+                 return None
+ 
+-            hash = Commit._parse_hash(hash, do_assert=False)
+-            if hash:
+-                try:
+-                    candidate = self._hash_to_identifiers.get(hash)
+-                except KeyError:  # Means the hash wasn't specific enough
+-                    return None
+-                if candidate:
+-                    return candidate
+-
+-                self.load()
+-                candidate = self._hash_to_identifiers.get(hash)
+-                if candidate:
+-                    return candidate
+-                if populate:
+-                    self.populate(branch=branch)
+-                    return self.to_identifier(hash=hash, populate=False)
++            candidate = self._search(branch, hash=parsed_hash, revision=parsed_revision)
++            if candidate:
++                return candidate
++
++            self.load()
++            candidate = self._search(branch, hash=parsed_hash, revision=parsed_revision)
++            if candidate:
++                return candidate
++            if populate:
++                self.populate(branch=branch)
++                return self.to_identifier(hash=hash, revision=revision, populate=False, branch=branch)
+             return None
+ 
+ 
+@@ -417,8 +535,8 @@ def __init__(
+             classifier=classifier,
+         )
+         self._branch: str | None = None
+-        self.cache = self.Cache(self) if self.root_path and cached else None
+         self.default_remote = 'origin'
++        self.cache = self.Cache(self) if self.root_path and cached else None
+         if not self.root_path:
+             raise OSError('Provided path {} is not a git repository'.format(path))
+ 
+@@ -492,7 +610,7 @@ def is_worktree(self) -> bool:
+ 
+     @property
+     @decorators.Memoize()
+-    def default_branch(self) -> str | None:
++    def default_branch(self) -> str:
+         for name in ['HEAD', 'main', 'master']:
+             result = run([self.executable(), 'rev-parse', '--symbolic-full-name', 'refs/remotes/{}/{}'.format(self.default_remote, name)],
+                          cwd=self.path, capture_output=True, encoding='utf-8')
+@@ -502,11 +620,9 @@ def default_branch(self) -> str | None:
+                 return s[len('refs/remotes/{}/'.format(self.default_remote)):]
+ 
+         candidates = self.branches
+-        if 'main' in candidates:
+-            return 'main'
+-        if 'master' in candidates:
++        if 'master' in candidates and 'main' not in candidates:
+             return 'master'
+-        return None
++        return 'main'
+ 
+     @property
+     def branch(self) -> str | None:
+@@ -859,7 +975,7 @@ def commit(self, hash: str | None = None, revision: int | str | None = None, ide
+ 
+         default_branch = self.default_branch
+         parsed_branch_point = None
+-        log_format = ['-1', '--no-decorate', '--date=unix', '--format=fuller'] if include_log else ['-1', '--no-decorate', '--date=unix', '--format=short']
++        log_format = ['-1', '--no-decorate', '--no-abbrev-commit', '--date=unix', '--format=fuller'] if include_log else ['-1', '--no-decorate', '--no-abbrev-commit', '--date=unix', '--format=short']
+ 
+         # Determine the `git log` output and branch for a given identifier
+         if identifier is not None:
+@@ -1091,7 +1207,7 @@ def commits(self, begin: dict[str, Any] | None = None, end: dict[str, Any] | Non
+                     in_scope.add(line)
+ 
+         with subprocess.Popen(
+-            [self.executable(), 'log', '--format=fuller', '--no-decorate', '--date=unix',
++            [self.executable(), 'log', '--format=fuller', '--no-decorate', '--no-abbrev-commit', '--date=unix',
+              '{}..{}'.format(begin_commit.hash, end_commit.hash), '--'],
+             cwd=self.root_path,
+             stdout=subprocess.PIPE,
+@@ -1186,7 +1302,7 @@ def find(self, argument: str, include_log: bool = True, include_identifier: bool
+ 
+         # Map any candidate default branch to the one used by this repository
+         if argument in self.DEFAULT_BRANCHES:
+-            argument = self.default_branch or argument
++            argument = self.default_branch
+ 
+         # See if the argument the user specified is a recognized commit format
+         parsed_commit = Commit.parse(argument, do_assert=False)
+@@ -1379,8 +1495,6 @@ def rebase(self, target: str, base: str | None = None, head: str = 'HEAD', recom
+             command + ['rebase', '--onto', target_ref, base_ref or target_ref, head_ref],
+             cwd=self.root_path,
+         ).returncode
+-        if self.cache:
+-            self.cache.clear(head_ref if head_ref != 'HEAD' else self.branch)
+         if code or not recommit:
+             return code
+ 
+@@ -1432,8 +1546,6 @@ def pull(self, rebase: bool | None = None, branch: str | None = None, remote: st
+             elif rebase is False:
+                 command += ['--rebase=False']
+             code = run(command, cwd=self.root_path).returncode
+-        if self.cache and rebase and branch != self.branch:
+-            self.cache.clear(self.branch)
+ 
+         if not code and branch and rebase:
+             assert commit is not None  # Computed above, because branch is set
+@@ -1555,8 +1667,16 @@ def files_changed(self, argument: str | None = None) -> list[str]:
+         return files
+ 
+     def remote_for(self, argument: str) -> str | None:
+-        impersonal_candidates = [f'refs/remotes/{remote}/{argument}' for remote in self.source_remotes()]
+-        all_candidates = [f'refs/remotes/{remote}/{argument}' for remote in self.source_remotes(personal=True)]
++        impersonal_remotes = self.source_remotes()
++        all_remotes = self.source_remotes(personal=True)
++        if argument == self.default_branch:
++            # Other remotes' copies of the default branch are never actually ahead of the default remote, they
++            # only appear to be when they've been fetched more recently. This matches Git.Cache._remotes_for.
++            all_remotes = [self.default_remote] + all_remotes[len(impersonal_remotes):]
++            impersonal_remotes = [self.default_remote]
++
++        impersonal_candidates = [f'refs/remotes/{remote}/{argument}' for remote in impersonal_remotes]
++        all_candidates = [f'refs/remotes/{remote}/{argument}' for remote in all_remotes]
+         assert all_candidates[: len(impersonal_candidates)] == impersonal_candidates
+         personal_candidates = all_candidates[len(impersonal_candidates):]
+ 
+diff --git a/Tools/Scripts/libraries/webkitscmpy/webkitscmpy/mocks/local/git.py b/Tools/Scripts/libraries/webkitscmpy/webkitscmpy/mocks/local/git.py
+index 185eeaecaed2f..39a1edc7dcf77 100644
+--- a/Tools/Scripts/libraries/webkitscmpy/webkitscmpy/mocks/local/git.py
++++ b/Tools/Scripts/libraries/webkitscmpy/webkitscmpy/mocks/local/git.py
+@@ -352,7 +352,7 @@ def editor_generator(*args, **kwargs):
+                     stdout='{}\n'.format(self.find(args[2]).hash),
+                 ) if self.find(args[2]) else mocks.ProcessCompletion(returncode=128)
+             ), mocks.Subprocess.Route(
+-                self.executable, 'log', re.compile(r'.+'), '-1', '--no-decorate', '--date=unix',
++                self.executable, 'log', re.compile(r'.+'), '-1', '--no-decorate', '--no-abbrev-commit', '--date=unix',
+                 cwd=self.path,
+                 generator=lambda *args, **kwargs: mocks.ProcessCompletion(
+                     returncode=0,
+@@ -377,7 +377,7 @@ def editor_generator(*args, **kwargs):
+                         ),
+                 ) if self.find(args[2]) else mocks.ProcessCompletion(returncode=128),
+             ), mocks.Subprocess.Route(
+-                self.executable, 'log', '--format=fuller', '--no-decorate', '--date=unix', re.compile(r'.+'),
++                self.executable, 'log', '--format=fuller', '--no-decorate', '--no-abbrev-commit', '--date=unix', re.compile(r'.+'),
+                 cwd=self.path,
+                 generator=lambda *args, **kwargs: mocks.ProcessCompletion(
+                     returncode=0,
+@@ -401,7 +401,7 @@ def editor_generator(*args, **kwargs):
+                                     commit.revision,
+                                 )] if git_svn else []),
+                             )
+-                        ) for commit in list(self.rev_list(args[5]))
++                        ) for commit in list(self.rev_list(args[6]))
+                     ])
+                 )
+             ),
+@@ -1361,6 +1361,7 @@ def move_branch(self, to_be_moved, moved_to):
+             self.commits[to_be_moved] = self.commits[moved_to]
+             self.head = self.commits[to_be_moved][-1]
+             return mocks.ProcessCompletion(returncode=0)
++        # The first commit of a non-default branch is its branch point, which is already on the default branch
+         self.commits[to_be_moved] += [
+             Commit(
+                 branch=to_be_moved, repository_id=commit.repository_id,
+@@ -1368,7 +1369,7 @@ def move_branch(self, to_be_moved, moved_to):
+                 identifier=commit.identifier + (commit.branch_point or 0), branch_point=None,
+                 hash=commit.hash, revision=commit.revision,
+                 author=commit.author, message=commit.message,
+-            ) for commit in self.commits[moved_to]
++            ) for commit in self.commits[moved_to][1:]
+         ]
+         self.head = self.commits[to_be_moved][-1]
+         return mocks.ProcessCompletion(returncode=0)
+@@ -1503,8 +1504,10 @@ def resolve_all_commits(self, branch, remote=None):
+             head_index = None
+             if not remote:
+                 commits_part = self.commits[last_commit.branch]
+-            else:
++            elif '{}/{}'.format(remote, last_commit.branch) in self.remotes:
+                 commits_part = self.remotes['{}/{}'.format(remote, last_commit.branch)]
++            else:  # Remote refs moved by update-ref already contain their full history
++                break
+             for i in range(len(commits_part)):
+                 if commits_part[i].hash == last_commit.hash:
+                     head_index = i
+@@ -1523,48 +1526,30 @@ def rev_list(self, something):
+         A..B = A u B - A
+         A...B = A u B - A n B
+         """
+-        two_dots = False
+-        triple_dots = False
+-        a_commit = None
+-        a_remote = None
+-        b_commit = None
+-        b_remote = None
+-        if '...' in something:
+-            something = something.split('...')
+-            triple_dots = True
+-            a_commit = self.find(something[0])
+-            b_commit = self.find(something[1])
+-            if something[0] in self.remotes:
+-                a_remote = something[0].replace('/{}'.format(a_commit.branch), '')
+-            if something[1] in self.remotes:
+-                b_remote = something[1].replace('/{}'.format(b_commit.branch), '')
+-        elif '..' in something:
+-            something = something.split('..')
+-            two_dots = True
+-            a_commit = self.find(something[0])
+-            b_commit = self.find(something[1])
+-            if something[0] in self.remotes:
+-                a_remote = something[0].replace('/{}'.format(a_commit.branch), '')
+-            if something[1] in self.remotes:
+-                b_remote = something[1].replace('/{}'.format(b_commit.branch), '')
+-        else:
+-            a_commit = self.find(something)
+-            if something in self.remotes:
+-                a_remote = something.replace('/{}'.format(a_commit.branch), '')
+-
+-        a_commits = []
+-        a_branch_commits = self.resolve_all_commits(a_commit.branch, remote=a_remote) if a_commit else []
+-        for commit in a_branch_commits:
+-            a_commits.append(commit)
+-            if commit.hash == a_commit.hash:
+-                break
++        def resolve(ref):
++            ref = str(ref).replace('refs/remotes/', '').replace('remotes/', '')
++            commit = self.find(ref)
++            if not commit:
++                return None, []
++            # Remote refs are resolved by the branch they name, not the branch of their tip commit
++            remote, branch = ref.split('/', 1) if ref in self.remotes else (None, commit.branch)
++            commits = []
++            for candidate in self.resolve_all_commits(branch, remote=remote):
++                commits.append(candidate)
++                if candidate.hash == commit.hash:
++                    break
++            return commit, commits
+ 
+-        b_commits = []
+-        b_branch_commits = self.resolve_all_commits(b_commit.branch, remote=b_remote) if b_commit else []
+-        for commit in b_branch_commits:
+-            b_commits.append(commit)
+-            if commit.hash == b_commit.hash:
+-                break
++        two_dots = '..' in something and '...' not in something
++        triple_dots = '...' in something
++        if triple_dots:
++            a, b = something.split('...')
++        elif two_dots:
++            a, b = something.split('..')
++        else:
++            a, b = something, None
++        a_commit, a_commits = resolve(a)
++        b_commit, b_commits = resolve(b) if b else (None, [])
+ 
+         if not two_dots and not triple_dots:
+             return list(reversed(a_commits))
+diff --git a/Tools/Scripts/libraries/webkitscmpy/webkitscmpy/scm_base.py b/Tools/Scripts/libraries/webkitscmpy/webkitscmpy/scm_base.py
+index 59a1ff4ea99bc..591ce11951c0d 100644
+--- a/Tools/Scripts/libraries/webkitscmpy/webkitscmpy/scm_base.py
++++ b/Tools/Scripts/libraries/webkitscmpy/webkitscmpy/scm_base.py
+@@ -68,7 +68,7 @@ def is_git(self) -> bool:
+         return False
+ 
+     @property
+-    def default_branch(self) -> str | None:
++    def default_branch(self) -> str:
+         raise NotImplementedError()
+ 
+     @property
+@@ -117,29 +117,23 @@ def _commit_range(self, begin: dict[str, Any] | None = None, end: dict[str, Any]
+     def commits(self, begin: dict[str, Any] | None = None, end: dict[str, Any] | None = None, include_log: bool = True, include_identifier: bool = True) -> Iterator[Commit]:
+         raise NotImplementedError()
+ 
++    def branch_priority(self, branch: str, preferred_branch: str | None = None) -> tuple[int, str]:
++        if branch == self.default_branch:
++            return 0, branch
++        if self.prod_branches.match(branch):
++            return 1, branch
++        if not self.dev_branches.match(branch):
++            return 2, branch
++        if branch == preferred_branch:
++            return 3, branch
++        return 4, branch
++
+     def prioritize_branches(self, branches: Sequence[str], preferred_branch: str | None = None) -> str | None:
+         if not branches:
+             return None
+         if len(branches) == 1:
+             return branches[0]
+-
+-        default_branch = self.default_branch
+-        if default_branch in branches:
+-            return default_branch
+-
+-        # We don't have enough information to determine a branch. We prefer production branches first,
+-        # then any branch which isn't explicitly labeled a dev branch. If there are only dev branches,
+-        # then we prefer the branch specified by the caller (usually the currently checked out branch).
+-        # We then sort the list of candidate branches and pick the smallest.
+-
+-        filtered_candidates: Sequence[str] = [candidate for candidate in branches if self.prod_branches.match(candidate)]
+-        if not filtered_candidates:
+-            filtered_candidates = [candidate for candidate in branches if not self.dev_branches.match(candidate)]
+-        if not filtered_candidates:
+-            if preferred_branch and preferred_branch in branches:
+-                return preferred_branch
+-            filtered_candidates = branches
+-        return sorted(filtered_candidates)[0]
++        return min(branches, key=lambda branch: self.branch_priority(branch, preferred_branch))
+ 
+     def find(self, argument: str, include_log: bool = True, include_identifier: bool = True) -> Commit:
+         if not isinstance(argument, string_utils.basestring):
+@@ -154,7 +148,7 @@ def find(self, argument: str, include_log: bool = True, include_identifier: bool
+             argument = argument.split('~')[0]
+ 
+         if argument in self.DEFAULT_BRANCHES:
+-            argument = self.default_branch or argument
++            argument = self.default_branch
+ 
+         if argument == 'HEAD':
+             result = self.commit(include_log=include_log, include_identifier=include_identifier)
+diff --git a/Tools/Scripts/libraries/webkitscmpy/webkitscmpy/test/git_unittest.py b/Tools/Scripts/libraries/webkitscmpy/webkitscmpy/test/git_unittest.py
+index bc1aa354cc430..c9532339e437c 100644
+--- a/Tools/Scripts/libraries/webkitscmpy/webkitscmpy/test/git_unittest.py
++++ b/Tools/Scripts/libraries/webkitscmpy/webkitscmpy/test/git_unittest.py
+@@ -21,7 +21,9 @@
+ # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ 
+ import copy
++import json
+ import os
++import re
+ import shutil
+ import subprocess
+ import time
+@@ -355,7 +357,7 @@ def test_log(self):
+         with mocks.local.Git(self.path, git_svn=True):
+             self.assertEqual(
+                 run([
+-                    local.Git.executable(), 'log', '--format=fuller', '--no-decorate', '--date=unix', 'remotes/origin/main...1abe25b4',
++                    local.Git.executable(), 'log', '--format=fuller', '--no-decorate', '--no-abbrev-commit', '--date=unix', 'remotes/origin/main...1abe25b4',
+                 ], cwd=self.path, capture_output=True, encoding='utf-8').stdout,
+                 '''commit d8bce26fa65c6fc8f39c17927abb77f69fab82fc
+ Author:     Jonathan Bedard <jbedard@apple.com>
+@@ -382,7 +384,7 @@ def test_branch_log(self):
+         with mocks.local.Git(self.path, git_svn=True):
+             self.assertEqual(
+                 run([
+-                    local.Git.executable(), 'log', '--format=fuller', '--no-decorate', '--date=unix', 'main..branch-b',
++                    local.Git.executable(), 'log', '--format=fuller', '--no-decorate', '--no-abbrev-commit', '--date=unix', 'main..branch-b',
+                 ], cwd=self.path, capture_output=True, encoding='utf-8').stdout,
+                 '''commit 790725a6d79e28db2ecdde29548d2262c0bd059d
+ Author:     Jonathan Bedard <jbedard@apple.com>
+@@ -421,7 +423,7 @@ def test_branch_log(self):
+     def test_cache(self):
+         for mock in [mocks.local.Git(self.path), mocks.local.Git(self.path, git_svn=True)]:
+             with mock, OutputCapture():
+-                repo = local.Git(self.path, cached=True)
++                repo = local.Git(self.path, cached=True, prod_branches=re.compile(r'branch-[ab]'))
+ 
+                 self.assertEqual(repo.cache.to_hash(identifier='1@main'), '9b8311f25a77ba14923d9d5a6532103f54abefcb')
+                 self.assertEqual(repo.cache.to_identifier(hash='d8bce26fa65c'), '5@main')
+@@ -432,6 +434,276 @@ def test_cache(self):
+                 self.assertEqual(repo.cache.to_identifier(hash='badc0dd1f'), None)
+                 self.assertEqual(repo.cache.to_hash(identifier='6@main'), None)
+ 
++    def test_cache_canonical_identifier(self):
++        with mocks.local.Git(self.path), OutputCapture():
++            repo = local.Git(self.path, cached=True, prod_branches=re.compile(r'branch-[ab]'))
++
++            # a30ce849 is on both branch-a and branch-b, so its canonical identifier is 2.1@branch-a. To avoid listing every
++            # branch containing a commit, we only populate the branch we're asked about, so until branch-a has been cached,
++            # we report the commit on branch-b. Both identifiers refer to the same commit.
++            self.assertEqual(repo.cache.to_identifier(hash='a30ce8494bf1', branch='branch-b'), '2.1@branch-b')
++            self.assertEqual(repo.cache.to_identifier(hash='a30ce8494bf1'), '2.1@branch-b')
++            self.assertNotIn('refs/remotes/origin/branch-a', repo.cache._ordered_commits)
++
++            repo.cache.populate(branch='branch-a')
++            self.assertEqual(repo.cache.to_identifier(hash='a30ce8494bf1', populate=False), '2.1@branch-a')
++
++            # Once both branches are cached, the canonical identifier doesn't depend on which branch was asked about first
++            repo = local.Git(self.path, cached=True, prod_branches=re.compile(r'branch-[ab]'))
++            self.assertEqual(repo.cache.to_identifier(hash='a30ce8494bf1', branch='branch-b', populate=False), '2.1@branch-b')
++            self.assertEqual(repo.cache.to_identifier(hash='a30ce8494bf1', populate=False), '2.1@branch-a')
++
++    def test_cache_ignores_non_production_branches(self):
++        with mocks.local.Git(self.path), OutputCapture():
++            repo = local.Git(self.path, cached=True)
++
++            self.assertEqual(repo.cache.to_identifier(hash='d8bce26fa65c'), '5@main')
++            self.assertEqual(repo.cache.to_hash(identifier='2.3@branch-b'), None)
++            self.assertEqual(repo.cache.to_identifier(hash='a30ce8494bf1'), None)
++            self.assertNotIn('refs/remotes/origin/branch-b', repo.cache._ordered_commits)
++
++            self.assertEqual(str(repo.commit(hash='790725a6d79e')), '2.3@branch-b')
++
++    def test_cache_ignores_local_commits(self):
++        with mocks.local.Git(self.path) as mock, MockTime, OutputCapture():
++            local_commit = Commit(
++                hash='a5fe8afe9bf7d07158fcd9e9732ff02a712db2fd',
++                identifier=6, branch='main',
++                timestamp=int(time.time()),
++                author=Contributor('Tim Committer', ['tcommitter@webkit.org']),
++                message='Not yet pushed\n',
++            )
++            mock.commits['main'].append(local_commit)
++            mock.head = local_commit
++
++            repo = local.Git(self.path, cached=True)
++            self.assertEqual(repo.cache.to_identifier(hash='d8bce26fa65c'), '5@main')
++            self.assertEqual(repo.cache.to_identifier(hash='a5fe8afe9bf7'), None)
++            self.assertEqual(repo.cache.to_hash(identifier='6@main'), None)
++            self.assertEqual(str(repo.commit(hash='a5fe8afe9bf7')), '6@main')
++
++            # Equivalent to `git-webkit pr` moving the commit to a PR branch and resetting main
++            mock.commits['main'].pop()
++            mock.head = mock.commits['main'][-1]
++
++            repo = local.Git(self.path, cached=True)
++            self.assertEqual(repo.cache.to_identifier(hash='a5fe8afe9bf7', populate=False), None)
++            self.assertEqual(repo.cache.to_hash(identifier='6@main', populate=False), None)
++            self.assertEqual(repo.cache.to_identifier(hash='d8bce26fa65c', populate=False), '5@main')
++
++    def test_cache_drops_stale_commits(self):
++        with mocks.local.Git(self.path) as mock, OutputCapture():
++            # Caches created before only canonical branches were cached may contain local commits
++            main = [commit.hash for commit in mock.commits['main']]
++            with open(os.path.join(self.path, '.git', 'identifiers.json'), 'w') as file:
++                json.dump(dict(remotes=dict(
++                    hashes={'refs/remotes/origin/main': [''] + main + ['a5fe8afe9bf7d07158fcd9e9732ff02a712db2fd']},
++                    revisions={'refs/remotes/origin/main': [0] + [None] * len(main) + [None]},
++                )), file)
++
++            repo = local.Git(self.path, cached=True)
++            self.assertEqual(repo.cache.to_identifier(hash='a5fe8afe9bf7', populate=False), '6@main')
++
++            repo.cache.populate(branch='main')
++            self.assertEqual(repo.cache.to_identifier(hash='a5fe8afe9bf7', populate=False), None)
++            self.assertEqual(repo.cache.to_hash(identifier='6@main', populate=False), None)
++            self.assertEqual(repo.cache.to_identifier(hash='d8bce26fa65c', populate=False), '5@main')
++
++            repo = local.Git(self.path, cached=True)
++            self.assertEqual(repo.cache.to_identifier(hash='a5fe8afe9bf7', populate=False), None)
++            self.assertEqual(repo.cache.to_hash(identifier='6@main', populate=False), None)
++
++    def test_cache_shared_with_older_version(self):
++        with mocks.local.Git(self.path) as mock, OutputCapture():
++            main = [commit.hash for commit in mock.commits['main']]
++
++            # Older versions of webkitscmpy key the cache by branch name, and may include local commits
++            with open(os.path.join(self.path, '.git', 'identifiers.json'), 'w') as file:
++                json.dump(dict(
++                    hashes={'main': [''] + main + ['a5fe8afe9bf7d07158fcd9e9732ff02a712db2fd']},
++                    revisions={'main': [0] + [None] * len(main) + [None]},
++                ), file)
++
++            repo = local.Git(self.path, cached=True)
++            self.assertEqual(repo.cache._ordered_commits, {})
++            self.assertEqual(repo.cache.to_identifier(hash='a5fe8afe9bf7', populate=False), None)
++            self.assertEqual(repo.cache.to_identifier(hash='d8bce26fa65c'), '5@main')
++
++            # Older versions only read top-level 'hashes' and 'revisions', so they see an empty cache instead of our entries
++            with open(repo.cache.path) as file:
++                content = json.load(file)
++            self.assertEqual(sorted(content.keys()), ['remotes'])
++            self.assertEqual(content['remotes']['hashes']['refs/remotes/origin/main'], [''] + main)
++
++            # Older versions save only their own keys, leaving us with an empty cache to repopulate
++            with open(repo.cache.path, 'w') as file:
++                json.dump(dict(
++                    hashes={'main': [''] + main},
++                    revisions={'main': [0] + [None] * len(main)},
++                ), file)
++            repo = local.Git(self.path, cached=True)
++            self.assertEqual(repo.cache._ordered_commits, {})
++            self.assertEqual(repo.cache.to_identifier(hash='d8bce26fa65c'), '5@main')
++
++    def _source_remotes(self, *names):
++        project_config = os.path.join(self.path, 'metadata', local.Git.GIT_CONFIG_EXTENSION)
++        os.mkdir(os.path.dirname(project_config))
++        with open(project_config, 'w') as f:
++            for level, name in enumerate(('origin',) + names):
++                f.write('[webkitscmpy "remotes.{}"]\n'.format(name))
++                f.write('    url = git@github.example.com:WebKit/{}.git\n'.format(name))
++                f.write('    security-level = {}\n'.format(level))
++
++    def _new_commit(self, hash='a5fe8afe9bf7d07158fcd9e9732ff02a712db2fd', branch='main'):
++        return Commit(
++            hash=hash,
++            identifier=6 if branch == 'main' else 3,
++            branch_point=None if branch == 'main' else 2,
++            branch=branch,
++            timestamp=int(time.time()),
++            author=Contributor('Tim Committer', ['tcommitter@webkit.org']),
++            message='Security fix\n',
++        )
++
++    def test_cache_default_branch_only_from_default_remote(self):
++        with mocks.local.Git(self.path, remotes=dict(security='git@github.example.com:WebKit/security.git')) as mock, OutputCapture():
++            self._source_remotes('security')
++            mock.remotes['security/main'].append(self._new_commit())
++
++            repo = local.Git(self.path, cached=True)
++            self.assertEqual(repo.cache.to_identifier(hash='d8bce26fa65c'), '5@main')
++            self.assertEqual(repo.cache.to_identifier(hash='a5fe8afe9bf7'), None)
++            self.assertEqual(repo.cache.to_hash(identifier='6@main'), None)
++            self.assertNotIn('refs/remotes/security/main', repo.cache._ordered_commits)
++
++            # Caches which tracked the default branch on other remotes discard those copies
++            with open(repo.cache.path) as file:
++                content = json.load(file)
++            content['remotes']['hashes']['refs/remotes/security/main'] = content['remotes']['hashes']['refs/remotes/origin/main'] + ['a5fe8afe9bf7d07158fcd9e9732ff02a712db2fd']
++            content['remotes']['revisions']['refs/remotes/security/main'] = content['remotes']['revisions']['refs/remotes/origin/main'] + [None]
++            with open(repo.cache.path, 'w') as file:
++                json.dump(content, file)
++
++            repo = local.Git(self.path, cached=True)
++            self.assertNotIn('refs/remotes/security/main', repo.cache._ordered_commits)
++            self.assertEqual(repo.cache.to_identifier(hash='a5fe8afe9bf7', populate=False), None)
++
++    def test_cache_remote_ahead(self):
++        with mocks.local.Git(self.path, remotes=dict(security='git@github.example.com:WebKit/security.git')) as mock, OutputCapture():
++            self._source_remotes('security')
++            mock.remotes['security/branch-a'].append(self._new_commit(branch='branch-a'))
++
++            repo = local.Git(self.path, cached=True, prod_branches=re.compile(r'branch-[ab]'))
++            self.assertEqual(repo.cache.to_identifier(hash='a5fe8afe9bf7', branch='branch-a'), '2.3@branch-a')
++            self.assertEqual(repo.cache.to_identifier(hash='621652ad', branch='branch-a'), '2.2@branch-a')
++            self.assertEqual(repo.cache.to_hash(identifier='2.3@branch-a'), 'a5fe8afe9bf7d07158fcd9e9732ff02a712db2fd')
++            self.assertEqual(len(repo.cache._ordered_commits['refs/remotes/origin/branch-a']), 3)
++            self.assertEqual(len(repo.cache._ordered_commits['refs/remotes/security/branch-a']), 4)
++
++    def test_cache_remote_behind(self):
++        with mocks.local.Git(self.path, remotes=dict(security='git@github.example.com:WebKit/security.git')) as mock, OutputCapture():
++            self._source_remotes('security')
++            mock.remotes['origin/branch-a'].append(self._new_commit(branch='branch-a'))
++
++            repo = local.Git(self.path, cached=True, prod_branches=re.compile(r'branch-[ab]'))
++            with patch.object(subprocess, 'Popen', wraps=subprocess.Popen) as popen:
++                self.assertEqual(repo.cache.to_identifier(hash='a5fe8afe9bf7', branch='branch-a'), '2.3@branch-a')
++            self.assertEqual(repo.cache.to_hash(identifier='2.3@branch-a'), 'a5fe8afe9bf7d07158fcd9e9732ff02a712db2fd')
++            self.assertEqual(repo.cache._ordered_commits['refs/remotes/security/branch-a'], repo.cache._ordered_commits['refs/remotes/origin/branch-a'][:3])
++
++            # The tip of security/branch-a is already on origin/branch-a, so we don't need to walk it
++            walked = [call.args[0][3] for call in popen.call_args_list if call.args[0][2:3] == ['log']]
++            self.assertIn('refs/remotes/origin/branch-a', walked)
++            self.assertNotIn('refs/remotes/security/branch-a', walked)
++
++    def test_cache_branch_name_suffix(self):
++        with mocks.local.Git(self.path) as mock, OutputCapture():
++            # rapid/branch-a is branched from branch-a, and its name ends with 'branch-a'
++            mock.remotes['origin/rapid/branch-a'] = mock.remotes['origin/branch-a'][1:] + [Commit(
++                hash='a5fe8afe9bf7d07158fcd9e9732ff02a712db2fd',
++                identifier=3, branch_point=2, branch='rapid/branch-a',
++                timestamp=int(time.time()),
++                author=Contributor('Tim Committer', ['tcommitter@webkit.org']),
++                message='Rapid fix\n',
++            )]
++
++            repo = local.Git(self.path, cached=True, prod_branches=re.compile(r'(rapid/)?branch-[ab]'))
++            repo.cache.populate(branch='rapid/branch-a')
++            self.assertEqual(repo.cache.to_identifier(hash='621652ad', branch='rapid/branch-a', populate=False), '2.2@rapid/branch-a')
++
++            # Walking branch-a shouldn't stop at commits we know from rapid/branch-a
++            repo.cache.populate(branch='branch-a')
++            self.assertEqual(repo.cache._ordered_commits['refs/remotes/origin/branch-a'], repo.cache._ordered_commits['refs/remotes/origin/rapid/branch-a'][:3])
++            self.assertEqual(repo.cache.to_hash(identifier='2.2@branch-a', populate=False), '621652add7fc416099bd2063366cc38ff61afe36')
++            self.assertEqual(repo.cache.to_identifier(hash='621652ad', branch='branch-a', populate=False), '2.2@branch-a')
++            self.assertEqual(repo.cache.to_identifier(hash='a5fe8afe9bf7', branch='rapid/branch-a', populate=False), '2.3@rapid/branch-a')
++
++    def test_cache_remote_diverged(self):
++        with mocks.local.Git(self.path, remotes=dict(security='git@github.example.com:WebKit/security.git')) as mock, OutputCapture():
++            self._source_remotes('security')
++            mock.remotes['security/branch-a'].append(self._new_commit(branch='branch-a'))
++            mock.remotes['origin/branch-a'].append(self._new_commit(hash='c0ffee0123456789abcdef0123456789abcdef01', branch='branch-a'))
++
++            repo = local.Git(self.path, cached=True, prod_branches=re.compile(r'branch-[ab]'))
++            self.assertEqual(repo.cache.to_identifier(hash='a5fe8afe9bf7', branch='branch-a'), '2.3@branch-a')
++            self.assertEqual(repo.cache.to_identifier(hash='c0ffee012345', branch='branch-a'), '2.3@branch-a')
++            self.assertEqual(repo.cache.to_hash(identifier='2.3@branch-a'), 'c0ffee0123456789abcdef0123456789abcdef01')
++
++    def test_cache_branch_on_other_remote(self):
++        with mocks.local.Git(self.path, remotes=dict(apple='git@github.example.com:WebKit/apple.git')) as mock, OutputCapture():
++            self._source_remotes('apple')
++            del mock.remotes['origin/branch-a']
++
++            repo = local.Git(self.path, cached=True, prod_branches=re.compile(r'branch-[ab]'))
++            self.assertEqual(repo.cache.to_hash(identifier='2.1@branch-a'), 'a30ce8494bf1ac2807a69844f726be4a9843ca55')
++            self.assertEqual(repo.cache.to_identifier(hash='a30ce8494bf1'), '2.1@branch-a')
++            self.assertIn('refs/remotes/apple/branch-a', repo.cache._ordered_commits)
++            self.assertNotIn('refs/remotes/origin/branch-a', repo.cache._ordered_commits)
++
++    def test_cache_branch_intersection_without_history(self):
++        with mocks.local.Git(self.path) as mock, OutputCapture():
++            repo = local.Git(self.path, cached=True, prod_branches=re.compile(r'branch-[ab]'))
++            repo.cache.populate(branch='branch-a')
++            self.assertEqual(repo.cache.to_identifier(hash='621652ad', branch='branch-a', populate=False), '2.2@branch-a')
++
++            # Identifiers we've computed no longer match the history we have for this branch
++            stale = repo.cache._ordered_commits['refs/remotes/origin/branch-a'][:2]
++            repo.cache._ordered_commits['refs/remotes/origin/branch-a'] = list(stale)
++            repo.cache._ordered_revisions['refs/remotes/origin/branch-a'] = repo.cache._ordered_revisions['refs/remotes/origin/branch-a'][:2]
++            repo.cache._last_populated = {}
++            mock.remotes['origin/branch-a'].append(self._new_commit(branch='branch-a'))
++
++            repo.cache.populate(branch='branch-a')
++            self.assertEqual(repo.cache._ordered_commits['refs/remotes/origin/branch-a'], stale)
++            self.assertEqual(repo.cache.to_identifier(hash='a5fe8afe9bf7', branch='branch-a', populate=False), None)
++
++    def test_cache_fills_on_demand(self):
++        with mocks.local.Git(self.path), OutputCapture():
++            repo = local.Git(self.path, cached=True, prod_branches=re.compile(r'branch-[ab]'))
++            repo.cache.populate(branch='branch-a')
++            repo.cache.populate(branch='branch-b')
++
++            def filled(repo):
++                return {identifier.split('@')[-1] for identifier in repo.cache._hash_to_identifiers.values()}
++
++            repo = local.Git(self.path, cached=True, prod_branches=re.compile(r'branch-[ab]'))
++            self.assertEqual(filled(repo), set())
++            self.assertEqual(repo.cache.to_hash(identifier='2.1@branch-a', populate=False), 'a30ce8494bf1ac2807a69844f726be4a9843ca55')
++            self.assertEqual(filled(repo), set())
++
++            self.assertEqual(repo.cache.to_identifier(hash='d8bce26fa65c', branch='main', populate=False), '5@main')
++            self.assertEqual(filled(repo), {'main'})
++
++            self.assertEqual(repo.cache.to_identifier(hash='a30ce8494bf1', populate=False), '2.1@branch-a')
++            self.assertEqual(filled(repo), {'main', 'branch-a'})
++
++            # Production branches don't need identifiers for the entire default branch
++            repo = local.Git(self.path, cached=True, prod_branches=re.compile(r'branch-[ab]'))
++            self.assertEqual(repo.cache.to_identifier(hash='621652ad', branch='branch-a', populate=False), '2.2@branch-a')
++            self.assertEqual(filled(repo), {'branch-a'})
++            self.assertEqual(repo.cache.to_identifier(hash='790725a6', branch='branch-b', populate=False), '2.3@branch-b')
++            self.assertEqual(filled(repo), {'branch-a', 'branch-b'})
++
+     def test_revision_cache(self):
+         with mocks.local.Git(self.path, git_svn=True), OutputCapture():
+             repo = local.Git(self.path, cached=True)
+@@ -444,6 +716,18 @@ def test_revision_cache(self):
+             self.assertEqual(repo.cache.to_revision(hash='badc0dd1f'), None)
+             self.assertEqual(repo.cache.to_revision(identifier='6@main'), None)
+ 
++    def test_cache_on_non_production_branch(self):
++        with mocks.local.Git(self.path, git_svn=True), OutputCapture():
++            repo = local.Git(self.path, cached=True)
++            repo.checkout('eng/squash-branch')
++            self.assertEqual(repo.branch, 'eng/squash-branch')
++
++            # A cold cache on a branch we don't cache should still be populated from the default branch
++            self.assertEqual(repo.cache.to_identifier(revision='r9'), '5@main')
++            self.assertEqual(repo.cache.to_identifier(hash='d8bce26fa65c'), '5@main')
++            self.assertEqual(str(repo.commit(revision=9)), '5@main')
++            self.assertNotIn('refs/remotes/origin/eng/squash-branch', repo.cache._ordered_commits)
++
+     def test_config(self):
+         with mocks.local.Git(self.path, git_svn=True) as m:
+             repo = local.Git(self.path)
+@@ -822,6 +1106,20 @@ def test_source_remotes_multiple(self):
+                 ['origin', 'security', 'fork', 'security-fork'],
+             )
+ 
++    def test_remote_for_default_branch(self):
++        with mocks.local.Git(self.path, remotes=dict(security='git@github.example.com:WebKit/security.git')) as mock, OutputCapture():
++            self._source_remotes('security')
++            mock.remotes['security/main'].append(self._new_commit())
++            mock.remotes['security/branch-a'].append(self._new_commit(branch='branch-a'))
++
++            # Another remote's copy of the default branch only appears ahead because it was fetched more recently
++            repo = local.Git(self.path, cached=True)
++            self.assertEqual(repo.remote_for('main'), 'origin')
++            self.assertEqual(repo.remote_for('branch-a'), 'security')
++
++            # The cache and remote_for must agree on where the default branch comes from
++            self.assertEqual(repo.cache._remotes_for('main'), [repo.remote_for('main')])
++
+     def test_files_changed(self):
+         with mocks.local.Git(self.path), OutputCapture():
+             self.assertEqual(
+diff --git a/Tools/Scripts/libraries/webkitscmpy/webkitscmpy/test/scm_unittest.py b/Tools/Scripts/libraries/webkitscmpy/webkitscmpy/test/scm_unittest.py
+index 1704d611d2d99..268c3d5aad5ee 100644
+--- a/Tools/Scripts/libraries/webkitscmpy/webkitscmpy/test/scm_unittest.py
++++ b/Tools/Scripts/libraries/webkitscmpy/webkitscmpy/test/scm_unittest.py
+@@ -23,7 +23,7 @@
+ import os
+ 
+ from webkitcorepy import testing
+-from webkitscmpy import local, mocks
++from webkitscmpy import ScmBase, local, mocks
+ 
+ 
+ class TestScm(testing.PathTestCase):
+@@ -79,3 +79,49 @@ def test_prod_branches(self):
+         self.assertFalse(local.Scm.PROD_BRANCHES.match('webkitglib/main'))
+         self.assertFalse(local.Scm.PROD_BRANCHES.match('integration/ci/stuff/safari-606-branch'))
+         self.assertFalse(local.Scm.PROD_BRANCHES.match('clone/1234'))
++
++    class _Repository(ScmBase):
++        default_branch = 'main'
++
++    def test_branch_priority(self):
++        repository = self._Repository()
++        self.assertEqual(repository.branch_priority('main'), (0, 'main'))
++        self.assertEqual(repository.branch_priority('safari-7626-branch'), (1, 'safari-7626-branch'))
++        self.assertEqual(repository.branch_priority('webkitglib/2.52'), (1, 'webkitglib/2.52'))
++        self.assertEqual(repository.branch_priority('branch-a'), (2, 'branch-a'))
++        self.assertEqual(repository.branch_priority('eng/1234'), (4, 'eng/1234'))
++        self.assertEqual(repository.branch_priority('eng/1234', preferred_branch='eng/1234'), (3, 'eng/1234'))
++        self.assertEqual(repository.branch_priority('branch-a', preferred_branch='branch-a'), (2, 'branch-a'))
++
++    def test_branch_priority_sorted(self):
++        self.assertEqual(
++            sorted([
++                'eng/1234', 'branch-b', 'safari-7626.1-branch', 'dev/5678',
++                'main', 'branch-a', 'safari-7626-branch', 'rapid/safari-7624.1.16.110-branch',
++            ], key=self._Repository().branch_priority), [
++                'main',
++                'rapid/safari-7624.1.16.110-branch', 'safari-7626-branch', 'safari-7626.1-branch',
++                'branch-a', 'branch-b',
++                'dev/5678', 'eng/1234',
++            ],
++        )
++
++    def test_prioritize_branches(self):
++        repository = self._Repository()
++        self.assertEqual(repository.prioritize_branches([]), None)
++        self.assertEqual(repository.prioritize_branches(['eng/1234']), 'eng/1234')
++        self.assertEqual(repository.prioritize_branches(['eng/1234', 'main', 'safari-7626-branch']), 'main')
++        self.assertEqual(repository.prioritize_branches(['eng/1234', 'branch-a', 'safari-7626-branch']), 'safari-7626-branch')
++
++        # Branches branched from a production branch sort after it
++        self.assertEqual(repository.prioritize_branches(['safari-7626.1-branch', 'safari-7626-branch']), 'safari-7626-branch')
++
++    def test_prioritize_branches_preferred(self):
++        repository = self._Repository()
++        self.assertEqual(repository.prioritize_branches(['eng/b', 'eng/a']), 'eng/a')
++        self.assertEqual(repository.prioritize_branches(['eng/b', 'eng/a'], preferred_branch='eng/b'), 'eng/b')
++        self.assertEqual(repository.prioritize_branches(['eng/b', 'eng/a'], preferred_branch='eng/c'), 'eng/a')
++
++        # The preferred branch only matters when every candidate is a dev branch
++        self.assertEqual(repository.prioritize_branches(['eng/b', 'branch-a'], preferred_branch='eng/b'), 'branch-a')
++        self.assertEqual(repository.prioritize_branches(['branch-b', 'branch-a'], preferred_branch='branch-b'), 'branch-a')

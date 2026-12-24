@@ -1,0 +1,855 @@
+From 0c2dfc359d944b478ff041479666db4a3bd56858 Mon Sep 17 00:00:00 2001
+From: Basuke Suzuki <basuke@apple.com>
+Date: Thu, 29 Oct 2026 12:26:53 -0700
+Subject: [PATCH] [SecurityFlags] Read the disabled security flag list from
+ webprivacyd rdar://185129242
+
+Reviewed by Wenson Hsieh.
+
+The disable switch had no transport: a flag could only be turned off from the testing SPI or the
+WebKitDebugDisabledSecurityFlags user default, both of which need the build in someone's hands.
+Ask webprivacyd for the list instead, at startup and again whenever it announces that the list
+changed, so a shipped security fix that regresses stability or web compatibility can be disabled
+over the air.
+
+The list arrives through -[WPResources requestDisabledSecurityFlags:], which takes no
+WPResourceRequestOptions because there is no update to request first, and answers an empty array
+for the steady state where nothing is disabled. The selector and the change notification are
+staged in WebPrivacySPI.h and checked at runtime with instancesRespondToSelector: and
+SOFT_LINK_CONSTANT_MAY_FAIL rather than the plain form, because neither is in every SDK yet and a
+WebPrivacy that predates the switch exports neither. audit-spi treats WebPrivacy as SPI, so the
+notification name and the request selector each need an allowlist entry; both go under the same
+request as this framework's other entry, which asks for WebPrivacy to be treated as a component
+of the engine instead.
+
+Not a ListDataController. The list is not a remote list: webprivacyd serves it over a message of
+its own, so it has no WPResourceType to route an update by, and the base class's
+hasCachedListData() is final and means non-empty, while empty is this list's healthy steady
+state.
+
+Only an answer replaces the value, so a request that fails or is never answered leaves the flags
+as they are rather than resetting them, and at startup that is every flag enforced plus whatever
+the user default names. A failure retries after 1, 5 and 30 seconds: a failure to reach the list
+service can also mean it never armed its change notification, and without a retry one transient
+error would leave a disablement unapplied for the life of the process. A request that is never
+answered is given up on after 30 seconds by the same path, since otherwise every later change
+would be coalesced into a request that is over.
+
+One request is in flight at a time and each carries a generation, so a late reply cannot be
+applied after a newer one. A change announced while a request is in flight is remembered rather
+than dropped, and asked for once that request is answered, because the request may already have
+been answered with the value the change replaced.
+
+The request goes out from a dispatch to the main run loop rather than from
+SecurityFlagsController's constructor, which cannot reach singleton() while it is still under
+construction. A privileged child process launched before the reply lands learns the value over
+SecurityFlagsDidChange, so no barrier is needed. The reply is hopped to the main run loop, which
+is where the flags may be written, rather than trusting which queue WebPrivacy chose to answer
+on.
+
+The transport is Cocoa-only and sits inside ENABLE(ADVANCED_PRIVACY_PROTECTIONS), the guard the
+WebPrivacy soft-link and SPI headers already carry. So watchOS has no transport and every flag
+stays enforced there. The flags are also the secure default from initialization until the first
+reply lands; closing that window needs a synchronous read, which webprivacyd cannot serve yet.
+
+_requestDisabledSecurityFlagsForTesting: asks for the list again, as the change notification
+would, and gives the list back the ownership _setDisabledSecurityFlagsForTesting: takes, so tests
+of the two paths can run in either order in one process. The tests stand a mock service in place
+of the selector, added where the installed WebPrivacy predates the API and replacing it where it
+does not.
+
+Tests: SecurityFlagsRemoteListTest.ListDisablesFlag
+       SecurityFlagsRemoteListTest.EmptyListEnforcesTheFlagAgain
+       SecurityFlagsRemoteListTest.FailureLeavesTheFlagsAsTheyAre
+       SecurityFlagsRemoteListTest.ChangeNotificationAsksForTheListAgain
+       SecurityFlagsRemoteListTest.ChangeAnnouncedWhileRequestingIsAskedForAgain
+       SecurityFlagsRemoteListUserDefaultTest.EmptyListKeepsTheUserDefaultNames
+
+* Source/WebCore/Configurations/AllowedSPI.toml:
+* Source/WebCore/PAL/pal/cocoa/WebPrivacySoftLink.h:
+* Source/WebCore/PAL/pal/cocoa/WebPrivacySoftLink.mm:
+* Source/WebCore/PAL/pal/spi/cocoa/WebPrivacySPI.h:
+* Source/WebKit/Configurations/AllowedSPI.toml:
+* Source/WebKit/UIProcess/API/Cocoa/WKWebsiteDataStore.mm:
+(+[WKWebsiteDataStore _requestDisabledSecurityFlagsForTesting]):
+(-[WKWebsiteDataStore _isSecurityFlagEnabledInNetworkProcessForTesting:completionHandler:]):
+* Source/WebKit/UIProcess/API/Cocoa/WKWebsiteDataStorePrivate.h:
+* Source/WebKit/UIProcess/Cocoa/SecurityFlagsControllerCocoa.mm:
+(WebKit::flagNamesFrom):
+(WebKit::SecurityFlagsController::platformPersistentlyDisabledFlagNames):
+(WebKit::SecurityFlagsController::platformRequestRemoteList):
+(WebKit::SecurityFlagsController::platformObserveRemoteListChanges):
+* Source/WebKit/UIProcess/SecurityFlagsController.cpp:
+(WebKit::SecurityFlagsController::SecurityFlagsController):
+(WebKit::SecurityFlagsController::setDisabledFlagsNamedForTesting):
+(WebKit::SecurityFlagsController::requestRemoteListForTesting):
+(WebKit::SecurityFlagsController::requestRemoteList):
+(WebKit::SecurityFlagsController::remoteListRequestTimedOut):
+(WebKit::SecurityFlagsController::didReceiveRemoteList):
+(WebKit::SecurityFlagsController::scheduleRemoteListRetry):
+(WebKit::SecurityFlagsController::platformRequestRemoteList):
+(WebKit::SecurityFlagsController::platformObserveRemoteListChanges):
+* Source/WebKit/UIProcess/SecurityFlagsController.h:
+* Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SecurityFlags.mm:
+(TestWebKitAPI::installMockDisabledSecurityFlagsService):
+(TestWebKitAPI::waitForFlagStateInUIProcess):
+(TestWebKitAPI::waitForReplyCountAbove):
+(TestWebKitAPI::waitForRequestCount):
+(TestWebKitAPI::TEST_F(SecurityFlagsRemoteListTest, ListDisablesFlag)):
+(TestWebKitAPI::TEST_F(SecurityFlagsRemoteListTest, EmptyListEnforcesTheFlagAgain)):
+(TestWebKitAPI::TEST_F(SecurityFlagsRemoteListTest, FailureLeavesTheFlagsAsTheyAre)):
+(TestWebKitAPI::TEST_F(SecurityFlagsRemoteListTest, ChangeNotificationAsksForTheListAgain)):
+(TestWebKitAPI::TEST_F(SecurityFlagsRemoteListTest, ChangeAnnouncedWhileRequestingIsAskedForAgain)):
+(TestWebKitAPI::TEST_F(SecurityFlagsRemoteListUserDefaultTest, EmptyListKeepsTheUserDefaultNames)):
+
+Originally-landed-as: 316606.606@safari-7625-branch (af99f90a2986). rdar://191059000
+Canonical link: https://commits.webkit.org/325157@main
+---
+ Source/WebCore/Configurations/AllowedSPI.toml |  10 +
+ .../PAL/pal/cocoa/WebPrivacySoftLink.h        |   1 +
+ .../PAL/pal/cocoa/WebPrivacySoftLink.mm       |   1 +
+ .../WebCore/PAL/pal/spi/cocoa/WebPrivacySPI.h |  11 +
+ Source/WebKit/Configurations/AllowedSPI.toml  |   9 +
+ .../UIProcess/API/Cocoa/WKWebsiteDataStore.mm |  10 +
+ .../API/Cocoa/WKWebsiteDataStorePrivate.h     |   3 +
+ .../Cocoa/SecurityFlagsControllerCocoa.mm     |  87 +++++-
+ .../UIProcess/SecurityFlagsController.cpp     | 107 +++++++
+ .../UIProcess/SecurityFlagsController.h       |  30 ++
+ .../Tests/WebKit/WKWebView/SecurityFlags.mm   | 265 ++++++++++++++++++
+ 11 files changed, 529 insertions(+), 5 deletions(-)
+
+diff --git a/Source/WebCore/Configurations/AllowedSPI.toml b/Source/WebCore/Configurations/AllowedSPI.toml
+index f061a29530e72..b6e71d7e2eb81 100644
+--- a/Source/WebCore/Configurations/AllowedSPI.toml
++++ b/Source/WebCore/Configurations/AllowedSPI.toml
+@@ -223,3 +223,13 @@ cleanup = "rdar://190550227"
+ symbols = [
+     "CABackingStoreCollectBlocking",
+ ]
++
++[[not-web-essential]]
++# This is not really a permanent exception request; it's a bug to change
++# audit-spi to stop tracking WebPrivacy as SPI and instead treat it as a
++# component of the engine.
++request = "rdar://157886589"
++symbols = [
++    "WPDisabledSecurityFlagsChangedNotificationName",
++]
++requires = ["ENABLE_ADVANCED_PRIVACY_PROTECTIONS"]
+diff --git a/Source/WebCore/PAL/pal/cocoa/WebPrivacySoftLink.h b/Source/WebCore/PAL/pal/cocoa/WebPrivacySoftLink.h
+index db07e049e90ef..7ff3ff50735ad 100644
+--- a/Source/WebCore/PAL/pal/cocoa/WebPrivacySoftLink.h
++++ b/Source/WebCore/PAL/pal/cocoa/WebPrivacySoftLink.h
+@@ -41,5 +41,6 @@ SOFT_LINK_CLASS_FOR_HEADER(PAL, WPStorageAccessPromptQuirksData)
+ SOFT_LINK_CLASS_FOR_HEADER(PAL, WPStorageAccessUserAgentStringQuirkData)
+ SOFT_LINK_CONSTANT_FOR_HEADER(PAL, WebPrivacy, WPNotificationUserInfoResourceTypeKey, NSString *)
+ SOFT_LINK_CONSTANT_FOR_HEADER(PAL, WebPrivacy, WPResourceDataChangedNotificationName, NSNotificationName)
++SOFT_LINK_CONSTANT_MAY_FAIL_FOR_HEADER(PAL, WebPrivacy, WPDisabledSecurityFlagsChangedNotificationName, NSNotificationName)
+ 
+ #endif // ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
+diff --git a/Source/WebCore/PAL/pal/cocoa/WebPrivacySoftLink.mm b/Source/WebCore/PAL/pal/cocoa/WebPrivacySoftLink.mm
+index 6d8ae4324d0da..0d18a95a91275 100644
+--- a/Source/WebCore/PAL/pal/cocoa/WebPrivacySoftLink.mm
++++ b/Source/WebCore/PAL/pal/cocoa/WebPrivacySoftLink.mm
+@@ -39,5 +39,6 @@
+ SOFT_LINK_CLASS_FOR_SOURCE_OPTIONAL_WITH_EXPORT(PAL, WebPrivacy, WPStorageAccessUserAgentStringQuirkData, PAL_EXPORT)
+ SOFT_LINK_CONSTANT_FOR_SOURCE_WITH_EXPORT(PAL, WebPrivacy, WPNotificationUserInfoResourceTypeKey, NSString *, PAL_EXPORT)
+ SOFT_LINK_CONSTANT_FOR_SOURCE_WITH_EXPORT(PAL, WebPrivacy, WPResourceDataChangedNotificationName, NSNotificationName, PAL_EXPORT)
++SOFT_LINK_CONSTANT_MAY_FAIL_FOR_SOURCE_WITH_EXPORT(PAL, WebPrivacy, WPDisabledSecurityFlagsChangedNotificationName, NSNotificationName, PAL_EXPORT)
+ 
+ #endif // ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
+diff --git a/Source/WebCore/PAL/pal/spi/cocoa/WebPrivacySPI.h b/Source/WebCore/PAL/pal/spi/cocoa/WebPrivacySPI.h
+index 68d5cb16a62e8..8e9a476152a95 100644
+--- a/Source/WebCore/PAL/pal/spi/cocoa/WebPrivacySPI.h
++++ b/Source/WebCore/PAL/pal/spi/cocoa/WebPrivacySPI.h
+@@ -240,10 +240,21 @@ typedef NS_OPTIONS(NSUInteger, WPScriptAccessCategories) {
+ 
+ #endif // !defined(WP_SUPPORTS_SCRIPT_ACCESS_CATEGORY)
+ 
++#if !defined(HAS_WEB_PRIVACY_DISABLED_SECURITY_FLAGS_API)
++
++typedef void (^WPDisabledSecurityFlagsCompletionHandler)(NSArray<NSString *> *, NSError *);
++
++@interface WPResources (Staging_185129222)
++- (void)requestDisabledSecurityFlags:(WPDisabledSecurityFlagsCompletionHandler)completion;
++@end
++
++#endif
++
+ WTF_EXTERN_C_BEGIN
+ 
+ extern NSString *const WPNotificationUserInfoResourceTypeKey;
+ extern NSNotificationName const WPResourceDataChangedNotificationName;
++extern NSNotificationName const WPDisabledSecurityFlagsChangedNotificationName;
+ 
+ WTF_EXTERN_C_END
+ 
+diff --git a/Source/WebKit/Configurations/AllowedSPI.toml b/Source/WebKit/Configurations/AllowedSPI.toml
+index d7413fd872c49..2f7e129777b98 100644
+--- a/Source/WebKit/Configurations/AllowedSPI.toml
++++ b/Source/WebKit/Configurations/AllowedSPI.toml
+@@ -199,6 +199,15 @@ selectors = [
+     { name = "loadDefaultContentRuleListForStore:completionHandler:", class = "?" },
+ ]
+ 
++[[not-web-essential]]
++# Same request as above: this is WebPrivacy, which audit-spi should stop
++# tracking as SPI.
++request = "rdar://157886589"
++selectors = [
++    {name = "requestDisabledSecurityFlags:", class = "?"},
++]
++requires = ["ENABLE_ADVANCED_PRIVACY_PROTECTIONS"]
++
+ [[temporary-usage]]
+ request = "rdar://157888734"
+ cleanup = "rdar://157888769"
+diff --git a/Source/WebKit/UIProcess/API/Cocoa/WKWebsiteDataStore.mm b/Source/WebKit/UIProcess/API/Cocoa/WKWebsiteDataStore.mm
+index 76fecd339593a..2afeb7b440fab 100644
+--- a/Source/WebKit/UIProcess/API/Cocoa/WKWebsiteDataStore.mm
++++ b/Source/WebKit/UIProcess/API/Cocoa/WKWebsiteDataStore.mm
+@@ -1535,12 +1535,22 @@ + (void)_setDisabledSecurityFlagsForTesting:(NSArray<NSString *> *)flagNames
+ #endif // ENGINEERING_BUILD
+ }
+ 
+++ (void)_requestDisabledSecurityFlagsForTesting
++{
++#if defined(ENGINEERING_BUILD) && ENGINEERING_BUILD
++    WebKit::SecurityFlagsController::singleton().requestRemoteListForTesting();
++#endif // ENGINEERING_BUILD
++}
++
+ - (void)_isSecurityFlagEnabledInNetworkProcessForTesting:(NSString *)flagName completionHandler:(void(^)(NSNumber *))completionHandler
+ {
+ #if defined(ENGINEERING_BUILD) && ENGINEERING_BUILD
+     protect(protect(*_websiteDataStore)->networkProcess())->isSecurityFlagEnabledForTesting(flagName, [completionHandlerCopy = makeBlockPtr(completionHandler)] (std::optional<bool> enabled) {
+         completionHandlerCopy(enabled ? [NSNumber numberWithBool:*enabled] : nil);
+     });
++#else
++    UNUSED_PARAM(flagName);
++    completionHandler(nil);
+ #endif // ENGINEERING_BUILD
+ }
+ 
+diff --git a/Source/WebKit/UIProcess/API/Cocoa/WKWebsiteDataStorePrivate.h b/Source/WebKit/UIProcess/API/Cocoa/WKWebsiteDataStorePrivate.h
+index ac3d9536577e8..5131b3d3c191f 100644
+--- a/Source/WebKit/UIProcess/API/Cocoa/WKWebsiteDataStorePrivate.h
++++ b/Source/WebKit/UIProcess/API/Cocoa/WKWebsiteDataStorePrivate.h
+@@ -150,6 +150,9 @@ typedef NS_OPTIONS(NSUInteger, _WKWebsiteDataStoreFetchOptions) {
+ // Resets every security flag to its secure default, then turns off the named ones, so an empty array resets.
+ // Ignores the WebKitDebugDisabledSecurityFlags user default, which every other path honours.
+ + (void)_setDisabledSecurityFlagsForTesting:(NSArray<NSString *> *)flagNames WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
++// Asks the platform's list service for the disabled security flags again, as its change notification would, and
++// gives the list back the ownership _setDisabledSecurityFlagsForTesting: took.
+++ (void)_requestDisabledSecurityFlagsForTesting WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
+ // Answers nil if this build has no flag by that name.
+ - (void)_isSecurityFlagEnabledInNetworkProcessForTesting:(NSString *)flagName completionHandler:(void(^)(NSNumber *))completionHandler WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
+ + (NSNumber *)_isSecurityFlagEnabledInUIProcessForTesting:(NSString *)flagName WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
+diff --git a/Source/WebKit/UIProcess/Cocoa/SecurityFlagsControllerCocoa.mm b/Source/WebKit/UIProcess/Cocoa/SecurityFlagsControllerCocoa.mm
+index b79b1dde7474a..5417d99a4ddf8 100644
+--- a/Source/WebKit/UIProcess/Cocoa/SecurityFlagsControllerCocoa.mm
++++ b/Source/WebKit/UIProcess/Cocoa/SecurityFlagsControllerCocoa.mm
+@@ -27,11 +27,31 @@
+ #import "SecurityFlagsController.h"
+ 
+ #import "Logging.h"
++#import <wtf/MainThread.h>
++#import <wtf/NeverDestroyed.h>
++#import <wtf/RunLoop.h>
+ #import <wtf/cocoa/TypeCastsCocoa.h>
+ #import <wtf/cocoa/VectorCocoa.h>
+ 
++#if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
++#import <pal/cocoa/WebPrivacySoftLink.h>
++#endif
++
+ namespace WebKit {
+ 
++#if (defined(ENGINEERING_BUILD) && ENGINEERING_BUILD) || ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
++
++static Vector<String> flagNamesFrom(NSArray *names)
++{
++    return makeVector(names, [](id name) -> std::optional<String> {
++        if (RetainPtr string = dynamic_objc_cast<NSString>(name))
++            return String { string.get() };
++        return std::nullopt;
++    });
++}
++
++#endif
++
+ #if defined(ENGINEERING_BUILD) && ENGINEERING_BUILD
+ 
+ static NSString * const disabledSecurityFlagsDefaultsKey = @"WebKitDebugDisabledSecurityFlags";
+@@ -52,11 +72,7 @@
+         return { };
+     }
+ 
+-    return makeVector(names.get(), [](id name) -> std::optional<String> {
+-        if (RetainPtr string = dynamic_objc_cast<NSString>(name))
+-            return String { string.get() };
+-        return std::nullopt;
+-    });
++    return flagNamesFrom(names.get());
+ }
+ 
+ #else
+@@ -68,4 +84,65 @@
+ 
+ #endif // ENGINEERING_BUILD
+ 
++#if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
++
++bool SecurityFlagsController::platformRequestRemoteList(uint64_t generation)
++{
++    static bool canRequestDisabledFlagNames = PAL::isWebPrivacyFrameworkAvailable()
++        && [PAL::getWPResourcesClassSingleton() instancesRespondToSelector:@selector(requestDisabledSecurityFlags:)];
++
++    if (!canRequestDisabledFlagNames) {
++        RELEASE_LOG_INFO(Process, "SecurityFlagsController: WebPrivacy cannot serve the disabled security flags, so every flag stays enforced");
++        return false;
++    }
++
++    [[PAL::getWPResourcesClassSingleton() sharedInstance] requestDisabledSecurityFlags:^(NSArray<NSString *> *names, NSError *error) {
++        // Which queue WebPrivacy answers on is its own choice, and the flags may only be written on the main one.
++        ensureOnMainRunLoop([generation, names = RetainPtr { names }, error = RetainPtr { error }] {
++            if (!names) {
++                RELEASE_LOG_ERROR(Process, "SecurityFlagsController: WebPrivacy failed to answer with the disabled security flags: %{public}@", error.get());
++                singleton().didReceiveRemoteList(generation, std::nullopt);
++                return;
++            }
++
++            singleton().didReceiveRemoteList(generation, flagNamesFrom(names.get()));
++        });
++    }];
++
++    return true;
++}
++
++void SecurityFlagsController::platformObserveRemoteListChanges()
++{
++    // First, because canLoad_ below loads the framework in the mode that release-asserts when it is not installed.
++    if (!PAL::isWebPrivacyFrameworkAvailable())
++        return;
++
++    if (!PAL::canLoad_WebPrivacy_WPDisabledSecurityFlagsChangedNotificationName()) {
++        RELEASE_LOG_INFO(Process, "SecurityFlagsController: WebPrivacy does not announce security flag changes, so a change will only be seen at the next launch");
++        return;
++    }
++
++    static NeverDestroyed<RetainPtr<id>> observer;
++    if (observer->get())
++        return;
++
++    observer.get() = [[NSNotificationCenter defaultCenter] addObserverForName:PAL::get_WebPrivacy_WPDisabledSecurityFlagsChangedNotificationNameSingleton() object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *) {
++        singleton().requestRemoteList();
++    }];
++}
++
++#else
++
++bool SecurityFlagsController::platformRequestRemoteList(uint64_t)
++{
++    return false;
++}
++
++void SecurityFlagsController::platformObserveRemoteListChanges()
++{
++}
++
++#endif // ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
++
+ } // namespace WebKit
+diff --git a/Source/WebKit/UIProcess/SecurityFlagsController.cpp b/Source/WebKit/UIProcess/SecurityFlagsController.cpp
+index 24922e8c818c9..ba2a1ae1c5bd0 100644
+--- a/Source/WebKit/UIProcess/SecurityFlagsController.cpp
++++ b/Source/WebKit/UIProcess/SecurityFlagsController.cpp
+@@ -30,6 +30,7 @@
+ #include "Logging.h"
+ #include "ModelProcessProxy.h"
+ #include "NetworkProcessProxy.h"
++#include <array>
+ #include <wtf/Borrow.h>
+ #include <wtf/NeverDestroyed.h>
+ #include <wtf/RunLoop.h>
+@@ -37,6 +38,9 @@
+ 
+ namespace WebKit {
+ 
++static constexpr Seconds remoteListReplyTimeout { 30_s };
++static constexpr std::array<Seconds, 3> remoteListRetryDelays { 1_s, 5_s, 30_s };
++
+ SecurityFlagsController& SecurityFlagsController::singleton()
+ {
+     static NeverDestroyed<SecurityFlagsController> controller;
+@@ -58,6 +62,13 @@ SecurityFlagsController::SecurityFlagsController()
+         UNUSED_VARIABLE(name);
+         RELEASE_LOG(Process, "SecurityFlagsController: security flag %" PUBLIC_LOG_STRING " is disabled by a user default and cannot be enforced again at runtime", name.utf8());
+     }
++
++    // Deferred because singleton() is still under construction here. A privileged child process launched before the
++    // reply lands learns the value over SecurityFlagsDidChange.
++    RunLoop::mainSingleton().dispatch([] {
++        singleton().platformObserveRemoteListChanges();
++        singleton().requestRemoteList();
++    });
+ }
+ 
+ SecurityFlags::Storage SecurityFlagsController::flagsWithNamesDisabled(const Vector<String>& names, IncludePersistentNames includePersistentNames) const
+@@ -89,9 +100,96 @@ void SecurityFlagsController::setDisabledFlagsNamed(const Vector<String>& names)
+ 
+ void SecurityFlagsController::setDisabledFlagsNamedForTesting(const Vector<String>& names)
+ {
++    m_remoteListSuppressedForTesting = true;
++    m_remoteListState = RemoteListState::Idle;
++    ++m_remoteListRequestGeneration;
+     apply(flagsWithNamesDisabled(names, IncludePersistentNames::No));
+ }
+ 
++void SecurityFlagsController::requestRemoteListForTesting()
++{
++    m_remoteListSuppressedForTesting = false;
++    m_remoteListFailureCount = 0;
++    requestRemoteList();
++}
++
++void SecurityFlagsController::requestRemoteList()
++{
++    ASSERT(RunLoop::isMain());
++
++    if (m_remoteListSuppressedForTesting)
++        return;
++
++    // Remembered rather than dropped: the request in flight may already have been answered with the value this
++    // change replaced, and nothing else would come along to ask again.
++    if (m_remoteListState != RemoteListState::Idle) {
++        m_remoteListState = RemoteListState::RequestedAndStale;
++        return;
++    }
++
++    m_remoteListState = RemoteListState::Requested;
++    auto generation = ++m_remoteListRequestGeneration;
++
++    if (!platformRequestRemoteList(generation)) {
++        m_remoteListState = RemoteListState::Idle;
++        return;
++    }
++
++    // A reply that never lands would otherwise coalesce every later change into a request that is over.
++    RunLoop::mainSingleton().dispatchAfter(remoteListReplyTimeout, [generation] {
++        singleton().remoteListRequestTimedOut(generation);
++    });
++}
++
++void SecurityFlagsController::remoteListRequestTimedOut(uint64_t generation)
++{
++    if (m_remoteListState == RemoteListState::Idle || generation != m_remoteListRequestGeneration)
++        return;
++
++    RELEASE_LOG_ERROR(Process, "SecurityFlagsController: no answer with the disabled security flags after %.0f seconds", remoteListReplyTimeout.seconds());
++    didReceiveRemoteList(generation, std::nullopt);
++}
++
++void SecurityFlagsController::didReceiveRemoteList(uint64_t generation, std::optional<Vector<String>>&& names)
++{
++    ASSERT(RunLoop::isMain());
++
++    // A reply the watchdog already gave up on, or one belonging to a request that a later one replaced.
++    if (m_remoteListState == RemoteListState::Idle || generation != m_remoteListRequestGeneration)
++        return;
++
++    bool changeWasAnnounced = m_remoteListState == RemoteListState::RequestedAndStale;
++    m_remoteListState = RemoteListState::Idle;
++
++    if (names) {
++        m_remoteListFailureCount = 0;
++        setDisabledFlagsNamed(*names);
++    }
++
++    if (changeWasAnnounced) {
++        requestRemoteList();
++        return;
++    }
++
++    if (!names)
++        scheduleRemoteListRetry();
++}
++
++// A failure to reach the list service can also mean it never armed its change notification, so without a retry
++// nothing would ask again.
++void SecurityFlagsController::scheduleRemoteListRetry()
++{
++    if (m_remoteListFailureCount >= remoteListRetryDelays.size()) {
++        RELEASE_LOG_ERROR(Process, "SecurityFlagsController: giving up on the disabled security flags until a change is announced");
++        return;
++    }
++
++    auto delay = remoteListRetryDelays[m_remoteListFailureCount++];
++    RunLoop::mainSingleton().dispatchAfter(delay, [] {
++        singleton().requestRemoteList();
++    });
++}
++
+ void SecurityFlagsController::apply(SecurityFlags::Storage&& newFlags)
+ {
+     if (SecurityFlags::Storage::update(WTF::move(newFlags)))
+@@ -103,6 +201,15 @@ Vector<String> SecurityFlagsController::platformPersistentlyDisabledFlagNames()
+ {
+     return { };
+ }
++
++bool SecurityFlagsController::platformRequestRemoteList(uint64_t)
++{
++    return false;
++}
++
++void SecurityFlagsController::platformObserveRemoteListChanges()
++{
++}
+ #endif
+ 
+ void SecurityFlagsController::propagateToChildProcesses()
+diff --git a/Source/WebKit/UIProcess/SecurityFlagsController.h b/Source/WebKit/UIProcess/SecurityFlagsController.h
+index 31abbad2fbc36..cde170e8acd00 100644
+--- a/Source/WebKit/UIProcess/SecurityFlagsController.h
++++ b/Source/WebKit/UIProcess/SecurityFlagsController.h
+@@ -26,6 +26,7 @@
+ #pragma once
+ 
+ #include "SecurityFlags.h"
++#include <optional>
+ #include <wtf/Forward.h>
+ #include <wtf/NeverDestroyed.h>
+ #include <wtf/Noncopyable.h>
+@@ -51,6 +52,14 @@ class SecurityFlagsController {
+     // Ignores the user default, so a test gets the state it asked for on a device that has one set.
+     void setDisabledFlagsNamedForTesting(const Vector<String>&);
+ 
++    // Asks the platform's list service for the list. Done once while the UIProcess initializes, and again whenever
++    // that service says the list changed.
++    void requestRemoteList();
++
++    // Gives the list back the ownership setDisabledFlagsNamedForTesting() took, so that tests of the two paths can
++    // run in either order in one process.
++    void requestRemoteListForTesting();
++
+ private:
+     friend class WTF::NeverDestroyed<SecurityFlagsController>;
+     SecurityFlagsController();
+@@ -60,9 +69,30 @@ class SecurityFlagsController {
+     void apply(SecurityFlags::Storage&&);
+     void propagateToChildProcesses();
+ 
++    // Nullopt is no answer at all, which leaves the flags as they are rather than resetting them to the list.
++    void didReceiveRemoteList(uint64_t generation, std::optional<Vector<String>>&&);
++    void remoteListRequestTimedOut(uint64_t generation);
++    void scheduleRemoteListRetry();
++
++    // True when a reply is coming; false when there is no service to ask.
++    bool platformRequestRemoteList(uint64_t generation);
++    void platformObserveRemoteListChanges();
++
+     static Vector<String> platformPersistentlyDisabledFlagNames();
+ 
++    // One request at a time, so that an older list cannot be applied after a newer one. Stale means a change was
++    // announced after the request went out, which that request may be too early to carry.
++    enum class RemoteListState : uint8_t { Idle, Requested, RequestedAndStale };
++
+     Vector<String> m_persistentlyDisabledNames;
++    RemoteListState m_remoteListState { RemoteListState::Idle };
++
++    // Tells a reply, or a watchdog, from the request that replaced the one it belongs to.
++    uint64_t m_remoteListRequestGeneration { 0 };
++    unsigned m_remoteListFailureCount { 0 };
++
++    // A test that sets the flags owns them until it asks for the list again.
++    bool m_remoteListSuppressedForTesting { false };
+ };
+ 
+ } // namespace WebKit
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SecurityFlags.mm b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SecurityFlags.mm
+index 37312f9cccb9e..ece3f0b0786a8 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SecurityFlags.mm
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SecurityFlags.mm
+@@ -31,9 +31,17 @@
+ #import <WebKit/WKWebViewConfigurationPrivate.h>
+ #import <WebKit/WKWebsiteDataStorePrivate.h>
+ #import <wtf/BlockPtr.h>
++#import <wtf/NeverDestroyed.h>
+ #import <wtf/RetainPtr.h>
++#import <wtf/RunLoop.h>
++#import <wtf/Vector.h>
+ #import <wtf/darwin/DispatchExtras.h>
+ 
++#if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
++#import <objc/runtime.h>
++#import <pal/cocoa/WebPrivacySoftLink.h>
++#endif
++
+ #if defined(ENGINEERING_BUILD) && ENGINEERING_BUILD
+ 
+ static NSString * const testSecurityFlagName = @"radar184485266";
+@@ -185,6 +193,263 @@ static FlagState flagStateInUIProcess(NSString *flagName)
+     EXPECT_EQ(flagStateInNetworkProcess(dataStore.get(), testSecurityFlagName), FlagState::Enforced);
+ }
+ 
++#if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
++
++// Stands in for WebPrivacy. A reply is answered asynchronously, as the real service does, and can be held so that a
++// test can act while a request is in flight; a held reply carries the answer that was set when it was requested.
++class MockDisabledSecurityFlagsService {
++public:
++    static MockDisabledSecurityFlagsService& singleton()
++    {
++        static NeverDestroyed<MockDisabledSecurityFlagsService> service;
++        return service.get();
++    }
++
++    void answerWith(NSArray<NSString *> *names, NSError *error = nil)
++    {
++        m_names = names;
++        m_error = error;
++    }
++
++    void holdReplies() { m_holdReplies = true; }
++
++    void releaseHeldReplies()
++    {
++        m_holdReplies = false;
++        for (auto& reply : std::exchange(m_heldReplies, { }))
++            answer(reply);
++    }
++
++    unsigned requestCount() const { return m_requestCount; }
++    unsigned replyCount() const { return m_replyCount; }
++
++    using Completion = void (^)(NSArray<NSString *> *, NSError *);
++
++    void handleRequest(Completion completion)
++    {
++        ++m_requestCount;
++
++        Reply reply { makeBlockPtr(completion), m_names, m_error };
++        if (m_holdReplies) {
++            m_heldReplies.append(WTF::move(reply));
++            return;
++        }
++
++        RunLoop::mainSingleton().dispatch([this, reply = WTF::move(reply)] {
++            answer(reply);
++        });
++    }
++
++private:
++    struct Reply {
++        BlockPtr<void(NSArray<NSString *> *, NSError *)> completion;
++        RetainPtr<NSArray<NSString *>> names;
++        RetainPtr<NSError> error;
++    };
++
++    // Counted after the answer, so that a test waiting on the count knows the flags have been applied.
++    void answer(const Reply& reply)
++    {
++        reply.completion(reply.names.get(), reply.error.get());
++        ++m_replyCount;
++    }
++
++    RetainPtr<NSArray<NSString *>> m_names;
++    RetainPtr<NSError> m_error;
++    Vector<Reply> m_heldReplies;
++    unsigned m_requestCount { 0 };
++    unsigned m_replyCount { 0 };
++    bool m_holdReplies { false };
++};
++
++static void installMockDisabledSecurityFlagsService()
++{
++    static bool installed = false;
++    if (installed)
++        return;
++    installed = true;
++
++    Class resourcesClass = PAL::getWPResourcesClassSingleton();
++    ASSERT(resourcesClass);
++
++    IMP implementation = imp_implementationWithBlock([](WPResources *, MockDisabledSecurityFlagsService::Completion completion) {
++        MockDisabledSecurityFlagsService::singleton().handleRequest(completion);
++    });
++
++    // Added where the installed WebPrivacy predates the API and there is nothing to swizzle, replaced where it does not.
++    if (!class_addMethod(resourcesClass, @selector(requestDisabledSecurityFlags:), implementation, "v@:@?"))
++        class_replaceMethod(resourcesClass, @selector(requestDisabledSecurityFlags:), implementation, "v@:@?");
++}
++
++static bool waitForFlagStateInUIProcess(NSString *flagName, FlagState state)
++{
++    return Util::waitFor([&] {
++        return flagStateInUIProcess(flagName) == state;
++    });
++}
++
++static bool waitForReplyCountAbove(unsigned count)
++{
++    return Util::waitFor([&] {
++        return MockDisabledSecurityFlagsService::singleton().replyCount() > count;
++    });
++}
++
++static bool waitForRequestCount(unsigned count)
++{
++    return Util::waitFor([&] {
++        return MockDisabledSecurityFlagsService::singleton().requestCount() == count;
++    });
++}
++
++// A test that cannot run here returns rather than calling GTEST_SKIP(), because TestsController prints **FAIL** for
++// anything that did not pass, and a skipped test is not passed.
++static bool canMockDisabledSecurityFlagsRequests()
++{
++    return PAL::isWebPrivacyFrameworkAvailable() && PAL::getWPResourcesClassSingleton();
++}
++
++class SecurityFlagsRemoteListTest : public testing::Test {
++public:
++    void SetUp() final
++    {
++        if (canMockDisabledSecurityFlagsRequests())
++            installMockDisabledSecurityFlagsService();
++    }
++};
++
++TEST_F(SecurityFlagsRemoteListTest, ListDisablesFlag)
++{
++    if (!canMockDisabledSecurityFlagsRequests())
++        return;
++
++    MockDisabledSecurityFlagsService::singleton().answerWith(@[testSecurityFlagName]);
++
++    auto dataStore = launchNetworkProcess();
++
++    EXPECT_TRUE(waitForReplyCountAbove(0));
++    EXPECT_EQ(flagStateInUIProcess(testSecurityFlagName), FlagState::Disabled);
++    EXPECT_EQ(flagStateInNetworkProcess(dataStore.get(), testSecurityFlagName), FlagState::Disabled);
++}
++
++TEST_F(SecurityFlagsRemoteListTest, EmptyListEnforcesTheFlagAgain)
++{
++    if (!canMockDisabledSecurityFlagsRequests())
++        return;
++
++    auto& service = MockDisabledSecurityFlagsService::singleton();
++    service.answerWith(@[testSecurityFlagName]);
++
++    auto dataStore = launchNetworkProcess();
++    EXPECT_TRUE(waitForFlagStateInUIProcess(testSecurityFlagName, FlagState::Disabled));
++
++    service.answerWith(@[]);
++    auto repliesBefore = service.replyCount();
++    [WKWebsiteDataStore _requestDisabledSecurityFlagsForTesting];
++
++    EXPECT_TRUE(waitForReplyCountAbove(repliesBefore));
++    EXPECT_EQ(flagStateInUIProcess(testSecurityFlagName), FlagState::Enforced);
++    EXPECT_EQ(flagStateInNetworkProcess(dataStore.get(), testSecurityFlagName), FlagState::Enforced);
++}
++
++TEST_F(SecurityFlagsRemoteListTest, FailureLeavesTheFlagsAsTheyAre)
++{
++    if (!canMockDisabledSecurityFlagsRequests())
++        return;
++
++    auto& service = MockDisabledSecurityFlagsService::singleton();
++    service.answerWith(@[testSecurityFlagName]);
++
++    auto dataStore = launchNetworkProcess();
++    EXPECT_TRUE(waitForFlagStateInUIProcess(testSecurityFlagName, FlagState::Disabled));
++
++    service.answerWith(nil, [NSError errorWithDomain:@"WebPrivacyErrorDomain" code:1 userInfo:nil]);
++    auto repliesBefore = service.replyCount();
++    [WKWebsiteDataStore _requestDisabledSecurityFlagsForTesting];
++
++    EXPECT_TRUE(waitForReplyCountAbove(repliesBefore));
++    EXPECT_EQ(flagStateInUIProcess(testSecurityFlagName), FlagState::Disabled);
++    EXPECT_EQ(flagStateInNetworkProcess(dataStore.get(), testSecurityFlagName), FlagState::Disabled);
++}
++
++TEST_F(SecurityFlagsRemoteListTest, ChangeNotificationAsksForTheListAgain)
++{
++    if (!canMockDisabledSecurityFlagsRequests() || !PAL::canLoad_WebPrivacy_WPDisabledSecurityFlagsChangedNotificationName())
++        return;
++
++    auto& service = MockDisabledSecurityFlagsService::singleton();
++    service.answerWith(@[]);
++
++    auto dataStore = launchNetworkProcess();
++    EXPECT_TRUE(waitForReplyCountAbove(0));
++    EXPECT_EQ(flagStateInUIProcess(testSecurityFlagName), FlagState::Enforced);
++
++    service.answerWith(@[testSecurityFlagName]);
++    [[NSNotificationCenter defaultCenter] postNotificationName:PAL::get_WebPrivacy_WPDisabledSecurityFlagsChangedNotificationNameSingleton() object:nil];
++
++    EXPECT_TRUE(waitForFlagStateInUIProcess(testSecurityFlagName, FlagState::Disabled));
++    EXPECT_EQ(flagStateInNetworkProcess(dataStore.get(), testSecurityFlagName), FlagState::Disabled);
++}
++
++TEST_F(SecurityFlagsRemoteListTest, ChangeAnnouncedWhileRequestingIsAskedForAgain)
++{
++    if (!canMockDisabledSecurityFlagsRequests())
++        return;
++
++    auto& service = MockDisabledSecurityFlagsService::singleton();
++    service.answerWith(@[]);
++
++    auto dataStore = launchNetworkProcess();
++    EXPECT_TRUE(waitForReplyCountAbove(0));
++    EXPECT_EQ(flagStateInUIProcess(testSecurityFlagName), FlagState::Enforced);
++
++    auto requestsBefore = service.requestCount();
++    service.holdReplies();
++    service.answerWith(@[testSecurityFlagName]);
++    [WKWebsiteDataStore _requestDisabledSecurityFlagsForTesting];
++    EXPECT_TRUE(waitForRequestCount(requestsBefore + 1));
++
++    [WKWebsiteDataStore _requestDisabledSecurityFlagsForTesting];
++    Util::spinRunLoop(10);
++    EXPECT_EQ(service.requestCount(), requestsBefore + 1) << "a request while one is in flight must not issue a second one";
++
++    service.answerWith(@[]);
++    service.releaseHeldReplies();
++
++    EXPECT_TRUE(waitForRequestCount(requestsBefore + 2));
++    EXPECT_TRUE(waitForFlagStateInUIProcess(testSecurityFlagName, FlagState::Enforced));
++    EXPECT_EQ(flagStateInNetworkProcess(dataStore.get(), testSecurityFlagName), FlagState::Enforced);
++}
++
++class SecurityFlagsRemoteListUserDefaultTest : public testing::Test {
++public:
++    void SetUp() final
++    {
++        if (canMockDisabledSecurityFlagsRequests())
++            installMockDisabledSecurityFlagsService();
++
++        [NSUserDefaults.standardUserDefaults setObject:@[testSecurityFlagName] forKey:disabledSecurityFlagsDefaultsKey];
++    }
++
++    void TearDown() final { [NSUserDefaults.standardUserDefaults removeObjectForKey:disabledSecurityFlagsDefaultsKey]; }
++};
++
++TEST_F(SecurityFlagsRemoteListUserDefaultTest, EmptyListKeepsTheUserDefaultNames)
++{
++    if (!canMockDisabledSecurityFlagsRequests())
++        return;
++
++    MockDisabledSecurityFlagsService::singleton().answerWith(@[]);
++
++    auto dataStore = launchNetworkProcess();
++
++    EXPECT_TRUE(waitForReplyCountAbove(0));
++    EXPECT_EQ(flagStateInUIProcess(testSecurityFlagName), FlagState::Disabled);
++    EXPECT_EQ(flagStateInNetworkProcess(dataStore.get(), testSecurityFlagName), FlagState::Disabled);
++}
++
++#endif // ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
++
+ } // namespace TestWebKitAPI
+ 
+ #endif // ENGINEERING_BUILD

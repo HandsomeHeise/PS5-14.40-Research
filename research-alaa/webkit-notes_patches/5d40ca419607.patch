@@ -1,0 +1,622 @@
+From 5d40ca4196070e69b66859217bde80701f1dbd96 Mon Sep 17 00:00:00 2001
+From: Anne van Kesteren <annevk@annevk.nl>
+Date: Fri, 16 Oct 2026 02:13:22 -0700
+Subject: [PATCH] Response-time process swaps should say what happens to a load
+ they don't move https://bugs.webkit.org/show_bug.cgi?id=327517
+ rdar://189997960
+
+Reviewed by Basuke Suzuki.
+
+When a COOP or Enhanced Security response asks for a process swap, the network
+process parks the load and the UI process answers with the process to continue
+in, or with nothing. The network process then worked out from the swap reason
+what nothing meant: resume the load for Enhanced Security, abort it for COOP.
+
+The reply now says whether the load moves to another process, resumes in its
+own process, or is cancelled. A cancelled load fails as such, which also
+cancels its service worker fetch, and a load whose process exited while it was
+parked is aborted rather than handed back to a closed connection.
+
+The request also says which process loaded the response. The UI process
+cancels the load when its page is gone, or when that is no longer the process
+loading the navigation, for example because a provisional page for a newer
+navigation replaced it. Before, Enhanced Security resumed such a load in a
+process that no longer wanted it. The UI process also takes Lockdown Mode,
+Enhanced Security, and the website data store from that process rather than
+from the page. StopLoadingDueToProcessSwap now carries the navigation ID, so
+the old process only stops loading when that navigation is still the one it is
+loading.
+
+A newer navigation in the committed process that the UI process doesn't know
+about yet can still be overtaken by the older one, as before.
+
+No new tests. The swap paths are covered by the existing COOP tests in
+ProcessSwapOnNavigation.mm and the Enhanced Security tests in
+EnhancedSecurity.mm. The cases that now get a cancellation, a page or
+navigation that went away before the UI process handled the swap request,
+depend on the order in which messages from the network and WebContent
+processes arrive, which a test can't control.
+
+Canonical link: https://commits.webkit.org/323943@main
+---
+ Source/WebKit/CMakeLists.txt                  |  1 +
+ Source/WebKit/DerivedSources-input.xcfilelist |  1 +
+ Source/WebKit/DerivedSources.make             |  1 +
+ .../NetworkProcess/NetworkResourceLoader.cpp  | 68 +++++++++++--------
+ .../NetworkProcess/NetworkResourceLoader.h    |  1 +
+ Source/WebKit/Scripts/webkit/messages.py      |  1 +
+ .../Shared/NavigationResponseProcessSwap.h    | 40 +++++++++++
+ ...gationResponseProcessSwap.serialization.in | 24 +++++++
+ .../UIProcess/Network/NetworkProcessProxy.cpp |  8 +--
+ .../UIProcess/Network/NetworkProcessProxy.h   |  3 +-
+ .../Network/NetworkProcessProxy.messages.in   |  2 +-
+ Source/WebKit/UIProcess/WebPageProxy.cpp      | 68 ++++++++++++-------
+ Source/WebKit/UIProcess/WebPageProxy.h        |  8 ++-
+ .../WebKit/WebKit.xcodeproj/project.pbxproj   |  4 ++
+ Source/WebKit/WebProcess/WebPage/WebPage.cpp  |  7 +-
+ Source/WebKit/WebProcess/WebPage/WebPage.h    |  2 +-
+ .../WebProcess/WebPage/WebPage.messages.in    |  2 +-
+ 17 files changed, 179 insertions(+), 62 deletions(-)
+ create mode 100644 Source/WebKit/Shared/NavigationResponseProcessSwap.h
+ create mode 100644 Source/WebKit/Shared/NavigationResponseProcessSwap.serialization.in
+
+diff --git a/Source/WebKit/CMakeLists.txt b/Source/WebKit/CMakeLists.txt
+index 6e2808a948b48..84752b4c1b9e9 100644
+--- a/Source/WebKit/CMakeLists.txt
++++ b/Source/WebKit/CMakeLists.txt
+@@ -514,6 +514,7 @@ set(WebKit_SERIALIZATION_IN_FILES
+     Shared/ModelProcessConnectionParameters.serialization.in
+     Shared/MonotonicObjectIdentifier.serialization.in
+     Shared/NavigationActionData.serialization.in
++    Shared/NavigationResponseProcessSwap.serialization.in
+     Shared/NetworkProcessConnectionParameters.serialization.in
+     Shared/NodeHitTestResult.serialization.in
+     Shared/PDFAccessibilityDisplayModeState.serialization.in
+diff --git a/Source/WebKit/DerivedSources-input.xcfilelist b/Source/WebKit/DerivedSources-input.xcfilelist
+index bd9fd208dd1bc..2c77739754d99 100644
+--- a/Source/WebKit/DerivedSources-input.xcfilelist
++++ b/Source/WebKit/DerivedSources-input.xcfilelist
+@@ -370,6 +370,7 @@ $(PROJECT_DIR)/Shared/Model.serialization.in
+ $(PROJECT_DIR)/Shared/ModelProcessConnectionParameters.serialization.in
+ $(PROJECT_DIR)/Shared/MonotonicObjectIdentifier.serialization.in
+ $(PROJECT_DIR)/Shared/NavigationActionData.serialization.in
++$(PROJECT_DIR)/Shared/NavigationResponseProcessSwap.serialization.in
+ $(PROJECT_DIR)/Shared/NetworkProcessConnectionParameters.serialization.in
+ $(PROJECT_DIR)/Shared/NodeHitTestResult.serialization.in
+ $(PROJECT_DIR)/Shared/Notifications/NotificationManagerMessageHandler.messages.in
+diff --git a/Source/WebKit/DerivedSources.make b/Source/WebKit/DerivedSources.make
+index 4333c8261e064..56a0a28e0d194 100644
+--- a/Source/WebKit/DerivedSources.make
++++ b/Source/WebKit/DerivedSources.make
+@@ -820,6 +820,7 @@ SERIALIZATION_DESCRIPTION_FILES = \
+ 	Shared/ModelProcessConnectionParameters.serialization.in \
+ 	Shared/MonotonicObjectIdentifier.serialization.in \
+ 	Shared/NavigationActionData.serialization.in \
++	Shared/NavigationResponseProcessSwap.serialization.in \
+ 	Shared/NetworkProcessConnectionParameters.serialization.in \
+ 	Shared/NodeHitTestResult.serialization.in \
+ 	Shared/PDFAccessibilityDisplayModeState.serialization.in \
+diff --git a/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp b/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp
+index 78068c7370f1d..46beade05049d 100644
+--- a/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp
++++ b/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp
+@@ -32,6 +32,7 @@
+ #include "LoadedWebArchive.h"
+ #include "Logging.h"
+ #include "MessageSenderInlines.h"
++#include "NavigationResponseProcessSwap.h"
+ #include "NetworkCache.h"
+ #include "NetworkCacheSpeculativeLoadManager.h"
+ #include "NetworkConnectionToWebProcess.h"
+@@ -1546,6 +1547,27 @@ void NetworkResourceLoader::continueDidReceiveResponseAfterLocalNetworkAccessChe
+     });
+ }
+ 
++void NetworkResourceLoader::failWhileHandlingResponse(const ResourceError& error)
++{
++    // Empty the queues before failing so that the failure is not itself deferred, and answer the response handlers
++    // only once the load is torn down so that a reentrant network callback cannot fail the load a second time.
++    auto responseCompletionHandlers = std::exchange(m_responseCompletionHandlers, { });
++#if HAVE(BROKEN_MULTIPART_RESPONSE_FLOW_CONTROL)
++    m_isProcessingResponse = false;
++    cancelDeferredMessages();
++#endif
++
++    if (RefPtr task = WTF::move(m_serviceWorkerFetchTask))
++        task->cancelFromClient();
++    if (RefPtr networkLoad = m_networkLoad)
++        networkLoad->cancel();
++
++    didFailLoading(error);
++
++    while (!responseCompletionHandlers.isEmpty())
++        responseCompletionHandlers.takeFirst()(PolicyAction::Ignore);
++}
++
+ void NetworkResourceLoader::sendDidReceiveResponseWithPotentialProcessSwap(const WebCore::ResourceResponse& response, PrivateRelayed privateRelayed, bool needsContinueDidReceiveResponseMessage)
+ {
+     if (m_serviceWorkerTimingInfo)
+@@ -1587,30 +1609,37 @@ void NetworkResourceLoader::sendDidReceiveResponseWithPotentialProcessSwap(const
+     auto responseMetrics = computeResponseMetrics(response);
+     if (CheckedPtr session = connection->networkSession())
+         session->addLoaderAwaitingWebProcessTransfer(loader.releaseNonNull());
+-    Site responseSite { response.url() };
+ 
+-    auto swapResultHandler = [existingNetworkResourceLoadIdentifierToResume, weakSession = WeakPtr { connection->networkSession() }, shouldConsiderProcessSwapForEnhancedSecurity, connection = WTF::Ref { connection }, response, privateRelayed, needsContinueDidReceiveResponseMessage, responseMetrics](std::optional<WebCore::ProcessIdentifier> destinationWebProcess) {
++    auto swapResultHandler = [existingNetworkResourceLoadIdentifierToResume, weakSession = WeakPtr { connection->networkSession() }, connection = protect(connection), response, privateRelayed, needsContinueDidReceiveResponseMessage, responseMetrics](NavigationResponseProcessSwapResult&& result) {
+         CheckedPtr session = weakSession;
+         if (!session)
+             return;
+-        if (destinationWebProcess) {
++        if (auto* destinationWebProcess = std::get_if<WebCore::ProcessIdentifier>(&result)) {
+             // The UIProcess chose the destination WebContent process for this parked loader. Bind the
+             // loader to it so only that process can claim it via ScheduleResourceLoad, and resolve any
+             // claims that arrived before the destination was known.
+             session->setParkedLoaderDestinationAndResolvePendingClaims(existingNetworkResourceLoadIdentifierToResume, *destinationWebProcess);
+             return;
+         }
+-        // No process swap happened. For Enhanced Security this means the swap was declined, so resume the
+-        // load in the original process. This is a trusted, in-NetworkProcess return-to-sender: the loader
++        // The load continues in the original process or not at all. This is a trusted, in-NetworkProcess return-to-sender: the loader
+         // goes back to the connection that parked it, so no ownership check is needed (and none is possible,
+         // since the declined loader never had a destination recorded).
+-        if (RefPtr loader = shouldConsiderProcessSwapForEnhancedSecurity ? session->takeParkedLoaderForOriginalProcess(existingNetworkResourceLoadIdentifierToResume) : nullptr) {
+-            auto loaderCoreIdentifier = loader->coreIdentifier();
+-            loader->send(Messages::WebResourceLoader::DidReceiveResponse { response, privateRelayed, needsContinueDidReceiveResponseMessage, responseMetrics }, loaderCoreIdentifier);
+-            connection->adoptNetworkResourceLoader(loaderCoreIdentifier, loader.releaseNonNull());
++        RefPtr loader = session->takeParkedLoaderForOriginalProcess(existingNetworkResourceLoadIdentifierToResume);
++        if (!loader)
++            return;
++        // The original process may have exited while the load was parked.
++        if (!connection->connection().isValid()) {
++            loader->abort();
++            return;
++        }
++        auto loaderCoreIdentifier = loader->coreIdentifier();
++        if (std::get<NavigationResponseWithoutProcessSwap>(result) == NavigationResponseWithoutProcessSwap::CancelLoad) {
++            connection->adoptNetworkResourceLoader(loaderCoreIdentifier, *loader);
++            loader->failWhileHandlingResponse(cancelledError(loader->parameters().request));
+             return;
+         }
+-        session->removeLoaderWaitingWebProcessTransfer(existingNetworkResourceLoadIdentifierToResume);
++        loader->send(Messages::WebResourceLoader::DidReceiveResponse { response, privateRelayed, needsContinueDidReceiveResponseMessage, responseMetrics }, loaderCoreIdentifier);
++        connection->adoptNetworkResourceLoader(loaderCoreIdentifier, loader.releaseNonNull());
+     };
+ 
+     auto reason = shouldConsiderProcessSwapForEnhancedSecurity ? NavigationResponseProcessSwapReason::EnhancedSecurity : NavigationResponseProcessSwapReason::COOP;
+@@ -1618,7 +1647,7 @@ void NetworkResourceLoader::sendDidReceiveResponseWithPotentialProcessSwap(const
+     // Propagating the original start time to a destination that fails the TAO check would leak cross-origin redirect timing.
+     // https://fetch.spec.whatwg.org/#navigation-tao-check
+     auto originalNavigationStartTime = (m_networkLoadChecker && m_networkLoadChecker->navigationTAOCheckPassed()) ? m_parameters.originalNavigationStartTime : MonotonicTime { };
+-    protect(connection->networkProcess().parentProcessConnection())->sendWithAsyncReply(Messages::NetworkProcessProxy::ConsiderProcessSwapForNavigationResponse(webPageProxyID(), *m_parameters.navigationID, browsingContextGroupSwitchDecision, reason, responseSite, existingNetworkResourceLoadIdentifierToResume, originalNavigationStartTime), WTF::move(swapResultHandler));
++    protect(connection->networkProcess().parentProcessConnection())->sendWithAsyncReply(Messages::NetworkProcessProxy::ConsiderProcessSwapForNavigationResponse(webPageProxyID(), *m_parameters.navigationID, browsingContextGroupSwitchDecision, reason, Site { response.url() }, connection->webProcessIdentifier(), existingNetworkResourceLoadIdentifierToResume, originalNavigationStartTime), WTF::move(swapResultHandler));
+ }
+ 
+ void NetworkResourceLoader::didReceiveBuffer(const WebCore::FragmentedSharedBuffer& buffer)
+@@ -2251,22 +2280,7 @@ void NetworkResourceLoader::cancelDeferredMessages()
+ void NetworkResourceLoader::failDueToExcessiveDeferredMessages()
+ {
+     LOADER_RELEASE_LOG_ERROR("failDueToExcessiveDeferredMessages: Cancelling load, too much deferred while waiting for ContinueDidReceiveResponse (deferredMessageCount=%zu, deferredMessagesSize=%zu)", m_deferredMessages.size(), m_deferredMessagesSize);
+-
+-    Ref protectedThis { *this };
+-
+-    // Empty both queues before failing so that the failure is not itself deferred, and answer the response handler
+-    // only once the load is torn down so that a reentrant network callback cannot fail the load a second time.
+-    auto responseCompletionHandlers = std::exchange(m_responseCompletionHandlers, { });
+-    m_isProcessingResponse = false;
+-    cancelDeferredMessages();
+-
+-    if (RefPtr networkLoad = m_networkLoad)
+-        networkLoad->cancel();
+-
+-    didFailLoading(ResourceError { errorDomainWebKitInternal, 0, m_parameters.request.url(), "Too much data buffered while waiting for the previous multipart part to be handled"_s, ResourceError::Type::General });
+-
+-    while (!responseCompletionHandlers.isEmpty())
+-        responseCompletionHandlers.takeFirst()(PolicyAction::Ignore);
++    failWhileHandlingResponse(ResourceError { errorDomainWebKitInternal, 0, m_parameters.request.url(), "Too much data buffered while waiting for the previous multipart part to be handled"_s, ResourceError::Type::General });
+ }
+ 
+ #endif // HAVE(BROKEN_MULTIPART_RESPONSE_FLOW_CONTROL)
+diff --git a/Source/WebKit/NetworkProcess/NetworkResourceLoader.h b/Source/WebKit/NetworkProcess/NetworkResourceLoader.h
+index e589a4170922d..5678f2b80b7ce 100644
+--- a/Source/WebKit/NetworkProcess/NetworkResourceLoader.h
++++ b/Source/WebKit/NetworkProcess/NetworkResourceLoader.h
+@@ -211,6 +211,7 @@ class NetworkResourceLoader final
+     void continueDidReceiveResponseAfterLocalNetworkAccessCheck(PrivateRelayed, ResourceLoadInfo&&, ResponseCompletionHandler&&);
+     void continueDidRetrieveCacheEntryAfterLocalNetworkAccessCheck(std::unique_ptr<NetworkCache::Entry>);
+     void sendDidReceiveResponseWithPotentialProcessSwap(const WebCore::ResourceResponse&, PrivateRelayed, bool needsContinueDidReceiveResponseMessage);
++    void failWhileHandlingResponse(const WebCore::ResourceError&);
+     void setIsFromPrevalentDomainIfNeeded(WebCore::ResourceResponse&) const;
+ 
+     bool LEGACY_NODELETE isAppInitiated();
+diff --git a/Source/WebKit/Scripts/webkit/messages.py b/Source/WebKit/Scripts/webkit/messages.py
+index adb9a0cba9126..cdaeaed931bfa 100644
+--- a/Source/WebKit/Scripts/webkit/messages.py
++++ b/Source/WebKit/Scripts/webkit/messages.py
+@@ -1812,6 +1812,7 @@ def headers_for_type(type, for_implementation_file=False):
+         'WebKit::LastNavigationWasAppInitiated': ['"AppPrivacyReport.h"'],
+         'WebKit::LayerHostingContextID': ['"LayerHostingContext.h"'],
+         'WebKit::MessageBatchIdentifier': ['"NetworkConnectionToWebProcess.h"'],
++        'WebKit::NavigationResponseWithoutProcessSwap': ['"NavigationResponseProcessSwap.h"'],
+         'WebKit::NetworkActivityTracker::CompletionCode': ['"NetworkActivityTracker.h"'],
+         'WebKit::PageGroupIdentifier': ['"IdentifierTypes.h"'],
+         'WebKit::PDFAccessibilityDisplayModeState': ['"PDFAccessibilityDisplayModeState.h"'],
+diff --git a/Source/WebKit/Shared/NavigationResponseProcessSwap.h b/Source/WebKit/Shared/NavigationResponseProcessSwap.h
+new file mode 100644
+index 0000000000000..fa5e75f227f97
+--- /dev/null
++++ b/Source/WebKit/Shared/NavigationResponseProcessSwap.h
+@@ -0,0 +1,40 @@
++/*
++ * Copyright (C) 2026 Apple Inc. All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#include <WebCore/ProcessIdentifier.h>
++
++namespace WebKit {
++
++enum class NavigationResponseWithoutProcessSwap : bool {
++    CancelLoad,
++    ResumeLoad,
++};
++
++// The process the load continues in, or what to do with it in its current one.
++using NavigationResponseProcessSwapResult = Variant<NavigationResponseWithoutProcessSwap, WebCore::ProcessIdentifier>;
++
++} // namespace WebKit
+diff --git a/Source/WebKit/Shared/NavigationResponseProcessSwap.serialization.in b/Source/WebKit/Shared/NavigationResponseProcessSwap.serialization.in
+new file mode 100644
+index 0000000000000..ae0ba442add13
+--- /dev/null
++++ b/Source/WebKit/Shared/NavigationResponseProcessSwap.serialization.in
+@@ -0,0 +1,24 @@
++# Copyright (C) 2026 Apple Inc. All rights reserved.
++#
++# Redistribution and use in source and binary forms, with or without
++# modification, are permitted provided that the following conditions
++# are met:
++# 1.  Redistributions of source code must retain the above copyright
++#     notice, this list of conditions and the following disclaimer.
++# 2.  Redistributions in binary form must reproduce the above copyright
++#     notice, this list of conditions and the following disclaimer in the
++#     documentation and/or other materials provided with the distribution.
++#
++# THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS'' AND
++# ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
++# WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++# DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS BE LIABLE FOR
++# ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
++# DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
++# SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
++# CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
++# OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++# OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++
++header: "NavigationResponseProcessSwap.h"
++enum class WebKit::NavigationResponseWithoutProcessSwap : bool
+diff --git a/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp b/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp
+index 3b5777a91c09f..538b9f16c188e 100644
+--- a/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp
++++ b/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp
+@@ -663,20 +663,20 @@ void NetworkProcessProxy::didBlockLoadToKnownTracker(WebPageProxyIdentifier page
+         page->didBlockLoadToKnownTracker(url);
+ }
+ 
+-void NetworkProcessProxy::considerProcessSwapForNavigationResponse(WebPageProxyIdentifier pageID, WebCore::NavigationIdentifier navigationID, BrowsingContextGroupSwitchDecision browsingContextGroupSwitchDecision, NavigationResponseProcessSwapReason reason, const WebCore::Site& responseSite, NetworkResourceLoadIdentifier existingNetworkResourceLoadIdentifierToResume, MonotonicTime originalNavigationStartTime, CompletionHandler<void(std::optional<WebCore::ProcessIdentifier> destinationWebProcess)>&& completionHandler)
++void NetworkProcessProxy::considerProcessSwapForNavigationResponse(WebPageProxyIdentifier pageID, WebCore::NavigationIdentifier navigationID, BrowsingContextGroupSwitchDecision browsingContextGroupSwitchDecision, NavigationResponseProcessSwapReason reason, const WebCore::Site& responseSite, WebCore::ProcessIdentifier loadingWebProcess, NetworkResourceLoadIdentifier existingNetworkResourceLoadIdentifierToResume, MonotonicTime originalNavigationStartTime, CompletionHandler<void(NavigationResponseProcessSwapResult&&)>&& completionHandler)
+ {
+     RELEASE_LOG(ProcessSwapping, "%p - NetworkProcessProxy::considerProcessSwapForNavigationResponse: pageID=%" PRIu64 ", navigationID=%" PRIu64 ", reason=%u, browsingContextGroupSwitchDecision=%u, existingNetworkResourceLoadIdentifierToResume=%" PRIu64, this, pageID.toUInt64(), navigationID.object().toUInt64(), (unsigned)reason, (unsigned)browsingContextGroupSwitchDecision, existingNetworkResourceLoadIdentifierToResume.toUInt64());
+ 
+     RefPtr page = WebProcessProxy::webPage(pageID);
+     if (!page)
+-        return completionHandler(std::nullopt);
++        return completionHandler(NavigationResponseWithoutProcessSwap::CancelLoad);
+ 
+     switch (reason) {
+     case NavigationResponseProcessSwapReason::EnhancedSecurity:
+-        page->triggerProcessSwapForEnhancedSecurity(navigationID, responseSite, existingNetworkResourceLoadIdentifierToResume, originalNavigationStartTime, WTF::move(completionHandler));
++        page->triggerProcessSwapForEnhancedSecurity(navigationID, responseSite, loadingWebProcess, existingNetworkResourceLoadIdentifierToResume, originalNavigationStartTime, WTF::move(completionHandler));
+         break;
+     case NavigationResponseProcessSwapReason::COOP:
+-        page->triggerBrowsingContextGroupSwitchForNavigation(navigationID, browsingContextGroupSwitchDecision, responseSite, existingNetworkResourceLoadIdentifierToResume, originalNavigationStartTime, WTF::move(completionHandler));
++        page->triggerBrowsingContextGroupSwitchForNavigation(navigationID, browsingContextGroupSwitchDecision, responseSite, loadingWebProcess, existingNetworkResourceLoadIdentifierToResume, originalNavigationStartTime, WTF::move(completionHandler));
+         break;
+     }
+ }
+diff --git a/Source/WebKit/UIProcess/Network/NetworkProcessProxy.h b/Source/WebKit/UIProcess/Network/NetworkProcessProxy.h
+index 1dcaa78bc60d4..aee244f1f8688 100644
+--- a/Source/WebKit/UIProcess/Network/NetworkProcessProxy.h
++++ b/Source/WebKit/UIProcess/Network/NetworkProcessProxy.h
+@@ -31,6 +31,7 @@
+ #include "BackgroundFetchState.h"
+ #include "DataTaskIdentifier.h"
+ #include "IdentifierTypes.h"
++#include "NavigationResponseProcessSwap.h"
+ #include "NetworkResourceLoadIdentifier.h"
+ #include "ProcessLauncher.h"
+ #include "ProcessThrottler.h"
+@@ -458,7 +459,7 @@ class NetworkProcessProxy final : public AuxiliaryProcessProxy {
+ 
+     void terminateWebProcess(WebCore::ProcessIdentifier, IPC::MessageName);
+ 
+-    void considerProcessSwapForNavigationResponse(WebPageProxyIdentifier, WebCore::NavigationIdentifier, WebCore::BrowsingContextGroupSwitchDecision, WebCore::NavigationResponseProcessSwapReason, const WebCore::Site& responseSite, NetworkResourceLoadIdentifier existingNetworkResourceLoadIdentifierToResume, MonotonicTime originalNavigationStartTime, CompletionHandler<void(std::optional<WebCore::ProcessIdentifier> destinationWebProcess)>&&);
++    void considerProcessSwapForNavigationResponse(WebPageProxyIdentifier, WebCore::NavigationIdentifier, WebCore::BrowsingContextGroupSwitchDecision, WebCore::NavigationResponseProcessSwapReason, const WebCore::Site& responseSite, WebCore::ProcessIdentifier loadingWebProcess, NetworkResourceLoadIdentifier existingNetworkResourceLoadIdentifierToResume, MonotonicTime originalNavigationStartTime, CompletionHandler<void(NavigationResponseProcessSwapResult&&)>&&);
+ 
+     void requestStorageSpace(PAL::SessionID, const WebCore::ClientOrigin&, uint64_t quota, uint64_t currentSize, uint64_t spaceRequired, CompletionHandler<void(std::optional<uint64_t> quota)>&&);
+     void increaseQuota(PAL::SessionID, const WebCore::ClientOrigin&, QuotaIncreaseRequestIdentifier, uint64_t currentQuota, uint64_t currentUsage, uint64_t spaceRequested);
+diff --git a/Source/WebKit/UIProcess/Network/NetworkProcessProxy.messages.in b/Source/WebKit/UIProcess/Network/NetworkProcessProxy.messages.in
+index 3f32fc7518d03..ed58fa4ddb12b 100644
+--- a/Source/WebKit/UIProcess/Network/NetworkProcessProxy.messages.in
++++ b/Source/WebKit/UIProcess/Network/NetworkProcessProxy.messages.in
+@@ -80,7 +80,7 @@ messages -> NetworkProcessProxy WantsDispatchMessage {
+     RequestLocalNetworkAccessPermission(PAL::SessionID sessionID, WebKit::WebPageProxyIdentifier pageID, struct WebCore::ClientOrigin origin, enum:uint8_t WebCore::IPAddressSpace addressSpace) -> (enum:uint8_t WebCore::PermissionState state)
+     QueryLocalNetworkAccessPermission(PAL::SessionID sessionID, std::optional<WebKit::WebPageProxyIdentifier> pageID, struct WebCore::ClientOrigin origin, enum:uint8_t WebCore::IPAddressSpace addressSpace) -> (enum:uint8_t std::optional<WebCore::PermissionState> state)
+ 
+-    ConsiderProcessSwapForNavigationResponse(WebKit::WebPageProxyIdentifier pageIdentifier, WebCore::NavigationIdentifier navigationID, enum:uint8_t WebCore::BrowsingContextGroupSwitchDecision browsingContextGroupSwitchDecision, enum:uint8_t WebCore::NavigationResponseProcessSwapReason reason, WebCore::Site responseSite, WebKit::NetworkResourceLoadIdentifier existingNetworkResourceLoadIdentifierToResume, MonotonicTime originalNavigationStartTime) -> (std::optional<WebCore::ProcessIdentifier> destinationWebProcess)
++    ConsiderProcessSwapForNavigationResponse(WebKit::WebPageProxyIdentifier pageIdentifier, WebCore::NavigationIdentifier navigationID, enum:uint8_t WebCore::BrowsingContextGroupSwitchDecision browsingContextGroupSwitchDecision, enum:uint8_t WebCore::NavigationResponseProcessSwapReason reason, WebCore::Site responseSite, WebCore::ProcessIdentifier loadingWebProcess, WebKit::NetworkResourceLoadIdentifier existingNetworkResourceLoadIdentifierToResume, MonotonicTime originalNavigationStartTime) -> (Variant<WebKit::NavigationResponseWithoutProcessSwap, WebCore::ProcessIdentifier> result)
+ 
+ #if USE(SOUP)
+     DidExceedMemoryLimit()
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
+index 514e64a42886d..ca39b8199d9e7 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.cpp
++++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
+@@ -11618,7 +11618,23 @@ void WebPageProxy::removeSuspendedPagesBeforeNavigation(WebProcessProxy& process
+     protect(backForwardCache())->removeEntriesForPageAndProcess(*this, process);
+ }
+ 
+-void WebPageProxy::performProcessSwapForNavigationResponse(API::Navigation& navigation, Ref<BrowsingContextGroup>&& browsingContextGroupForSwap, Ref<WebProcessProxy>&& processForNavigation, WebCore::ProcessSwapDisposition processSwapDisposition, NetworkResourceLoadIdentifier existingNetworkResourceLoadIdentifierToResume, MonotonicTime originalNavigationStartTime, CompletionHandler<void(std::optional<WebCore::ProcessIdentifier> destinationWebProcess)>&& completionHandler)
++static Ref<WebsiteDataStore> websiteDataStoreOfLoad(WebProcessProxy& processLoadingNavigation, WebsiteDataStore& pageDataStore)
++{
++    if (RefPtr dataStore = processLoadingNavigation.websiteDataStore())
++        return dataStore.releaseNonNull();
++    return pageDataStore;
++}
++
++RefPtr<WebProcessProxy> WebPageProxy::processLoadingNavigation(const API::Navigation& navigation, WebCore::ProcessIdentifier loadingWebProcess)
++{
++    RefPtr provisionalPage = m_provisionalPage;
++    RefPtr process = provisionalPage && provisionalPage->navigationID() == navigation.navigationID() ? &provisionalPage->process() : m_legacyMainFrameProcess.ptr();
++    if (process->coreProcessIdentifier() != loadingWebProcess)
++        return nullptr;
++    return process;
++}
++
++void WebPageProxy::performProcessSwapForNavigationResponse(API::Navigation& navigation, Ref<BrowsingContextGroup>&& browsingContextGroupForSwap, Ref<WebProcessProxy>&& processForNavigation, WebCore::ProcessSwapDisposition processSwapDisposition, WebCore::ProcessIdentifier loadingWebProcess, NetworkResourceLoadIdentifier existingNetworkResourceLoadIdentifierToResume, MonotonicTime originalNavigationStartTime, CompletionHandler<void(NavigationResponseProcessSwapResult&&)>&& completionHandler)
+ {
+     auto preventProcessShutdown = processForNavigation->shutdownPreventingScope();
+ 
+@@ -11636,15 +11652,18 @@ void WebPageProxy::performProcessSwapForNavigationResponse(API::Navigation& navi
+         existingNetworkResourceLoadIdentifierToResume,
+         navigationID,
+         processSwapDisposition,
++        loadingWebProcess,
+         originalNavigationStartTime
+     ] mutable {
+         RefPtr navigation = m_navigationState->navigation(navigationID);
+         RefPtr mainFrame = m_mainFrame;
+-        if (!navigation || !mainFrame)
+-            return completionHandler(std::nullopt);
++        RefPtr processLoadingNavigation = navigation && mainFrame ? this->processLoadingNavigation(*navigation, loadingWebProcess) : nullptr;
++        if (!processLoadingNavigation)
++            return completionHandler(NavigationResponseWithoutProcessSwap::CancelLoad);
+ 
+-        if (!m_provisionalPage)
+-            send(Messages::WebPage::StopLoadingDueToProcessSwap());
++        // A provisional page that is loading the navigation is cancelled when the navigation continues in the new process.
++        if (processLoadingNavigation == m_legacyMainFrameProcess.ptr())
++            send(Messages::WebPage::StopLoadingDueToProcessSwap(navigationID));
+ 
+         removeSuspendedPagesBeforeNavigation(processForNavigation);
+ 
+@@ -11677,13 +11696,15 @@ static bool canReuseProvisionalProcessForBrowsingContextGroupSwitch(const Provis
+     return loadedWebArchive == LoadedWebArchive::No && allowedFirstParties.size() == 1 && allowedFirstParties.contains(responseSite.domain());
+ }
+ 
+-void WebPageProxy::triggerBrowsingContextGroupSwitchForNavigation(WebCore::NavigationIdentifier navigationID, BrowsingContextGroupSwitchDecision browsingContextGroupSwitchDecision, const Site& responseSite, NetworkResourceLoadIdentifier existingNetworkResourceLoadIdentifierToResume, MonotonicTime originalNavigationStartTime, CompletionHandler<void(std::optional<WebCore::ProcessIdentifier> destinationWebProcess)>&& completionHandler)
++void WebPageProxy::triggerBrowsingContextGroupSwitchForNavigation(WebCore::NavigationIdentifier navigationID, BrowsingContextGroupSwitchDecision browsingContextGroupSwitchDecision, const Site& responseSite, WebCore::ProcessIdentifier loadingWebProcess, NetworkResourceLoadIdentifier existingNetworkResourceLoadIdentifierToResume, MonotonicTime originalNavigationStartTime, CompletionHandler<void(NavigationResponseProcessSwapResult&&)>&& completionHandler)
+ {
+     ASSERT(browsingContextGroupSwitchDecision != BrowsingContextGroupSwitchDecision::StayInGroup);
+     RefPtr navigation = m_navigationState->navigation(navigationID);
+     WEBPAGEPROXY_RELEASE_LOG(ProcessSwapping, "triggerBrowsingContextGroupSwitchForNavigation: bcgDecision=%u, navigation=%p, existingNetworkResourceLoadIdentifierToResume=%" PRIu64, static_cast<unsigned>(browsingContextGroupSwitchDecision), navigation.get(), existingNetworkResourceLoadIdentifierToResume.toUInt64());
+-    if (!navigation)
+-        return completionHandler(std::nullopt);
++    RefPtr mainFrame = m_mainFrame;
++    RefPtr processLoadingNavigation = navigation && mainFrame ? this->processLoadingNavigation(*navigation, loadingWebProcess) : nullptr;
++    if (!processLoadingNavigation)
++        return completionHandler(NavigationResponseWithoutProcessSwap::CancelLoad);
+ 
+     // FIXME: Subframe loads that skip COEP enforcement, such as custom URL scheme handler loads, still get an isolated process.
+     auto crossOriginMode = browsingContextGroupSwitchDecision == BrowsingContextGroupSwitchDecision::NewIsolatedGroup ? CrossOriginMode::Isolated : CrossOriginMode::Shared;
+@@ -11694,17 +11715,18 @@ void WebPageProxy::triggerBrowsingContextGroupSwitchForNavigation(WebCore::Navig
+     m_openedMainFrameName = { };
+ 
+     RefPtr provisionalPage = m_provisionalPage;
+-    auto lockdownMode = provisionalPage ? provisionalPage->process().lockdownMode() : m_legacyMainFrameProcess->lockdownMode();
+-    auto enhancedSecurity = provisionalPage ? provisionalPage->process().enhancedSecurity() : m_legacyMainFrameProcess->enhancedSecurity();
++    auto lockdownMode = processLoadingNavigation->lockdownMode();
++    auto enhancedSecurity = processLoadingNavigation->enhancedSecurity();
+ 
+     std::optional<SecurityOriginData> coopOrigin;
+     if (auto& url = navigation->currentRequest().url(); url.protocolIsInHTTPFamily() && Site { url } == responseSite)
+         coopOrigin = SecurityOriginData::fromURL(url);
+ 
+-    RefPtr reusableProvisionalProcess = crossOriginMode == CrossOriginMode::Shared && provisionalPage && canReuseProvisionalProcessForBrowsingContextGroupSwitch(*provisionalPage, *navigation, responseSite, coopOrigin, protect(websiteDataStore())) ? &provisionalPage->process() : nullptr;
+-    Ref processForNavigation = protect(m_configuration->processPool())->processForSite(protect(websiteDataStore()), WebProcessProxy::IsolatedProcessType::MainFrame, responseSite, responseSite, lockdownMode, enhancedSecurity, m_configuration, WebCore::ProcessSwapDisposition::COOP, crossOriginMode, coopOrigin, reusableProvisionalProcess.get());
++    Ref dataStore = websiteDataStoreOfLoad(*processLoadingNavigation, protect(websiteDataStore()));
++    RefPtr reusableProvisionalProcess = crossOriginMode == CrossOriginMode::Shared && provisionalPage && canReuseProvisionalProcessForBrowsingContextGroupSwitch(*provisionalPage, *navigation, responseSite, coopOrigin, dataStore) ? &provisionalPage->process() : nullptr;
++    Ref processForNavigation = protect(m_configuration->processPool())->processForSite(dataStore, WebProcessProxy::IsolatedProcessType::MainFrame, responseSite, responseSite, lockdownMode, enhancedSecurity, m_configuration, WebCore::ProcessSwapDisposition::COOP, crossOriginMode, coopOrigin, reusableProvisionalProcess.get());
+ 
+-    performProcessSwapForNavigationResponse(*navigation, WTF::move(browsingContextGroupForSwap), WTF::move(processForNavigation), WebCore::ProcessSwapDisposition::COOP, existingNetworkResourceLoadIdentifierToResume, originalNavigationStartTime, WTF::move(completionHandler));
++    performProcessSwapForNavigationResponse(*navigation, WTF::move(browsingContextGroupForSwap), WTF::move(processForNavigation), WebCore::ProcessSwapDisposition::COOP, loadingWebProcess, existingNetworkResourceLoadIdentifierToResume, originalNavigationStartTime, WTF::move(completionHandler));
+ }
+ 
+ // A Site maps to at most one FrameProcess in a BrowsingContextGroup. Moving a site into an enhanced
+@@ -11732,34 +11754,34 @@ static bool canMoveSiteToEnhancedSecurityProcess(BrowsingContextGroup& browsingC
+     return usesExistingFrameProcess(mainFrame) || usesExistingFrameProcess(provisionalPage ? provisionalPage->mainFrame() : nullptr);
+ }
+ 
+-void WebPageProxy::triggerProcessSwapForEnhancedSecurity(WebCore::NavigationIdentifier navigationID, const Site& responseSite, NetworkResourceLoadIdentifier existingNetworkResourceLoadIdentifierToResume, MonotonicTime originalNavigationStartTime, CompletionHandler<void(std::optional<WebCore::ProcessIdentifier> destinationWebProcess)>&& completionHandler)
++void WebPageProxy::triggerProcessSwapForEnhancedSecurity(WebCore::NavigationIdentifier navigationID, const Site& responseSite, WebCore::ProcessIdentifier loadingWebProcess, NetworkResourceLoadIdentifier existingNetworkResourceLoadIdentifierToResume, MonotonicTime originalNavigationStartTime, CompletionHandler<void(NavigationResponseProcessSwapResult&&)>&& completionHandler)
+ {
+     RefPtr navigation = m_navigationState->navigation(navigationID);
+     WEBPAGEPROXY_RELEASE_LOG(ProcessSwapping, "triggerProcessSwapForEnhancedSecurity: navigation=%p, existingNetworkResourceLoadIdentifierToResume=%" PRIu64, navigation.get(), existingNetworkResourceLoadIdentifierToResume.toUInt64());
+-    if (!navigation)
+-        return completionHandler(std::nullopt);
++    RefPtr mainFrame = m_mainFrame;
++    RefPtr processLoadingNavigation = navigation && mainFrame ? this->processLoadingNavigation(*navigation, loadingWebProcess) : nullptr;
++    if (!processLoadingNavigation)
++        return completionHandler(NavigationResponseWithoutProcessSwap::CancelLoad);
+ 
+     ASSERT(responseSite.protocol() == "http"_s);
+     if (!shouldUseEnhancedSecurityHeuristics(protect(preferences()))
+         || !internals().enhancedSecurityTracker.shouldEnableForInsecureResponse(*navigation, hasOpenedPage()))
+-        return completionHandler(std::nullopt);
++        return completionHandler(NavigationResponseWithoutProcessSwap::ResumeLoad);
+ 
+     Ref browsingContextGroupForSwap = browsingContextGroupForCommittingNavigation(navigation);
+ 
+     RefPtr provisionalPage = m_provisionalPage;
+ 
+-    if (!canMoveSiteToEnhancedSecurityProcess(browsingContextGroupForSwap, responseSite, m_mainFrame.get(), provisionalPage.get())) {
++    if (!canMoveSiteToEnhancedSecurityProcess(browsingContextGroupForSwap, responseSite, mainFrame.get(), provisionalPage.get())) {
+         WEBPAGEPROXY_RELEASE_LOG(ProcessSwapping, "triggerProcessSwapForEnhancedSecurity: declining swap because the site's process is used by frames that outlive this navigation");
+-        return completionHandler(std::nullopt);
++        return completionHandler(NavigationResponseWithoutProcessSwap::ResumeLoad);
+     }
+ 
+     internals().enhancedSecurityTracker.enableFor(EnhancedSecurityReason::InsecureProvisional, *navigation);
+ 
+-    auto lockdownMode = provisionalPage ? provisionalPage->process().lockdownMode() : m_legacyMainFrameProcess->lockdownMode();
+-
+-    Ref processForNavigation = protect(m_configuration->processPool())->processForSite(protect(websiteDataStore()), WebProcessProxy::IsolatedProcessType::MainFrame, responseSite, responseSite, lockdownMode, EnhancedSecurity::EnabledInsecure, m_configuration, WebCore::ProcessSwapDisposition::None, browsingContextGroupForSwap->crossOriginMode());
++    Ref processForNavigation = protect(m_configuration->processPool())->processForSite(websiteDataStoreOfLoad(*processLoadingNavigation, protect(websiteDataStore())), WebProcessProxy::IsolatedProcessType::MainFrame, responseSite, responseSite, processLoadingNavigation->lockdownMode(), EnhancedSecurity::EnabledInsecure, m_configuration, WebCore::ProcessSwapDisposition::None, browsingContextGroupForSwap->crossOriginMode());
+ 
+-    performProcessSwapForNavigationResponse(*navigation, WTF::move(browsingContextGroupForSwap), WTF::move(processForNavigation), WebCore::ProcessSwapDisposition::None, existingNetworkResourceLoadIdentifierToResume, originalNavigationStartTime, WTF::move(completionHandler));
++    performProcessSwapForNavigationResponse(*navigation, WTF::move(browsingContextGroupForSwap), WTF::move(processForNavigation), WebCore::ProcessSwapDisposition::None, loadingWebProcess, existingNetworkResourceLoadIdentifierToResume, originalNavigationStartTime, WTF::move(completionHandler));
+ }
+ 
+ // FormClient
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.h b/Source/WebKit/UIProcess/WebPageProxy.h
+index 9d5b5a3154108..dafa82e8c03c3 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.h
++++ b/Source/WebKit/UIProcess/WebPageProxy.h
+@@ -29,6 +29,7 @@
+ // Use forward declarations and WebPageProxyInternals.h instead.
+ #include "APIObject.h"
+ #include "MessageReceiver.h"
++#include "NavigationResponseProcessSwap.h"
+ #include "RemoteSnapshotIdentifier.h"
+ #include "RunJavaScriptResult.h"
+ #include "TextExtractionAssertionScope.h"
+@@ -1127,8 +1128,8 @@ class WebPageProxy final : public API::ObjectImpl<API::Object::Type::Page>, publ
+     WebCore::Color LEGACY_NODELETE underlayColor() const;
+     void setUnderlayColor(const WebCore::Color&);
+ 
+-    void triggerBrowsingContextGroupSwitchForNavigation(WebCore::NavigationIdentifier, WebCore::BrowsingContextGroupSwitchDecision, const WebCore::Site& responseSite, NetworkResourceLoadIdentifier existingNetworkResourceLoadIdentifierToResume, MonotonicTime originalNavigationStartTime, CompletionHandler<void(std::optional<WebCore::ProcessIdentifier> destinationWebProcess)>&&);
+-    void triggerProcessSwapForEnhancedSecurity(WebCore::NavigationIdentifier, const WebCore::Site& responseSite, NetworkResourceLoadIdentifier existingNetworkResourceLoadIdentifierToResume, MonotonicTime originalNavigationStartTime, CompletionHandler<void(std::optional<WebCore::ProcessIdentifier> destinationWebProcess)>&&);
++    void triggerBrowsingContextGroupSwitchForNavigation(WebCore::NavigationIdentifier, WebCore::BrowsingContextGroupSwitchDecision, const WebCore::Site& responseSite, WebCore::ProcessIdentifier loadingWebProcess, NetworkResourceLoadIdentifier existingNetworkResourceLoadIdentifierToResume, MonotonicTime originalNavigationStartTime, CompletionHandler<void(NavigationResponseProcessSwapResult&&)>&&);
++    void triggerProcessSwapForEnhancedSecurity(WebCore::NavigationIdentifier, const WebCore::Site& responseSite, WebCore::ProcessIdentifier loadingWebProcess, NetworkResourceLoadIdentifier existingNetworkResourceLoadIdentifierToResume, MonotonicTime originalNavigationStartTime, CompletionHandler<void(NavigationResponseProcessSwapResult&&)>&&);
+ 
+     // At this time, pageExtendedBackgroundColor can be set via pageExtendedBackgroundColorDidChange() which is a message
+     // from the UIProcess, or by didCommitLayerTree(). When PLATFORM(MAC) adopts UI side compositing, we should get rid of
+@@ -3726,7 +3727,8 @@ class WebPageProxy final : public API::ObjectImpl<API::Object::Type::Page>, publ
+     void reportPageLoadResult(const WebCore::ResourceError&);
+ 
+     void continueNavigationInNewProcess(API::Navigation&, WebFrameProxy&, RefPtr<SuspendedPageProxy>&&, BrowsingContextGroup&, Ref<WebProcessProxy>&&, ProcessSwapRequestedByClient, WebCore::ShouldTreatAsContinuingLoad, std::optional<NetworkResourceLoadIdentifier> existingNetworkResourceLoadIdentifierToResume, LoadedWebArchive, WebCore::NavigationUpgradeToHTTPSBehavior, WebCore::ProcessSwapDisposition, WebsiteDataStore* replacedDataStoreForWebArchiveLoad, MonotonicTime originalNavigationStartTime);
+-    void performProcessSwapForNavigationResponse(API::Navigation&, Ref<BrowsingContextGroup>&&, Ref<WebProcessProxy>&&, WebCore::ProcessSwapDisposition, NetworkResourceLoadIdentifier, MonotonicTime originalNavigationStartTime, CompletionHandler<void(std::optional<WebCore::ProcessIdentifier> destinationWebProcess)>&&);
++    RefPtr<WebProcessProxy> processLoadingNavigation(const API::Navigation&, WebCore::ProcessIdentifier loadingWebProcess);
++    void performProcessSwapForNavigationResponse(API::Navigation&, Ref<BrowsingContextGroup>&&, Ref<WebProcessProxy>&&, WebCore::ProcessSwapDisposition, WebCore::ProcessIdentifier loadingWebProcess, NetworkResourceLoadIdentifier, MonotonicTime originalNavigationStartTime, CompletionHandler<void(NavigationResponseProcessSwapResult&&)>&&);
+     void removeSuspendedPagesBeforeNavigation(WebProcessProxy&);
+ 
+     void setNeedsFontAttributes(bool);
+diff --git a/Source/WebKit/WebKit.xcodeproj/project.pbxproj b/Source/WebKit/WebKit.xcodeproj/project.pbxproj
+index f7aa49aebdfe7..70d23b75e9447 100644
+--- a/Source/WebKit/WebKit.xcodeproj/project.pbxproj
++++ b/Source/WebKit/WebKit.xcodeproj/project.pbxproj
+@@ -7484,6 +7484,8 @@
+ 		86D1968229A516270083B077 /* PlatformPopupMenuData.serialization.in */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text; path = PlatformPopupMenuData.serialization.in; sourceTree = "<group>"; };
+ 		86D1968429A51D070083B077 /* WebsiteDataType.serialization.in */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text; path = WebsiteDataType.serialization.in; sourceTree = "<group>"; };
+ 		86D196BF29A7890F0083B077 /* GPUProcessConnectionParameters.serialization.in */ = {isa = PBXFileReference; lastKnownFileType = text; path = GPUProcessConnectionParameters.serialization.in; sourceTree = "<group>"; };
++		339BEB932CF1A2A21FBD88AB /* NavigationResponseProcessSwap.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = NavigationResponseProcessSwap.h; sourceTree = "<group>"; };
++		47E81B59ED8E574EB34295BB /* NavigationResponseProcessSwap.serialization.in */ = {isa = PBXFileReference; lastKnownFileType = text; path = NavigationResponseProcessSwap.serialization.in; sourceTree = "<group>"; };
+ 		86D1970729AE4E8A0083B077 /* NetworkProcessConnectionParameters.serialization.in */ = {isa = PBXFileReference; lastKnownFileType = text; path = NetworkProcessConnectionParameters.serialization.in; sourceTree = "<group>"; };
+ 		86D1970829AE4E930083B077 /* NetworkProcessConnectionParameters.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = NetworkProcessConnectionParameters.h; sourceTree = "<group>"; };
+ 		86D5C7222EB2810B006F06CD /* DataDetectionResult.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = DataDetectionResult.mm; sourceTree = "<group>"; };
+@@ -10620,6 +10622,8 @@
+ 				4973DF472422941F00E4C26A /* NavigatingToAppBoundDomain.h */,
+ 				1ADCB869189831B30022EE5A /* NavigationActionData.h */,
+ 				86D1968129A512590083B077 /* NavigationActionData.serialization.in */,
++				339BEB932CF1A2A21FBD88AB /* NavigationResponseProcessSwap.h */,
++				47E81B59ED8E574EB34295BB /* NavigationResponseProcessSwap.serialization.in */,
+ 				86D1970829AE4E930083B077 /* NetworkProcessConnectionParameters.h */,
+ 				86D1970729AE4E8A0083B077 /* NetworkProcessConnectionParameters.serialization.in */,
+ 				5CD748B523C8EB190092A9B5 /* NetworkResourceLoadIdentifier.h */,
+diff --git a/Source/WebKit/WebProcess/WebPage/WebPage.cpp b/Source/WebKit/WebProcess/WebPage/WebPage.cpp
+index b854bd9c88425..5c1679035ba03 100644
+--- a/Source/WebKit/WebProcess/WebPage/WebPage.cpp
++++ b/Source/WebKit/WebProcess/WebPage/WebPage.cpp
+@@ -2872,8 +2872,13 @@ void WebPage::stopLoadingInRootFrames(AbortOngoingNavigation abortOngoingNavigat
+         localMainFrame->loader().completePageTransitionIfNeeded();
+ }
+ 
+-void WebPage::stopLoadingDueToProcessSwap()
++void WebPage::stopLoadingDueToProcessSwap(WebCore::NavigationIdentifier navigationID)
+ {
++    RefPtr localMainFrame = m_page->localMainFrame();
++    RefPtr documentLoader = localMainFrame ? localMainFrame->loader().provisionalDocumentLoader() : nullptr;
++    if (!documentLoader || documentLoader->navigationID() != navigationID)
++        return;
++
+     SetForScope isStoppingLoadingDueToProcessSwap(m_isStoppingLoadingDueToProcessSwap, true);
+     stopLoadingInRootFrames(AbortOngoingNavigation::No);
+ }
+diff --git a/Source/WebKit/WebProcess/WebPage/WebPage.h b/Source/WebKit/WebProcess/WebPage/WebPage.h
+index 2c922b35cb244..26f1210d7e98b 100644
+--- a/Source/WebKit/WebProcess/WebPage/WebPage.h
++++ b/Source/WebKit/WebProcess/WebPage/WebPage.h
+@@ -1014,7 +1014,7 @@ class WebPage final : public API::ObjectImpl<API::Object::Type::BundlePage>, pub
+     WebCore::Color underlayColor() const { return m_underlayColor; }
+ 
+     void stopLoading();
+-    void stopLoadingDueToProcessSwap();
++    void stopLoadingDueToProcessSwap(WebCore::NavigationIdentifier);
+     void releaseKeptBlobURLForNewWindowNavigation();
+     bool LEGACY_NODELETE defersLoading() const;
+ 
+diff --git a/Source/WebKit/WebProcess/WebPage/WebPage.messages.in b/Source/WebKit/WebProcess/WebPage/WebPage.messages.in
+index 47e9bc7772f58..20f2fc4a949e5 100644
+--- a/Source/WebKit/WebProcess/WebPage/WebPage.messages.in
++++ b/Source/WebKit/WebProcess/WebPage/WebPage.messages.in
+@@ -252,7 +252,7 @@ messages -> WebPage WantsAsyncDispatchMessage {
+ 
+     Reload(WebCore::NavigationIdentifier navigationID, OptionSet<WebCore::ReloadOption> reloadOptions, WebKit::SandboxExtensionHandle sandboxExtensionHandle)
+     StopLoading()
+-    StopLoadingDueToProcessSwap()
++    StopLoadingDueToProcessSwap(WebCore::NavigationIdentifier navigationID)
+     KeepBlobURLAliveForNewWindowNavigation(URL blobURL, std::optional<WebCore::SecurityOriginData> topOrigin) AllowedWhenWaitingForSyncReply
+     ReleaseKeptBlobURLForNewWindowNavigation()
+ 

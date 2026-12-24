@@ -1,0 +1,174 @@
+From 16bbbba978cd3d1ffd27ae550b3f0c1c5c789308 Mon Sep 17 00:00:00 2001
+From: Anne van Kesteren <annevk@annevk.nl>
+Date: Wed, 25 Nov 2026 21:29:34 -0800
+Subject: [PATCH] upgrade-insecure-requests carried over to later documents in
+ the same frame https://bugs.webkit.org/show_bug.cgi?id=332751
+ rdar://193462070
+
+Reviewed by Youenn Fablet.
+
+A document that enforces upgrade-insecure-requests adds its origin to its
+upgrade insecure navigations set. DocumentWriter::begin() handed that set to
+the next document in the frame. Later documents then had their requests to
+that origin upgraded, including documents from unrelated navigations.
+Document::initContentSecurityPolicy() replaces the set of a subframe document
+with its parent's, so this only affected main frames.
+
+In Upgrade Insecure Requests, a document inherits the set only from its
+browsing context, which gets one from its embedder. Chromium also has the
+initial empty document inherit it from the opener. Now only the initial empty
+document hands its set to the next document. The first document of a window
+opened by a page with upgrade-insecure-requests still has its requests
+upgraded, as proper-open-window-upgrades-UpgradeMixedContent.html expects.
+The result of a JavaScript URL keeps the set of the document it replaces,
+which the hand-off used to overwrite with an empty set.
+
+This dates back to the upgrade-insecure-requests implementation in
+ffd776a68eea. Until 327009@main, WebKitTestRunner hid it between tests. It
+loads about:blank and then calls WKPageResetStateBetweenTests(), which
+disowns the main frame's opener. Frame::disownOpener() reinitialized the
+security context of the about:blank document, which gave it a new
+ContentSecurityPolicy without the set. 327009@main removed that, so a test
+with upgrade-insecure-requests had requests from later tests upgraded.
+
+Remove the test expectations 327567@main added for this.
+
+Tests: imported/w3c/web-platform-tests/upgrade-insecure-requests/previous-document-not-inherited.sub.html
+Canonical link: https://commits.webkit.org/327799@main
+---
+ LayoutTests/TestExpectations                  | 27 ---------------
+ ...us-document-not-inherited.sub-expected.txt |  4 +++
+ .../previous-document-not-inherited.sub.html  | 34 +++++++++++++++++++
+ .../support/fetch-then-notify-opener.html     |  6 ++++
+ ...-insecure-requests-then-notify-opener.html |  5 +++
+ Source/WebCore/loader/DocumentWriter.cpp      |  2 +-
+ 6 files changed, 50 insertions(+), 28 deletions(-)
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/upgrade-insecure-requests/previous-document-not-inherited.sub-expected.txt
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/upgrade-insecure-requests/previous-document-not-inherited.sub.html
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/upgrade-insecure-requests/support/fetch-then-notify-opener.html
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/upgrade-insecure-requests/support/upgrade-insecure-requests-then-notify-opener.html
+
+diff --git a/LayoutTests/TestExpectations b/LayoutTests/TestExpectations
+index 83583c915288d..dc920d36ee4ca 100644
+--- a/LayoutTests/TestExpectations
++++ b/LayoutTests/TestExpectations
+@@ -505,33 +505,6 @@ imported/w3c/web-platform-tests/referrer-policy/generic/subresource-test/script-
+ imported/w3c/web-platform-tests/referrer-policy/generic/subresource-test/worker-messaging.html [ Skip ]
+ imported/w3c/web-platform-tests/referrer-policy/generic/subresource-test/xhr-messaging.html [ Skip ]
+ 
+-# These leave upgrade-insecure-requests behind, so later tests on the same worker that load from the same origin fail.
+-webkit.org/b/332751 imported/w3c/web-platform-tests/referrer-policy/generic/iframe-upgrade-request-to-cross-origin.sub.html [ Skip ]
+-webkit.org/b/332751 imported/w3c/web-platform-tests/referrer-policy/generic/iframe-upgrade-request-to-same-origin.sub.https.html [ Skip ]
+-
+-# These expect requests to http://localhost:9443 to be blocked, but the requests are upgraded when an earlier
+-# test on the same worker used upgrade-insecure-requests.
+-webkit.org/b/332751 imported/w3c/web-platform-tests/upgrade-insecure-requests/gen/srcdoc-inherit.meta/unset/fetch.https.html [ Failure Pass ]
+-webkit.org/b/332751 imported/w3c/web-platform-tests/upgrade-insecure-requests/gen/srcdoc-inherit.meta/unset/sharedworker-classic.https.html [ Failure Pass ]
+-webkit.org/b/332751 imported/w3c/web-platform-tests/upgrade-insecure-requests/gen/srcdoc-inherit.meta/unset/sharedworker-module.https.html [ Failure Pass ]
+-webkit.org/b/332751 imported/w3c/web-platform-tests/upgrade-insecure-requests/gen/srcdoc-inherit.meta/unset/worker-import-data.https.html [ Failure Pass ]
+-webkit.org/b/332751 imported/w3c/web-platform-tests/upgrade-insecure-requests/gen/srcdoc-inherit.meta/unset/worker-import.https.html [ Failure Pass ]
+-webkit.org/b/332751 imported/w3c/web-platform-tests/upgrade-insecure-requests/gen/srcdoc-inherit.meta/unset/worklet-audio.https.html [ Failure Pass ]
+-webkit.org/b/332751 imported/w3c/web-platform-tests/upgrade-insecure-requests/gen/srcdoc-inherit.meta/unset/worklet-audio-import-data.https.html [ Failure Pass ]
+-webkit.org/b/332751 imported/w3c/web-platform-tests/upgrade-insecure-requests/gen/srcdoc-inherit.meta/unset/xhr.https.html [ Failure Pass ]
+-webkit.org/b/332751 imported/w3c/web-platform-tests/upgrade-insecure-requests/gen/top.meta/unset/fetch.https.html [ Failure Pass ]
+-webkit.org/b/332751 imported/w3c/web-platform-tests/upgrade-insecure-requests/gen/top.meta/unset/sharedworker-classic.https.html [ Failure Pass ]
+-webkit.org/b/332751 imported/w3c/web-platform-tests/upgrade-insecure-requests/gen/top.meta/unset/sharedworker-module.https.html [ Failure Pass ]
+-webkit.org/b/332751 imported/w3c/web-platform-tests/upgrade-insecure-requests/gen/top.meta/unset/worker-import-data.https.html [ Failure Pass ]
+-webkit.org/b/332751 imported/w3c/web-platform-tests/upgrade-insecure-requests/gen/top.meta/unset/worker-import.https.html [ Failure Pass ]
+-webkit.org/b/332751 imported/w3c/web-platform-tests/upgrade-insecure-requests/gen/top.meta/unset/worklet-audio.https.html [ Failure Pass ]
+-webkit.org/b/332751 imported/w3c/web-platform-tests/upgrade-insecure-requests/gen/top.meta/unset/worklet-audio-import-data.https.html [ Failure Pass ]
+-webkit.org/b/332751 imported/w3c/web-platform-tests/upgrade-insecure-requests/gen/top.meta/unset/xhr.https.html [ Failure Pass ]
+-webkit.org/b/332751 imported/w3c/web-platform-tests/upgrade-insecure-requests/gen/worker-classic-data.meta/unset/fetch.https.html [ Failure Pass ]
+-webkit.org/b/332751 imported/w3c/web-platform-tests/upgrade-insecure-requests/gen/worker-classic-data.meta/unset/xhr.https.html [ Failure Pass ]
+-webkit.org/b/332751 imported/w3c/web-platform-tests/upgrade-insecure-requests/gen/worker-module-data.meta/unset/fetch.https.html [ Failure Pass ]
+-webkit.org/b/332751 imported/w3c/web-platform-tests/upgrade-insecure-requests/gen/worker-module-data.meta/unset/xhr.https.html [ Failure Pass ]
+-
+ # These tests times out. We should fix that.
+ imported/w3c/web-platform-tests/selection/collapse-30.html [ Skip ]
+ imported/w3c/web-platform-tests/editing/crashtests/inserthorizontalrule-in-textarea-in-editor-and-undo-on-error-events.html [ Skip ]
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/upgrade-insecure-requests/previous-document-not-inherited.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/upgrade-insecure-requests/previous-document-not-inherited.sub-expected.txt
+new file mode 100644
+index 0000000000000..21f199e058a67
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/upgrade-insecure-requests/previous-document-not-inherited.sub-expected.txt
+@@ -0,0 +1,4 @@
++
++PASS The next document's requests to the origin of an http page with upgrade-insecure-requests are not upgraded
++PASS The next document's http requests to the host and port of an https page with upgrade-insecure-requests are not upgraded
++
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/upgrade-insecure-requests/previous-document-not-inherited.sub.html b/LayoutTests/imported/w3c/web-platform-tests/upgrade-insecure-requests/previous-document-not-inherited.sub.html
+new file mode 100644
+index 0000000000000..37e9e4d576b9a
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/upgrade-insecure-requests/previous-document-not-inherited.sub.html
+@@ -0,0 +1,34 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<title>A document does not inherit upgrade-insecure-requests from the previous document in its window</title>
++<link rel="help" href="https://w3c.github.io/webappsec-upgrade-insecure-requests/#inheritance">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<script>
++const corsResource = "/common/blank.html?pipe=header(Access-Control-Allow-Origin,*)";
++
++function nextMessage() {
++  return new Promise(resolve => window.addEventListener("message", event => resolve(event.data), { once: true }));
++}
++
++// Loads a page with upgrade-insecure-requests from upgradingOrigin in a new window, then navigates the window to a
++// page from another origin, which fetches url.
++async function fetchFromNextDocument(t, upgradingOrigin, url) {
++  const w = window.open(upgradingOrigin + "/upgrade-insecure-requests/support/upgrade-insecure-requests-then-notify-opener.html");
++  t.add_cleanup(() => w.close());
++  assert_equals(await nextMessage(), "upgrade-insecure-requests");
++
++  w.location.href = "http://{{domains[www]}}:{{ports[http][0]}}/upgrade-insecure-requests/support/fetch-then-notify-opener.html?url=" + encodeURIComponent(url);
++  return nextMessage();
++}
++
++promise_test(async t => {
++  const url = "http://{{host}}:{{ports[http][0]}}" + corsResource;
++  assert_equals(await fetchFromNextDocument(t, "http://{{host}}:{{ports[http][0]}}", url), "loaded " + url);
++}, "The next document's requests to the origin of an http page with upgrade-insecure-requests are not upgraded");
++
++promise_test(async t => {
++  const url = "http://{{host}}:{{ports[https][0]}}" + corsResource;
++  assert_equals(await fetchFromNextDocument(t, "https://{{host}}:{{ports[https][0]}}", url), "failed", "plain HTTP to the HTTPS port fails");
++}, "The next document's http requests to the host and port of an https page with upgrade-insecure-requests are not upgraded");
++</script>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/upgrade-insecure-requests/support/fetch-then-notify-opener.html b/LayoutTests/imported/w3c/web-platform-tests/upgrade-insecure-requests/support/fetch-then-notify-opener.html
+new file mode 100644
+index 0000000000000..857106bf45ca1
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/upgrade-insecure-requests/support/fetch-then-notify-opener.html
+@@ -0,0 +1,6 @@
++<!DOCTYPE html>
++<script>
++fetch(new URLSearchParams(location.search).get("url"))
++  .then(response => "loaded " + response.url, () => "failed")
++  .then(result => opener.postMessage(result, "*"));
++</script>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/upgrade-insecure-requests/support/upgrade-insecure-requests-then-notify-opener.html b/LayoutTests/imported/w3c/web-platform-tests/upgrade-insecure-requests/support/upgrade-insecure-requests-then-notify-opener.html
+new file mode 100644
+index 0000000000000..a45f19406950b
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/upgrade-insecure-requests/support/upgrade-insecure-requests-then-notify-opener.html
+@@ -0,0 +1,5 @@
++<!DOCTYPE html>
++<meta http-equiv="Content-Security-Policy" content="upgrade-insecure-requests">
++<script>
++opener.postMessage("upgrade-insecure-requests", "*");
++</script>
+diff --git a/Source/WebCore/loader/DocumentWriter.cpp b/Source/WebCore/loader/DocumentWriter.cpp
+index e78d7aefe4399..a369fd1830cd3 100644
+--- a/Source/WebCore/loader/DocumentWriter.cpp
++++ b/Source/WebCore/loader/DocumentWriter.cpp
+@@ -217,7 +217,7 @@ bool DocumentWriter::begin(const URL& urlReference, bool dispatch, Document* own
+             currentHistoryItem->setPolicyContainer(document->policyContainer());
+     }
+ 
+-    if (existingDocument && existingDocument->contentSecurityPolicy() && document->contentSecurityPolicy())
++    if (!ownerDocument && frameLoader->stateMachine().isDisplayingInitialEmptyDocument() && existingDocument && existingDocument->contentSecurityPolicy() && document->contentSecurityPolicy())
+         protect(document->contentSecurityPolicy())->setInsecureNavigationRequestsToUpgrade(existingDocument->contentSecurityPolicy()->takeNavigationRequestsToUpgrade());
+ 
+     document->initContentSecurityPolicy();

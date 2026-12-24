@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>14.40 DataView / ArrayBuffer bounds oracle</title>
+<style>
+  body{background:#0e1014;color:#d6dae2;font:14px/1.55 ui-monospace,Consolas,monospace;margin:0;padding:20px;max-width:960px}
+  h1{font-size:16px;color:#7fd1ae;margin:0 0 4px}
+  p.sub{color:#6c7686;margin:0 0 12px;font-size:12px}
+  button{background:#1a2230;color:#cfe4dc;border:1px solid #2c3a4c;padding:8px 14px;border-radius:4px;font:inherit;cursor:pointer}
+  #out{white-space:pre-wrap;font-size:12px;color:#9aa4b2;border-top:1px solid #232833;padding-top:12px;margin-top:14px}
+  .bad{color:#d98a8a}.good{color:#7fd1ae}
+</style>
+</head>
+<body>
+<h1>DataView / ArrayBuffer bounds oracle</h1>
+<p class="sub">
+  A read past the view must throw RangeError, never return a byte. Every in-bounds integer read
+  is compared against bytes computed from the fill formula, at every offset and every width.
+  Also checks constructor edge ranges, subarray/slice lengths, overlapping set, and byte-for-byte
+  slice copies. Auto-runs.
+</p>
+<button id="run">run</button>
+<div id="out"></div>
+
+<script src="lib/probe.js"></script>
+<script>
+(function () {
+  R.init("dataview-bounds");
+  var out = document.getElementById("out");
+  function log(k, v, cls) {
+    var d = document.createElement("div");
+    d.className = cls || "";
+    d.textContent = k + "  " + v;
+    out.appendChild(d);
+  }
+  var stats = { cases: 0, fails: 0 };
+  var first = [];
+  function fail(r) { stats.fails++; if (first.length < 6) first.push(r); }
+
+  var N = 64;
+  function byteAt(i) { return (i * 37 + 11) & 0xff; }
+
+  function fill(buf) {
+    var u = new Uint8Array(buf);
+    for (var i = 0; i < u.length; i++) u[i] = byteAt(i);
+    return buf;
+  }
+  function signature(buf) {
+    var u = new Uint8Array(buf), s = 0;
+    for (var i = 0; i < u.length; i++) s = (s * 31 + u[i]) >>> 0;
+    return s;
+  }
+
+  function expectThrow(fn, label) {
+    stats.cases++;
+    var got = null;
+    try { got = fn(); } catch (e) { if (!(e instanceof RangeError)) { fail({ k: "wrong-error", label: label, e: e.name }); return false; } return true; }
+    fail({ k: "no-throw", label: label, got: String(got) });
+    return false;
+  }
+
+  function phaseIntegers() {
+    var buf = fill(new ArrayBuffer(N));
+    var dv = new DataView(buf);
+    var widths = [1, 2, 4];
+    for (var w = 0; w < widths.length; w++) {
+      var size = widths[w];
+      for (var off = 0; off < N; off++) {
+        stats.cases++;
+        if (off + size > N) {
+          if (size === 1) expectThrow(function () { return dv.getUint8(off); }, "u8-" + off);
+          if (size === 2) expectThrow(function () { return dv.getUint16(off, true); }, "u16-" + off);
+          if (size === 4) expectThrow(function () { return dv.getUint32(off, true); }, "u32-" + off);
+          continue;
+        }
+        var wantLE = 0, wantBE = 0;
+        for (var i = 0; i < size; i++) {
+          wantLE += byteAt(off + i) * Math.pow(2, 8 * i);
+          wantBE = wantBE * 256 + byteAt(off + i);
+        }
+        var gu = size === 1 ? dv.getUint8(off) : size === 2 ? dv.getUint16(off, true) : dv.getUint32(off, true);
+        if (gu !== wantLE) { fail({ k: "le", size: size, off: off, got: gu, want: wantLE }); return; }
+        if (size === 2) {
+          var gb = dv.getUint16(off, false);
+          if (gb !== wantBE) { fail({ k: "be16", off: off, got: gb, want: wantBE }); return; }
+        }
+        if (size === 4) {
+          var gb4 = dv.getUint32(off, false);
+          if (gb4 !== wantBE) { fail({ k: "be32", off: off, got: gb4, want: wantBE }); return; }
+          var si = dv.getInt32(off, true);
+          if (si !== (wantLE | 0)) { fail({ k: "i32", off: off, got: si, want: wantLE | 0 }); return; }
+        }
+        if (size === 2) {
+          var s16 = dv.getInt16(off, true);
+          if (s16 !== ((wantLE << 16) >> 16)) { fail({ k: "i16", off: off, got: s16 }); return; }
+        }
+        if (size === 1) {
+          var s8 = dv.getInt8(off);
+          var u8 = dv.getUint8(off);
+          if (s8 !== (u8 << 24 >> 24)) { fail({ k: "i8", off: off, got: s8, want: u8 }); return; }
+        }
+      }
+    }
+    /* 64-bit via BigInt if present */
+    if (typeof BigInt64Array !== "undefined") {
+      for (var o64 = 0; o64 + 8 <= N; o64++) {
+        stats.cases++;
+        var want64 = 0n;
+        for (var b = 7; b >= 0; b--) want64 = (want64 << 8n) + BigInt(byteAt(o64 + b));
+        var got64 = dv.getBigUint64(o64, true);
+        if (got64 !== want64) { fail({ k: "u64", off: o64, got: String(got64), want: String(want64) }); return; }
+      }
+      expectThrow(function () { return dv.getBigUint64(N - 7, true); }, "u64-edge");
+    }
+  }
+
+  function phaseConstructors() {
+    var buf = fill(new ArrayBuffer(N));
+    var good = [[0], [0, 16], [64, 0], [32, 32], [1, 63]];
+    for (var g = 0; g < good.length; g++) {
+      stats.cases++;
+      try { new DataView(buf, good[g][0], good[g].length > 1 ? good[g][1] : undefined); }
+      catch (e) { fail({ k: "dv-ctor-good", args: good[g], e: e.name }); return; }
+    }
+    var bad = [[65], [-1], [64, 1], [63, 2], [1, 64], [100, 0]];
+    for (var bd = 0; bd < bad.length; bd++) {
+      expectThrow(function () { return new DataView(buf, bad[bd][0], bad[bd].length > 1 ? bad[bd][1] : undefined); },
+                  "dv-ctor-" + bad[bd].join(":"));
+    }
+    var types = [
+      [Uint8Array, 1], [Int8Array, 1], [Uint16Array, 2], [Int16Array, 2],
+      [Uint32Array, 4], [Int32Array, 4], [Float32Array, 4], [Float64Array, 8]
+    ];
+    for (var t = 0; t < types.length; t++) {
+      var C = types[t][0], w = types[t][1];
+      for (var off = 0; off <= N; off += w) {
+        stats.cases++;
+        var remain = N - off;
+        var arr;
+        try { arr = new C(buf, off); }
+        catch (e) { fail({ k: "ta-ctor", name: C.name, off: off, e: e.name }); return; }
+        if (arr.length !== Math.floor(remain / w)) {
+          fail({ k: "ta-len", name: C.name, off: off, got: arr.length, want: Math.floor(remain / w) }); return;
+        }
+        if (arr.byteOffset !== off || arr.byteLength !== arr.length * w) {
+          fail({ k: "ta-byte", name: C.name, off: off }); return;
+        }
+      }
+      for (var bo = 0; bo <= 2 * w; bo++) {
+        if (bo % w === 0) continue;
+        expectThrow(function () { return new C(buf, bo); }, "ta-misalign-" + C.name + "-" + bo);
+      }
+      expectThrow(function () { return new C(buf, N + 1); }, "ta-oob-" + C.name);
+      expectThrow(function () { return new C(buf, 0, Math.floor(N / w) + 1); }, "ta-overlen-" + C.name);
+    }
+  }
+
+  function phaseViews() {
+    var buf = fill(new ArrayBuffer(N));
+    var u8 = new Uint8Array(buf);
+    stats.cases++;
+    if (u8.length !== N || u8.byteLength !== N || u8.byteOffset !== 0) { fail({ k: "u8-meta" }); return; }
+    var sub = u8.subarray(7, 23);
+    stats.cases++;
+    if (sub.length !== 16 || sub.byteOffset !== 7) { fail({ k: "subarray", len: sub.length, off: sub.byteOffset }); return; }
+    for (var i = 0; i < sub.length; i++) {
+      stats.cases++;
+      if (sub[i] !== byteAt(7 + i)) { fail({ k: "subarray-byte", i: i, got: sub[i], want: byteAt(7 + i) }); return; }
+    }
+    var sl = u8.slice(9, 25);
+    stats.cases++;
+    if (sl.length !== 16 || sl.byteOffset !== 0) { fail({ k: "slice-meta" }); return; }
+    for (var j = 0; j < sl.length; j++) {
+      stats.cases++;
+      if (sl[j] !== byteAt(9 + j)) { fail({ k: "slice-byte", j: j }); return; }
+    }
+    /* subarray with negative / huge args clamps per spec */
+    var cases = [[-5, 10], [10, -5], [-100, 1000], [50, 5], [0, 0], [N, N]];
+    for (var c = 0; c < cases.length; c++) {
+      stats.cases++;
+      var s2 = u8.subarray(cases[c][0], cases[c][1]);
+      var from = Math.max(0, cases[c][0] < 0 ? N + cases[c][0] : cases[c][0]);
+      var to = Math.max(0, cases[c][1] < 0 ? N + cases[c][1] : cases[c][1]);
+      from = Math.min(from, N); to = Math.min(to, N);
+      var wantLen = Math.max(0, to - from);
+      if (s2.length !== wantLen) { fail({ k: "sub-clamp", args: cases[c], got: s2.length, want: wantLen }); return; }
+    }
+  }
+
+  function phaseSet() {
+    var buf = fill(new ArrayBuffer(N));
+    var u8 = new Uint8Array(buf);
+    /* overlapping set must behave like memmove */
+    stats.cases++;
+    var copy = u8.slice();
+    u8.set(u8.subarray(0, 40), 8);
+    for (var i = 0; i < 40; i++) {
+      stats.cases++;
+      if (u8[8 + i] !== copy[i]) { fail({ k: "overlap-fwd", i: i, got: u8[8 + i], want: copy[i] }); return; }
+    }
+    stats.cases++;
+    var buf2 = fill(new ArrayBuffer(N)), u2 = new Uint8Array(buf2), copy2 = u2.slice();
+    u2.set(u2.subarray(8, 48), 0);
+    for (var j = 0; j < 40; j++) {
+      stats.cases++;
+      if (u2[j] !== copy2[8 + j]) { fail({ k: "overlap-back", j: j }); return; }
+    }
+    /* out-of-range set must throw and leave the target alone */
+    expectThrow(function () { return u8.set(new Uint8Array(10), N - 5); }, "set-overrun");
+    var sig = signature(buf);
+    if (signature(buf) !== sig || u8[0] !== byteAt(0)) { fail({ k: "set-corrupt" }); return; }
+  }
+
+  function phaseSlice() {
+    for (var t = 0; t < 30; t++) {
+      stats.cases++;
+      var len = 1 + (t % 32);
+      var b = fill(new ArrayBuffer(len));
+      var a = b.slice(0);
+      if (a.byteLength !== len || signature(a) !== signature(b)) { fail({ k: "ab-slice", len: len }); return; }
+      var start = t % len, end = start + (t % (len - start + 1));
+      var c = b.slice(start, end);
+      if (c.byteLength !== end - start) { fail({ k: "ab-slice-len", start: start, end: end }); return; }
+      for (var i = 0; i < c.byteLength; i++) {
+        stats.cases++;
+        if (new Uint8Array(c)[i] !== byteAt(start + i)) { fail({ k: "ab-slice-byte", i: i }); return; }
+      }
+    }
+  }
+
+  function phaseFloats() {
+    var buf = new ArrayBuffer(32), dv = new DataView(buf);
+    var vals = [0, -0, 1, -1, 0.5, 1e300, -1e300, Infinity, -Infinity, NaN, 5e-324];
+    for (var i = 0; i < vals.length; i++) {
+      for (var off = 0; off + 8 <= 32; off += 8) {
+        stats.cases++;
+        dv.setFloat64(off, vals[i], true);
+        var r = dv.getFloat64(off, true);
+        if (isNaN(vals[i]) ? !isNaN(r) : (Object.is(vals[i], -0) ? !Object.is(r, -0) : r !== vals[i])) {
+          fail({ k: "f64-rt", v: String(vals[i]), off: off, got: String(r) }); return;
+        }
+        /* cross-check the raw bits against a BigInt write of the same pattern */
+        if (typeof BigInt64Array !== "undefined" && i > 0) {
+          var bits = dv.getBigUint64(off, true);
+          dv.setBigUint64(off, bits, true);
+          var r2 = dv.getFloat64(off, true);
+          if (!(isNaN(vals[i]) ? isNaN(r2) : Object.is(vals[i], -0) ? Object.is(r2, -0) : r2 === vals[i])) {
+            fail({ k: "f64-bits", v: String(vals[i]), off: off }); return;
+          }
+        }
+      }
+      stats.cases++;
+      dv.setFloat32(0, vals[i], true);
+      var f = dv.getFloat32(0, true);
+      var want = Math.fround(vals[i]);
+      if (isNaN(want) ? !isNaN(f) : (Object.is(want, -0) ? !Object.is(f, -0) : f !== want)) {
+        fail({ k: "f32-rt", v: String(vals[i]), got: String(f) }); return;
+      }
+    }
+  }
+
+  function run() {
+    out.textContent = "";
+    stats = { cases: 0, fails: 0 };
+    first = [];
+    R.event("start", { fw: R.firmware, big: typeof BigInt64Array !== "undefined" });
+    R.flushNow();
+    var ph = [["ints", phaseIntegers], ["ctors", phaseConstructors], ["views", phaseViews],
+              ["set", phaseSet], ["slice", phaseSlice], ["floats", phaseFloats]];
+    for (var i = 0; i < ph.length; i++) {
+      ph[i][1]();
+      R.event("phase", { name: ph[i][0], cases: stats.cases, fails: stats.fails,
+                         first: stats.fails ? first[0] : null });
+      R.flushNow();
+      log(ph[i][0], stats.cases + " cases, " + stats.fails + " fails", stats.fails ? "bad" : "good");
+      if (stats.fails) return finish();
+    }
+    finish();
+  }
+  function finish() {
+    R.event("summary", { cases: stats.cases, fails: stats.fails, first: first });
+    log("summary", stats.cases + " cases, " + stats.fails + " fails", stats.fails ? "bad" : "good");
+    R.event("done", { fw: R.firmware });
+    R.flushNow();
+  }
+  document.getElementById("run").addEventListener("click", run);
+  setTimeout(run, 150);
+})();
+</script>
+</body>
+</html>

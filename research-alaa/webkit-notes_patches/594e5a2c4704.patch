@@ -1,0 +1,143 @@
+From 594e5a2c47049f4b0abf23e34ed2e4d0a7588c29 Mon Sep 17 00:00:00 2001
+From: Pascoe <pascoe@apple.com>
+Date: Thu, 10 Dec 2026 12:55:53 -0800
+Subject: [PATCH] [WebAuthn] CcidConnection can end a smart card session twice
+ https://bugs.webkit.org/show_bug.cgi?id=334935 rdar://194610108
+
+Reviewed by Aditya Keerthi and Abrar Rahman Protyasha.
+
+CryptoTokenKit throws "bad endSession" when a TKSmartCard session is ended twice, which crashes the process.
+CcidConnection::stop() ended the session while a transmit was still outstanding, and when that transmit then
+failed, the reply ended the session again. An authenticator still holding the stopped connection could also
+begin a new session on it.
+
+This crashed Safari's AuthenticationServicesAgent while registering with a security key that is reachable over
+both USB HID and USB CCID.
+
+Only end a session that is open, and make a stopped connection fail new transactions and end any session that
+it is granted after stopping.
+
+* Source/WebKit/UIProcess/WebAuthentication/Cocoa/CcidConnection.h:
+* Source/WebKit/UIProcess/WebAuthentication/Cocoa/CcidConnection.mm:
+(WebKit::CcidConnection::CcidConnection):
+(WebKit::CcidConnection::transact):
+(WebKit::CcidConnection::stop):
+(WebKit::CcidConnection::endSession):
+
+Canonical link: https://commits.webkit.org/329659@main
+---
+ .../WebAuthentication/Cocoa/CcidConnection.h  |  2 +
+ .../WebAuthentication/Cocoa/CcidConnection.mm | 44 ++++++++++++-------
+ 2 files changed, 29 insertions(+), 17 deletions(-)
+
+diff --git a/Source/WebKit/UIProcess/WebAuthentication/Cocoa/CcidConnection.h b/Source/WebKit/UIProcess/WebAuthentication/Cocoa/CcidConnection.h
+index 7e2853f82748b..765641331bde9 100644
+--- a/Source/WebKit/UIProcess/WebAuthentication/Cocoa/CcidConnection.h
++++ b/Source/WebKit/UIProcess/WebAuthentication/Cocoa/CcidConnection.h
+@@ -57,6 +57,7 @@ class CcidConnection : public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<Cc
+     void detectContactless();
+     void trySelectFidoApplet();
+     void processPendingRequests();
++    void endSession();
+ 
+     const RetainPtr<TKSmartCard> m_smartCard;
+     const RetainPtr<TKSmartCardSlot> m_slot;
+@@ -65,6 +66,7 @@ class CcidConnection : public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<Cc
+     bool m_contactless { false };
+     bool m_hasSession { false };
+     bool m_sessionPending { false };
++    bool m_stopped { false };
+     const RetainPtr<WKSmartCardObserver> m_observer;
+ };
+ 
+diff --git a/Source/WebKit/UIProcess/WebAuthentication/Cocoa/CcidConnection.mm b/Source/WebKit/UIProcess/WebAuthentication/Cocoa/CcidConnection.mm
+index c285a43267ad9..d37cdb0cc59b7 100644
+--- a/Source/WebKit/UIProcess/WebAuthentication/Cocoa/CcidConnection.mm
++++ b/Source/WebKit/UIProcess/WebAuthentication/Cocoa/CcidConnection.mm
+@@ -108,10 +108,7 @@ - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(N
+                 RELEASE_LOG(WebAuthn, "%p - CcidConnection::invalidationHandler fired, m_hasSession=%d, m_sessionPending=%d", protectedThis.get(), protectedThis->m_hasSession, protectedThis->m_sessionPending);
+                 protectedThis->m_sessionPending = false;
+                 protectedThis->m_pendingRequests.clear();
+-                if (protectedThis->m_hasSession) {
+-                    [protectedThis->m_smartCard endSession];
+-                    protectedThis->m_hasSession = false;
+-                }
++                protectedThis->endSession();
+             }
+         }]));
+ 
+@@ -178,6 +175,12 @@ - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(N
+ void CcidConnection::transact(Vector<uint8_t>&& data, DataReceivedCallback&& callback)
+ {
+     CCID_RELEASE_LOG("transact, m_hasSession=%d, m_sessionPending=%d", m_hasSession, m_sessionPending);
++    if (m_stopped) {
++        callOnMainRunLoop([callback = WTF::move(callback)] mutable {
++            callback({ });
++        });
++        return;
++    }
+     if (m_sessionPending) {
+         CCID_RELEASE_LOG("session pending, queuing request");
+         m_pendingRequests.append({ WTF::move(data), WTF::move(callback) });
+@@ -189,10 +192,8 @@ - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(N
+             RELEASE_LOG(WebAuthn, "%p - CcidConnection::transmitRequest reply, error=%p", protectedThis.ptr(), error);
+             bool hasError = !!error;
+             callOnMainRunLoop([protectedThis = WTF::move(protectedThis), response = makeVector(nsResponse), callback = WTF::move(callback), hasError] () mutable {
+-                if (hasError) {
+-                    [protectedThis->m_smartCard endSession];
+-                    protectedThis->m_hasSession = false;
+-                }
++                if (hasError)
++                    protectedThis->endSession();
+                 callback(WTF::move(response));
+             });
+         }).get()];
+@@ -215,16 +216,19 @@ - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(N
+             }
+             callOnMainRunLoop([protectedThis = WTF::move(protectedThis), data = WTF::move(data), callback = WTF::move(callback)] () mutable {
+                 protectedThis->m_sessionPending = false;
++                if (protectedThis->m_stopped) {
++                    [protectedThis->m_smartCard endSession];
++                    callback({ });
++                    return;
++                }
+                 protectedThis->m_hasSession = true;
+                 RELEASE_LOG(WebAuthn, "%p - CcidConnection::session started", protectedThis.ptr());
+                 [protectedThis->m_smartCard transmitRequest:toNSData(borrow(data)->span()).get() reply:makeBlockPtr([protectedThis = WTF::move(protectedThis), callback = WTF::move(callback)](NSData * _Nullable nsResponse, NSError * _Nullable error) mutable {
+                     RELEASE_LOG(WebAuthn, "%p - CcidConnection::transmitRequest reply, error=%p", protectedThis.ptr(), error);
+                     bool hasError = !!error;
+                     callOnMainRunLoop([protectedThis = WTF::move(protectedThis), response = makeVector(nsResponse), callback = WTF::move(callback), hasError] () mutable {
+-                        if (hasError) {
+-                            [protectedThis->m_smartCard endSession];
+-                            protectedThis->m_hasSession = false;
+-                        }
++                        if (hasError)
++                            protectedThis->endSession();
+                         callback(WTF::move(response));
+                         protectedThis->processPendingRequests();
+                     });
+@@ -247,13 +251,19 @@ - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(N
+ void CcidConnection::stop()
+ {
+     CCID_RELEASE_LOG("stop, m_hasSession=%d, m_sessionPending=%d", m_hasSession, m_sessionPending);
++    m_stopped = true;
+     m_sessionPending = false;
+     m_pendingRequests.clear();
+-    if (m_hasSession) {
+-        CCID_RELEASE_LOG("ending session");
+-        [m_smartCard endSession];
+-        m_hasSession = false;
+-    }
++    endSession();
++}
++
++void CcidConnection::endSession()
++{
++    if (!m_hasSession)
++        return;
++    CCID_RELEASE_LOG("ending session");
++    [m_smartCard endSession];
++    m_hasSession = false;
+ }
+ 
+ void CcidConnection::startPolling()

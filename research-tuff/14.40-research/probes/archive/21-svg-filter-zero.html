@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>14.40 SVG filter output from a transparent source</title>
+<style>
+  body{background:#0e1014;color:#d6dae2;font:14px/1.55 ui-monospace,Consolas,monospace;margin:0;padding:24px;max-width:960px}
+  h1{font-size:16px;color:#7fd1ae;margin:0 0 4px}
+  p.sub{color:#6c7686;margin:0 0 14px;font-size:12px}
+  button{background:#1a2230;color:#cfe4dc;border:1px solid #2c3a4c;padding:8px 14px;border-radius:4px;font:inherit;cursor:pointer;margin-right:8px}
+  #out{white-space:pre-wrap;font-size:12px;color:#9aa4b2;border-top:1px solid #232833;padding-top:12px;margin-top:16px}
+  .bad{color:#d98a8a}.good{color:#7fd1ae}.warn{color:#d9c07a}
+</style>
+</head>
+<body>
+<h1>SVG filters drawing from a fully transparent source</h1>
+<p class="sub">
+  A filter that only transforms its input must return nothing when the input is fully
+  transparent. The source is an inline vector rect, not a nested image: an <code>&lt;image&gt;</code>
+  inside an SVG loaded as a CSS image is subject to the SVG-as-image external-resource rule and
+  silently never paints, which makes every downstream measurement meaningless.
+  Three controls gate the run: solid unfiltered (must paint), solid + blur (must paint),
+  transparent unfiltered (must not paint). Only if all three pass does a flagged
+  transparent variant mean anything. feTurbulence and feFlood are generators, so for those
+  only pixels outside the 96x96 source box are checked.
+</p>
+<button id="run">run</button>
+<div id="out"></div>
+
+<script src="../lib/probe.js"></script>
+<script>
+(function () {
+  R.init("svg-filter-zero");
+  var out = document.getElementById("out");
+
+  function log(k, v, cls) {
+    var d = document.createElement("div");
+    d.className = cls || "";
+    d.textContent = k + "  " + v;
+    out.appendChild(d);
+  }
+
+  var SIDE = 256, BOX = 96, AT = 16, OFFSET = 48, DRAW = 128;
+
+  /* build an SVG document; shape is raw markup, filterBody empty = no filter */
+  function svgDoc(filterAttrs, filterBody, shape) {
+    var defs = "";
+    var use = "";
+    if (filterBody) {
+      defs = '<defs><filter id="f" ' + filterAttrs + '>' + filterBody + '</filter></defs>';
+      use = ' filter="url(#f)"';
+    }
+    var svg =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">' +
+      defs +
+      '<g' + use + '>' + shape + '</g>' +
+      '</svg>';
+    return "data:image/svg+xml;base64," + btoa(unescape(encodeURIComponent(svg)));
+  }
+
+  var SOLID = '<rect x="' + AT + '" y="' + AT + '" width="' + BOX + '" height="' + BOX + '" fill="#25c08a"/>';
+  var CLEAR = '<rect x="' + AT + '" y="' + AT + '" width="' + BOX + '" height="' + BOX + '" fill="#25c08a" fill-opacity="0"/>';
+
+  var REGION = 'x="-100%" y="-100%" width="300%" height="300%"';
+
+  /* input-referencing primitives: output must be empty for a transparent source */
+  var TRANSFORM = [
+    { n: "blur2", b: '<feGaussianBlur stdDeviation="2"/>' },
+    { n: "blur8", b: '<feGaussianBlur stdDeviation="8"/>' },
+    { n: "blur40", b: '<feGaussianBlur stdDeviation="40"/>' },
+    { n: "offset61", b: '<feOffset dx="61" dy="61"/>' },
+    { n: "shadow", b: '<feDropShadow dx="9" dy="9" stdDeviation="4" flood-color="#00ff00"/>' },
+    { n: "dilate12", b: '<feMorphology operator="dilate" radius="12"/>' },
+    { n: "erode12", b: '<feMorphology operator="erode" radius="12"/>' },
+    { n: "displace", b: '<feTurbulence type="fractalNoise" baseFrequency="0.08" numOctaves="1" result="n"/>' +
+                       '<feDisplacementMap in="SourceGraphic" in2="n" scale="30" xChannelSelector="R" yChannelSelector="G"/>' },
+    { n: "tile", b: '<feTile/>' },
+    { n: "colormatrix", b: '<feColorMatrix type="matrix" values="1 0 0 0 0.5 0 1 0 0 0 0 0 1 0 0 0 0 0 1 0"/>' },
+    { n: "component-transfer", b: '<feComponentTransfer><feFuncA type="linear" slope="4"/></feComponentTransfer>' },
+    { n: "merge-chain", b: '<feGaussianBlur stdDeviation="6" result="b"/>' +
+                           '<feOffset in="b" dx="40" dy="-40" result="o"/>' +
+                           '<feMerge><feMergeNode in="o"/><feMergeNode in="b"/></feMerge>' },
+    { n: "blend", b: '<feBlend in="SourceGraphic" in2="SourceGraphic" mode="screen"/>' },
+    { n: "huge-region-blur", b: '<feGaussianBlur stdDeviation="5"/>',
+      r: 'x="-500%" y="-500%" width="1100%" height="1100%"' },
+    { n: "user-space", b: '<feGaussianBlur stdDeviation="7"/>',
+      r: 'primitiveUnits="userSpaceOnUse" x="-200" y="-200" width="600" height="600"' }
+  ];
+
+  /* generators: content is expected, only pixels outside the source box are checked */
+  var GENERATE = [
+    { n: "turbulence", b: '<feTurbulence type="turbulence" baseFrequency="0.05" numOctaves="3"/>' },
+    { n: "flood", b: '<feFlood flood-color="#0000ff"/>' }
+  ];
+
+  function scan(d) {
+    var nz = 0, a0 = 0, margin = 0, sample = [];
+    for (var y = 0; y < SIDE; y++) {
+      for (var x = 0; x < SIDE; x++) {
+        var i = (y * SIDE + x) * 4;
+        var r = d[i], g = d[i + 1], b = d[i + 2], a = d[i + 3];
+        if (r || g || b || a) {
+          nz++;
+          if (x < OFFSET || y < OFFSET || x >= OFFSET + DRAW || y >= OFFSET + DRAW) {
+            margin++;
+            if (sample.length < 6) sample.push([x, y, r, g, b, a].join(","));
+          }
+        }
+        if (a === 0 && (r || g || b)) a0++;
+      }
+    }
+    return { nz: nz, a0: a0, margin: margin, sample: sample };
+  }
+
+  function hash(d) {
+    var h = 0x811c9dc5;
+    for (var i = 0; i < d.length; i++) { h ^= d[i]; h = (h * 0x01000193) >>> 0; }
+    return h.toString(16);
+  }
+
+  function render(src) {
+    return new Promise(function (resolve) {
+      var img = new Image();
+      var done = false;
+      function fin(status) {
+        if (done) return;
+        done = true;
+        var rec = { status: status, nz: 0, a0: 0, margin: 0, sample: [], hash: "-" };
+        if (status === "load") {
+          try {
+            var c = document.createElement("canvas");
+            c.width = c.height = SIDE;
+            var g = c.getContext("2d");
+            g.drawImage(img, OFFSET, OFFSET);
+            var d = g.getImageData(0, 0, SIDE, SIDE).data;
+            var s = scan(d);
+            rec.nz = s.nz; rec.a0 = s.a0; rec.margin = s.margin; rec.sample = s.sample;
+            rec.hash = hash(d);
+          } catch (e) {
+            rec.status = "readerror:" + String(e).slice(0, 60);
+          }
+        }
+        resolve(rec);
+      }
+      img.onload = function () { fin("load"); };
+      img.onerror = function () { fin("error"); };
+      setTimeout(function () { fin("timeout"); }, 4000);
+      img.src = src;
+    });
+  }
+
+  function spray() {
+    var keep = [];
+    for (var i = 0; i < 32; i++) {
+      var a = new Uint8Array(8192);
+      a.fill(0x5a);
+      keep.push(a);
+    }
+    for (var j = 0; j < 16; j++) keep.pop();
+    window.__spray = keep;
+  }
+
+  async function pair(src) {
+    spray();
+    var a = await render(src);
+    spray();
+    var b = await render(src);
+    return { a: a, b: b };
+  }
+
+  async function run() {
+    out.textContent = "";
+    R.event("setup", { fw: R.firmware, side: SIDE, box: BOX });
+    R.flushNow();
+
+    /* ---- control ladder: all three must pass or nothing below is readable ---- */
+    var c1 = await pair(svgDoc("", "", SOLID));
+    R.event("ctl-solid", { sa: c1.a.status, nz: c1.a.nz, ha: c1.a.hash, hb: c1.b.hash });
+    log("ctl solid", c1.a.status + " nz=" + c1.a.nz, c1.a.nz > 0 ? "good" : "bad");
+    R.flushNow();
+
+    var c2 = await pair(svgDoc(REGION, '<feGaussianBlur stdDeviation="2"/>', SOLID));
+    R.event("ctl-blur", { sa: c2.a.status, nz: c2.a.nz, ha: c2.a.hash, hb: c2.b.hash });
+    log("ctl solid+blur2", c2.a.status + " nz=" + c2.a.nz, c2.a.nz > 0 ? "good" : "bad");
+    R.flushNow();
+
+    var c3 = await pair(svgDoc("", "", CLEAR));
+    R.event("ctl-clear", { sa: c3.a.status, nz: c3.a.nz, ha: c3.a.hash, hb: c3.b.hash });
+    log("ctl transparent", c3.a.status + " nz=" + c3.a.nz, c3.a.nz === 0 ? "good" : "bad");
+    R.flushNow();
+
+    var gate = (c1.a.nz > 0) && (c2.a.nz > 0) && (c3.a.nz === 0);
+    R.event("gate", { pass: gate });
+    if (!gate) {
+      log("GATE FAIL", "filters are not measurable on this build; variants inert", "bad");
+      R.event("summary", { variants: 0, flagged: 0, gate: false });
+      R.event("done", { fw: R.firmware });
+      R.flushNow();
+      return;
+    }
+
+    var all = TRANSFORM.map(function (v) { return { v: v, gen: false }; })
+      .concat(GENERATE.map(function (v) { return { v: v, gen: true }; }));
+
+    var bad = 0;
+    for (var i = 0; i < all.length; i++) {
+      var v = all[i].v, gen = all[i].gen;
+      var src = svgDoc(v.r || REGION, v.b, CLEAR);
+      var pr = await pair(src);
+      var a = pr.a, b = pr.b;
+
+      var flags = [];
+      if (a.status !== "load" || b.status !== "load") {
+        if (a.status !== "load") flags.push(a.status);
+        if (b.status !== "load") flags.push(b.status);
+      } else if (gen) {
+        if (a.margin || b.margin) flags.push("margin");
+      } else {
+        if (a.nz || b.nz) flags.push("pixels");
+        if (a.a0 || b.a0) flags.push("a0rgb");
+      }
+      if (a.hash !== b.hash) flags.push("unstable");
+
+      R.event("variant", {
+        n: v.n, gen: gen, sa: a.status, sb: b.status,
+        nz: a.nz, nz2: b.nz, a0: a.a0, mg: a.margin,
+        ha: a.hash, hb: b.hash, sample: a.sample, flags: flags
+      });
+      log(v.n, (flags.length ? flags.join(",") : "clean") +
+          " nz=" + a.nz + "/" + b.nz + " a0=" + a.a0 + " mg=" + a.margin +
+          " " + a.hash, flags.length ? "bad" : "good");
+      if (flags.length) bad++;
+      R.flushNow();
+    }
+
+    R.event("summary", { variants: all.length, flagged: bad, gate: true });
+    log("summary", bad + "/" + all.length + " flagged", bad ? "bad" : "good");
+    R.event("done", { fw: R.firmware });
+    R.flushNow();
+  }
+
+  document.getElementById("run").addEventListener("click", run);
+})();
+</script>
+</body>
+</html>

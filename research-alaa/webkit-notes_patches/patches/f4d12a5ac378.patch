@@ -1,0 +1,342 @@
+From f4d12a5ac378133cc693734abb543fbf327aa45b Mon Sep 17 00:00:00 2001
+From: David Kilzer <ddkilzer@apple.com>
+Date: Sat, 21 Nov 2026 21:02:49 -0800
+Subject: [PATCH] Move tests out of LayoutTests/sar3 and drop stale SAR3 test
+ gating <https://bugs.webkit.org/show_bug.cgi?id=332320> <rdar://193178073>
+
+Reviewed by Zak Ridouh.
+
+Security Acceleration Release 3 (SAR3) has shipped, and main carries no
+SAR3 gating, so tests merged back from the SU branch now sit at paths
+that keep them from exercising what they test.  Tests under
+LayoutTests/sar3/ run on every bot but from an SU-only directory; two
+crash tests landed in the GTK/WPE-only LayoutTests/platform/glib/
+directories and never run on Apple ports; and seven JSTests carry an
+inert line-1 "//@ skip if $secAccel3Removed" that skips nothing on main,
+where that global is undefined.  Relocate each test to its real path and
+delete the dead skip directives.  This changes test layout only, with no
+test-logic or product-code change.
+
+model-update-texture-invalid-layout has to live under http/tests/ so the
+runner serves it over HTTP: its import of /ipc/coreipc.js resolves only
+through the HTTP server's alias map, so from a file: URL the import
+fails and the test prints PASS without exercising the fix.
+
+deny-oversized-writeBufferWithCopy.html imported coreipc.js through a
+path one level too deep, left over from the former sar3/ directory, so
+it reported a module-load failure wherever window.IPC exists, and a GTK
+baseline recorded that failure.  Correct the import depth, drop sar3/
+from a comment, and remove the obsolete baseline.
+
+The sar3/svg directory also appeared in the LBSE and pixel SVG
+test-directory lists -- a generator script and the TestExpectations
+run-command comments kept in sync with it.  Its one test moved into
+svg/, so drop the now-dead sar3/svg entry from the list.
+
+No new tests since this relocates existing tests and removes inert test
+gating.
+
+* LayoutTests/sar3/:
+- Moved every test to its de-SARed path under LayoutTests/, dropping
+  the sar3/ prefix.
+* LayoutTests/http/tests/model/model-update-texture-invalid-layout.html:
+* LayoutTests/http/tests/model/model-update-texture-invalid-layout-expected.txt:
+- Moved from LayoutTests/sar3/http/tests/model/ so the runner serves it
+  over HTTP.
+* LayoutTests/fast/css/constructed-stylesheet-replace-sync-shared-contents.html:
+* LayoutTests/fast/images/animated-image-mp4-destroy-decoded-data-crash.html:
+- Dropped one ../ from a resource reference that had been adjusted for
+  the sar3/ level.
+* LayoutTests/fast/shadow-dom/crash-shadow-root-style-flush-font-promise.html:
+* LayoutTests/fast/shadow-dom/crash-shadow-root-style-flush-font-promise-expected.txt:
+- Moved from LayoutTests/platform/glib/damage/ so the test runs on Apple
+  ports.
+* LayoutTests/ipc/restrictedendpoints/deny-oversized-writeBufferWithCopy.html:
+- Correct the coreipc.js import depth and drop sar3/ from a comment.
+* LayoutTests/platform/glib/ipc/restrictedendpoints/deny-oversized-writeBufferWithCopy-expected.txt: Remove.
+* LayoutTests/platform/mac-goldengate-wk2-lbse-text/generate-svg-tests-outside-svg-directories:
+* LayoutTests/platform/mac-goldengate-wk2-lbse-text/TestExpectations:
+* LayoutTests/platform/mac-goldengate-wk2-pixel/TestExpectations:
+- Drop the now-dead sar3/svg entry from the SVG test-directory list.
+* JSTests/stress/constant-folding-get-by-val-to-get-by-id-keeps-property-check.js:
+* JSTests/stress/dfg-store-barrier-elision-new-array-buffer-mid-node-gc.js:
+* JSTests/stress/direct-tail-call-to-host-function-keeps-caller-code-alive.js:
+* JSTests/stress/ftl-get-by-val-ic-must-declare-fp-scratch-clobbered.js:
+* JSTests/stress/get-by-status-fold-must-not-skip-base-static-property.js:
+* JSTests/stress/new-array-buffer-bad-time-store-barrier-elision.js:
+* JSTests/stress/object-allocation-sinking-phase-must-only-move-allocations-if-stack-trace-is-still-valid-ancestor-closure.js:
+- Delete the inert line-1 "//@ skip if $secAccel3Removed".
+
+Canonical link: https://commits.webkit.org/327550@main
+---
+ .../offscreen-canvas-worker-calc-font-race-crash-expected.txt | 0
+ .../canvas/offscreen-canvas-worker-calc-font-race-crash.html  | 0
+ ...fscreen-canvas2d-measuretext-font-metrics-uaf-expected.txt | 0
+ .../offscreen-canvas2d-measuretext-font-metrics-uaf.html      | 0
+ ...ucted-stylesheet-replace-sync-shared-contents-expected.txt | 0
+ .../constructed-stylesheet-replace-sync-shared-contents.html  | 2 +-
+ ...nested-style-rule-parent-rule-after-parent-gc-expected.txt | 0
+ .../css/nested-style-rule-parent-rule-after-parent-gc.html    | 0
+ ...ls-list-destroyed-after-label-collected-crash-expected.txt | 0
+ .../labels-list-destroyed-after-label-collected-crash.html    | 0
+ ...animated-image-mp4-destroy-decoded-data-crash-expected.txt | 0
+ .../images/animated-image-mp4-destroy-decoded-data-crash.html | 2 +-
+ ...-parser-stopped-during-start-element-microtask-frame.xhtml | 0
+ ...parser-stopped-during-start-element-microtask-expected.txt | 0
+ .../xml-parser-stopped-during-start-element-microtask.html    | 0
+ .../crash-shadow-root-style-flush-font-promise-expected.txt   | 0
+ .../crash-shadow-root-style-flush-font-promise.html           | 0
+ ...dow-root-composed-root-after-host-destruction-expected.txt | 0
+ .../shadow-root-composed-root-after-host-destruction.html     | 0
+ .../css-segmented-font-face-reentrancy-crash-expected.txt     | 0
+ .../font-face/css-segmented-font-face-reentrancy-crash.html   | 0
+ .../highlight-registry-set-stack-overflow-expected.txt        | 0
+ .../highlight/highlight-registry-set-stack-overflow.html      | 0
+ .../model/model-update-texture-invalid-layout-expected.txt    | 0
+ .../http/tests/model/model-update-texture-invalid-layout.html | 0
+ .../deny-oversized-writeBufferWithCopy.html                   | 4 ++--
+ .../deny-oversized-writeBufferWithCopy-expected.txt           | 2 --
+ .../platform/mac-goldengate-wk2-lbse-text/TestExpectations    | 4 ++--
+ .../generate-svg-tests-outside-svg-directories                | 1 -
+ .../platform/mac-goldengate-wk2-pixel/TestExpectations        | 2 +-
+ ...ed-types-svg-script-href-iframe-removal-crash-expected.txt | 0
+ .../trusted-types-svg-script-href-iframe-removal-crash.html   | 0
+ 32 files changed, 7 insertions(+), 10 deletions(-)
+ rename LayoutTests/{sar3 => }/fast/canvas/offscreen-canvas-worker-calc-font-race-crash-expected.txt (100%)
+ rename LayoutTests/{sar3 => }/fast/canvas/offscreen-canvas-worker-calc-font-race-crash.html (100%)
+ rename LayoutTests/{sar3 => }/fast/canvas/offscreen-canvas2d-measuretext-font-metrics-uaf-expected.txt (100%)
+ rename LayoutTests/{sar3 => }/fast/canvas/offscreen-canvas2d-measuretext-font-metrics-uaf.html (100%)
+ rename LayoutTests/{sar3 => }/fast/css/constructed-stylesheet-replace-sync-shared-contents-expected.txt (100%)
+ rename LayoutTests/{sar3 => }/fast/css/constructed-stylesheet-replace-sync-shared-contents.html (97%)
+ rename LayoutTests/{sar3 => }/fast/css/nested-style-rule-parent-rule-after-parent-gc-expected.txt (100%)
+ rename LayoutTests/{sar3 => }/fast/css/nested-style-rule-parent-rule-after-parent-gc.html (100%)
+ rename LayoutTests/{sar3 => }/fast/forms/label/labels-list-destroyed-after-label-collected-crash-expected.txt (100%)
+ rename LayoutTests/{sar3 => }/fast/forms/label/labels-list-destroyed-after-label-collected-crash.html (100%)
+ rename LayoutTests/{sar3 => }/fast/images/animated-image-mp4-destroy-decoded-data-crash-expected.txt (100%)
+ rename LayoutTests/{sar3 => }/fast/images/animated-image-mp4-destroy-decoded-data-crash.html (96%)
+ rename LayoutTests/{sar3 => }/fast/parser/resources/xml-parser-stopped-during-start-element-microtask-frame.xhtml (100%)
+ rename LayoutTests/{sar3 => }/fast/parser/xml-parser-stopped-during-start-element-microtask-expected.txt (100%)
+ rename LayoutTests/{sar3 => }/fast/parser/xml-parser-stopped-during-start-element-microtask.html (100%)
+ rename LayoutTests/{platform/glib/damage => fast/shadow-dom}/crash-shadow-root-style-flush-font-promise-expected.txt (100%)
+ rename LayoutTests/{platform/glib/damage => fast/shadow-dom}/crash-shadow-root-style-flush-font-promise.html (100%)
+ rename LayoutTests/{sar3 => }/fast/shadow-dom/shadow-root-composed-root-after-host-destruction-expected.txt (100%)
+ rename LayoutTests/{sar3 => }/fast/shadow-dom/shadow-root-composed-root-after-host-destruction.html (100%)
+ rename LayoutTests/{sar3 => }/fast/text/font-face/css-segmented-font-face-reentrancy-crash-expected.txt (100%)
+ rename LayoutTests/{sar3 => }/fast/text/font-face/css-segmented-font-face-reentrancy-crash.html (100%)
+ rename LayoutTests/{sar3 => }/highlight/highlight-registry-set-stack-overflow-expected.txt (100%)
+ rename LayoutTests/{sar3 => }/highlight/highlight-registry-set-stack-overflow.html (100%)
+ rename LayoutTests/{sar3 => }/http/tests/model/model-update-texture-invalid-layout-expected.txt (100%)
+ rename LayoutTests/{sar3 => }/http/tests/model/model-update-texture-invalid-layout.html (100%)
+ delete mode 100644 LayoutTests/platform/glib/ipc/restrictedendpoints/deny-oversized-writeBufferWithCopy-expected.txt
+ rename LayoutTests/{sar3 => }/svg/dom/trusted-types-svg-script-href-iframe-removal-crash-expected.txt (100%)
+ rename LayoutTests/{sar3 => }/svg/dom/trusted-types-svg-script-href-iframe-removal-crash.html (100%)
+
+diff --git a/LayoutTests/sar3/fast/canvas/offscreen-canvas-worker-calc-font-race-crash-expected.txt b/LayoutTests/fast/canvas/offscreen-canvas-worker-calc-font-race-crash-expected.txt
+similarity index 100%
+rename from LayoutTests/sar3/fast/canvas/offscreen-canvas-worker-calc-font-race-crash-expected.txt
+rename to LayoutTests/fast/canvas/offscreen-canvas-worker-calc-font-race-crash-expected.txt
+diff --git a/LayoutTests/sar3/fast/canvas/offscreen-canvas-worker-calc-font-race-crash.html b/LayoutTests/fast/canvas/offscreen-canvas-worker-calc-font-race-crash.html
+similarity index 100%
+rename from LayoutTests/sar3/fast/canvas/offscreen-canvas-worker-calc-font-race-crash.html
+rename to LayoutTests/fast/canvas/offscreen-canvas-worker-calc-font-race-crash.html
+diff --git a/LayoutTests/sar3/fast/canvas/offscreen-canvas2d-measuretext-font-metrics-uaf-expected.txt b/LayoutTests/fast/canvas/offscreen-canvas2d-measuretext-font-metrics-uaf-expected.txt
+similarity index 100%
+rename from LayoutTests/sar3/fast/canvas/offscreen-canvas2d-measuretext-font-metrics-uaf-expected.txt
+rename to LayoutTests/fast/canvas/offscreen-canvas2d-measuretext-font-metrics-uaf-expected.txt
+diff --git a/LayoutTests/sar3/fast/canvas/offscreen-canvas2d-measuretext-font-metrics-uaf.html b/LayoutTests/fast/canvas/offscreen-canvas2d-measuretext-font-metrics-uaf.html
+similarity index 100%
+rename from LayoutTests/sar3/fast/canvas/offscreen-canvas2d-measuretext-font-metrics-uaf.html
+rename to LayoutTests/fast/canvas/offscreen-canvas2d-measuretext-font-metrics-uaf.html
+diff --git a/LayoutTests/sar3/fast/css/constructed-stylesheet-replace-sync-shared-contents-expected.txt b/LayoutTests/fast/css/constructed-stylesheet-replace-sync-shared-contents-expected.txt
+similarity index 100%
+rename from LayoutTests/sar3/fast/css/constructed-stylesheet-replace-sync-shared-contents-expected.txt
+rename to LayoutTests/fast/css/constructed-stylesheet-replace-sync-shared-contents-expected.txt
+diff --git a/LayoutTests/sar3/fast/css/constructed-stylesheet-replace-sync-shared-contents.html b/LayoutTests/fast/css/constructed-stylesheet-replace-sync-shared-contents.html
+similarity index 97%
+rename from LayoutTests/sar3/fast/css/constructed-stylesheet-replace-sync-shared-contents.html
+rename to LayoutTests/fast/css/constructed-stylesheet-replace-sync-shared-contents.html
+index 8eedada3d752e..4068061227ad3 100644
+--- a/LayoutTests/sar3/fast/css/constructed-stylesheet-replace-sync-shared-contents.html
++++ b/LayoutTests/fast/css/constructed-stylesheet-replace-sync-shared-contents.html
+@@ -1,7 +1,7 @@
+ <!DOCTYPE html>
+ <html>
+ <body>
+-<script src="../../../resources/js-test.js"></script>
++<script src="../../resources/js-test.js"></script>
+ <script>
+ description("replaceSync() on a detached constructed stylesheet must not mutate contents shared with another sheet or published to the stylesheet contents cache.");
+ 
+diff --git a/LayoutTests/sar3/fast/css/nested-style-rule-parent-rule-after-parent-gc-expected.txt b/LayoutTests/fast/css/nested-style-rule-parent-rule-after-parent-gc-expected.txt
+similarity index 100%
+rename from LayoutTests/sar3/fast/css/nested-style-rule-parent-rule-after-parent-gc-expected.txt
+rename to LayoutTests/fast/css/nested-style-rule-parent-rule-after-parent-gc-expected.txt
+diff --git a/LayoutTests/sar3/fast/css/nested-style-rule-parent-rule-after-parent-gc.html b/LayoutTests/fast/css/nested-style-rule-parent-rule-after-parent-gc.html
+similarity index 100%
+rename from LayoutTests/sar3/fast/css/nested-style-rule-parent-rule-after-parent-gc.html
+rename to LayoutTests/fast/css/nested-style-rule-parent-rule-after-parent-gc.html
+diff --git a/LayoutTests/sar3/fast/forms/label/labels-list-destroyed-after-label-collected-crash-expected.txt b/LayoutTests/fast/forms/label/labels-list-destroyed-after-label-collected-crash-expected.txt
+similarity index 100%
+rename from LayoutTests/sar3/fast/forms/label/labels-list-destroyed-after-label-collected-crash-expected.txt
+rename to LayoutTests/fast/forms/label/labels-list-destroyed-after-label-collected-crash-expected.txt
+diff --git a/LayoutTests/sar3/fast/forms/label/labels-list-destroyed-after-label-collected-crash.html b/LayoutTests/fast/forms/label/labels-list-destroyed-after-label-collected-crash.html
+similarity index 100%
+rename from LayoutTests/sar3/fast/forms/label/labels-list-destroyed-after-label-collected-crash.html
+rename to LayoutTests/fast/forms/label/labels-list-destroyed-after-label-collected-crash.html
+diff --git a/LayoutTests/sar3/fast/images/animated-image-mp4-destroy-decoded-data-crash-expected.txt b/LayoutTests/fast/images/animated-image-mp4-destroy-decoded-data-crash-expected.txt
+similarity index 100%
+rename from LayoutTests/sar3/fast/images/animated-image-mp4-destroy-decoded-data-crash-expected.txt
+rename to LayoutTests/fast/images/animated-image-mp4-destroy-decoded-data-crash-expected.txt
+diff --git a/LayoutTests/sar3/fast/images/animated-image-mp4-destroy-decoded-data-crash.html b/LayoutTests/fast/images/animated-image-mp4-destroy-decoded-data-crash.html
+similarity index 96%
+rename from LayoutTests/sar3/fast/images/animated-image-mp4-destroy-decoded-data-crash.html
+rename to LayoutTests/fast/images/animated-image-mp4-destroy-decoded-data-crash.html
+index 28e7ad0657409..3622f812fe196 100644
+--- a/LayoutTests/sar3/fast/images/animated-image-mp4-destroy-decoded-data-crash.html
++++ b/LayoutTests/fast/images/animated-image-mp4-destroy-decoded-data-crash.html
+@@ -53,7 +53,7 @@
+ 
+ image.onerror = () => finish('FAIL could not load the image');
+ 
+-image.src = '../../../media/content/counting.mp4';
++image.src = '../../media/content/counting.mp4';
+ </script>
+ </body>
+ </html>
+diff --git a/LayoutTests/sar3/fast/parser/resources/xml-parser-stopped-during-start-element-microtask-frame.xhtml b/LayoutTests/fast/parser/resources/xml-parser-stopped-during-start-element-microtask-frame.xhtml
+similarity index 100%
+rename from LayoutTests/sar3/fast/parser/resources/xml-parser-stopped-during-start-element-microtask-frame.xhtml
+rename to LayoutTests/fast/parser/resources/xml-parser-stopped-during-start-element-microtask-frame.xhtml
+diff --git a/LayoutTests/sar3/fast/parser/xml-parser-stopped-during-start-element-microtask-expected.txt b/LayoutTests/fast/parser/xml-parser-stopped-during-start-element-microtask-expected.txt
+similarity index 100%
+rename from LayoutTests/sar3/fast/parser/xml-parser-stopped-during-start-element-microtask-expected.txt
+rename to LayoutTests/fast/parser/xml-parser-stopped-during-start-element-microtask-expected.txt
+diff --git a/LayoutTests/sar3/fast/parser/xml-parser-stopped-during-start-element-microtask.html b/LayoutTests/fast/parser/xml-parser-stopped-during-start-element-microtask.html
+similarity index 100%
+rename from LayoutTests/sar3/fast/parser/xml-parser-stopped-during-start-element-microtask.html
+rename to LayoutTests/fast/parser/xml-parser-stopped-during-start-element-microtask.html
+diff --git a/LayoutTests/platform/glib/damage/crash-shadow-root-style-flush-font-promise-expected.txt b/LayoutTests/fast/shadow-dom/crash-shadow-root-style-flush-font-promise-expected.txt
+similarity index 100%
+rename from LayoutTests/platform/glib/damage/crash-shadow-root-style-flush-font-promise-expected.txt
+rename to LayoutTests/fast/shadow-dom/crash-shadow-root-style-flush-font-promise-expected.txt
+diff --git a/LayoutTests/platform/glib/damage/crash-shadow-root-style-flush-font-promise.html b/LayoutTests/fast/shadow-dom/crash-shadow-root-style-flush-font-promise.html
+similarity index 100%
+rename from LayoutTests/platform/glib/damage/crash-shadow-root-style-flush-font-promise.html
+rename to LayoutTests/fast/shadow-dom/crash-shadow-root-style-flush-font-promise.html
+diff --git a/LayoutTests/sar3/fast/shadow-dom/shadow-root-composed-root-after-host-destruction-expected.txt b/LayoutTests/fast/shadow-dom/shadow-root-composed-root-after-host-destruction-expected.txt
+similarity index 100%
+rename from LayoutTests/sar3/fast/shadow-dom/shadow-root-composed-root-after-host-destruction-expected.txt
+rename to LayoutTests/fast/shadow-dom/shadow-root-composed-root-after-host-destruction-expected.txt
+diff --git a/LayoutTests/sar3/fast/shadow-dom/shadow-root-composed-root-after-host-destruction.html b/LayoutTests/fast/shadow-dom/shadow-root-composed-root-after-host-destruction.html
+similarity index 100%
+rename from LayoutTests/sar3/fast/shadow-dom/shadow-root-composed-root-after-host-destruction.html
+rename to LayoutTests/fast/shadow-dom/shadow-root-composed-root-after-host-destruction.html
+diff --git a/LayoutTests/sar3/fast/text/font-face/css-segmented-font-face-reentrancy-crash-expected.txt b/LayoutTests/fast/text/font-face/css-segmented-font-face-reentrancy-crash-expected.txt
+similarity index 100%
+rename from LayoutTests/sar3/fast/text/font-face/css-segmented-font-face-reentrancy-crash-expected.txt
+rename to LayoutTests/fast/text/font-face/css-segmented-font-face-reentrancy-crash-expected.txt
+diff --git a/LayoutTests/sar3/fast/text/font-face/css-segmented-font-face-reentrancy-crash.html b/LayoutTests/fast/text/font-face/css-segmented-font-face-reentrancy-crash.html
+similarity index 100%
+rename from LayoutTests/sar3/fast/text/font-face/css-segmented-font-face-reentrancy-crash.html
+rename to LayoutTests/fast/text/font-face/css-segmented-font-face-reentrancy-crash.html
+diff --git a/LayoutTests/sar3/highlight/highlight-registry-set-stack-overflow-expected.txt b/LayoutTests/highlight/highlight-registry-set-stack-overflow-expected.txt
+similarity index 100%
+rename from LayoutTests/sar3/highlight/highlight-registry-set-stack-overflow-expected.txt
+rename to LayoutTests/highlight/highlight-registry-set-stack-overflow-expected.txt
+diff --git a/LayoutTests/sar3/highlight/highlight-registry-set-stack-overflow.html b/LayoutTests/highlight/highlight-registry-set-stack-overflow.html
+similarity index 100%
+rename from LayoutTests/sar3/highlight/highlight-registry-set-stack-overflow.html
+rename to LayoutTests/highlight/highlight-registry-set-stack-overflow.html
+diff --git a/LayoutTests/sar3/http/tests/model/model-update-texture-invalid-layout-expected.txt b/LayoutTests/http/tests/model/model-update-texture-invalid-layout-expected.txt
+similarity index 100%
+rename from LayoutTests/sar3/http/tests/model/model-update-texture-invalid-layout-expected.txt
+rename to LayoutTests/http/tests/model/model-update-texture-invalid-layout-expected.txt
+diff --git a/LayoutTests/sar3/http/tests/model/model-update-texture-invalid-layout.html b/LayoutTests/http/tests/model/model-update-texture-invalid-layout.html
+similarity index 100%
+rename from LayoutTests/sar3/http/tests/model/model-update-texture-invalid-layout.html
+rename to LayoutTests/http/tests/model/model-update-texture-invalid-layout.html
+diff --git a/LayoutTests/ipc/restrictedendpoints/deny-oversized-writeBufferWithCopy.html b/LayoutTests/ipc/restrictedendpoints/deny-oversized-writeBufferWithCopy.html
+index 9264ab4eb61ec..212aa4bcf4401 100644
+--- a/LayoutTests/ipc/restrictedendpoints/deny-oversized-writeBufferWithCopy.html
++++ b/LayoutTests/ipc/restrictedendpoints/deny-oversized-writeBufferWithCopy.html
+@@ -31,7 +31,7 @@
+     if (!window.IPC)
+         return finish('PASS');
+ 
+-    const { CoreIPC, ArgumentSerializer } = await import('../../../ipc/coreipc.js');
++    const { CoreIPC, ArgumentSerializer } = await import('../../ipc/coreipc.js');
+     CoreIPC.default_timeout = 30;
+ 
+     if (!await navigator.gpu?.requestAdapter())
+@@ -55,7 +55,7 @@
+     const gpuStream = CoreIPC.newStreamConnection();
+     // CoreIPC.newStreamConnection()'s 100ms default local wait timeout is too short for constructing and
+     // sending a 32MiB+ Vector<uint8_t>; swap in a longer one the same way the (now-removed)
+-    // sar3/ipc/webgpu-queue-writebufferwithcopy-large-payload.html did.
++    // ipc/webgpu-queue-writebufferwithcopy-large-payload.html did.
+     {
+         const [longTimeoutConnection, longTimeoutHandle] = IPC.createStreamClientConnection(14, 30);
+         longTimeoutConnection.open();
+diff --git a/LayoutTests/platform/glib/ipc/restrictedendpoints/deny-oversized-writeBufferWithCopy-expected.txt b/LayoutTests/platform/glib/ipc/restrictedendpoints/deny-oversized-writeBufferWithCopy-expected.txt
+deleted file mode 100644
+index 90bfa9e75121d..0000000000000
+--- a/LayoutTests/platform/glib/ipc/restrictedendpoints/deny-oversized-writeBufferWithCopy-expected.txt
++++ /dev/null
+@@ -1,2 +0,0 @@
+-FAIL: TypeError: Importing a module script failed.
+-
+diff --git a/LayoutTests/platform/mac-goldengate-wk2-lbse-text/TestExpectations b/LayoutTests/platform/mac-goldengate-wk2-lbse-text/TestExpectations
+index 73e3f5057ee20..0e28c8aa3f9bd 100644
+--- a/LayoutTests/platform/mac-goldengate-wk2-lbse-text/TestExpectations
++++ b/LayoutTests/platform/mac-goldengate-wk2-lbse-text/TestExpectations
+@@ -6,7 +6,7 @@
+ #                       --test-list=$PWD/LayoutTests/platform/mac-goldengate-wk2-lbse-text/svg-tests-outside-svg-directories.txt --skipped=always \
+ #                       svg css3/masking imported/w3c/web-platform-tests/svg \
+ #                       imported/mozilla/svg imported/blink/svg imported/blink/css3 \
+-#                       dom/svg fast/svg http/tests/svg sar3/svg \
++#                       dom/svg fast/svg http/tests/svg \
+ #                       imported/w3c/web-platform-tests/svg-aam \
+ #                       imported/w3c/web-platform-tests/content-security-policy/svg \
+ #                       imported/w3c/web-platform-tests/css/css-masking \
+@@ -21,7 +21,7 @@
+ #                       --test-list=$PWD/LayoutTests/platform/mac-goldengate-wk2-lbse-text/svg-tests-outside-svg-directories.txt --skipped=always \
+ #                       svg css3/masking imported/w3c/web-platform-tests/svg \
+ #                       imported/mozilla/svg imported/blink/svg imported/blink/css3 \
+-#                       dom/svg fast/svg http/tests/svg sar3/svg \
++#                       dom/svg fast/svg http/tests/svg \
+ #                       imported/w3c/web-platform-tests/svg-aam \
+ #                       imported/w3c/web-platform-tests/content-security-policy/svg \
+ #                       imported/w3c/web-platform-tests/css/css-masking \
+diff --git a/LayoutTests/platform/mac-goldengate-wk2-lbse-text/generate-svg-tests-outside-svg-directories b/LayoutTests/platform/mac-goldengate-wk2-lbse-text/generate-svg-tests-outside-svg-directories
+index fd83b57211fe1..9cfca3ab11c7d 100755
+--- a/LayoutTests/platform/mac-goldengate-wk2-lbse-text/generate-svg-tests-outside-svg-directories
++++ b/LayoutTests/platform/mac-goldengate-wk2-lbse-text/generate-svg-tests-outside-svg-directories
+@@ -30,7 +30,6 @@ imported/blink/css3
+ dom/svg
+ fast/svg
+ http/tests/svg
+-sar3/svg
+ imported/w3c/web-platform-tests/svg-aam
+ imported/w3c/web-platform-tests/content-security-policy/svg
+ imported/w3c/web-platform-tests/css/css-masking
+diff --git a/LayoutTests/platform/mac-goldengate-wk2-pixel/TestExpectations b/LayoutTests/platform/mac-goldengate-wk2-pixel/TestExpectations
+index 07de8ee2a6aeb..2521be93395f2 100644
+--- a/LayoutTests/platform/mac-goldengate-wk2-pixel/TestExpectations
++++ b/LayoutTests/platform/mac-goldengate-wk2-pixel/TestExpectations
+@@ -5,7 +5,7 @@
+ #                       --test-list=$PWD/LayoutTests/platform/mac-goldengate-wk2-lbse-text/svg-tests-outside-svg-directories.txt --skipped=always \
+ #                       svg css3/masking imported/w3c/web-platform-tests/svg \
+ #                       imported/mozilla/svg imported/blink/svg imported/blink/css3 \
+-#                       dom/svg fast/svg http/tests/svg sar3/svg \
++#                       dom/svg fast/svg http/tests/svg \
+ #                       imported/w3c/web-platform-tests/svg-aam \
+ #                       imported/w3c/web-platform-tests/content-security-policy/svg \
+ #                       imported/w3c/web-platform-tests/css/css-masking \
+diff --git a/LayoutTests/sar3/svg/dom/trusted-types-svg-script-href-iframe-removal-crash-expected.txt b/LayoutTests/svg/dom/trusted-types-svg-script-href-iframe-removal-crash-expected.txt
+similarity index 100%
+rename from LayoutTests/sar3/svg/dom/trusted-types-svg-script-href-iframe-removal-crash-expected.txt
+rename to LayoutTests/svg/dom/trusted-types-svg-script-href-iframe-removal-crash-expected.txt
+diff --git a/LayoutTests/sar3/svg/dom/trusted-types-svg-script-href-iframe-removal-crash.html b/LayoutTests/svg/dom/trusted-types-svg-script-href-iframe-removal-crash.html
+similarity index 100%
+rename from LayoutTests/sar3/svg/dom/trusted-types-svg-script-href-iframe-removal-crash.html
+rename to LayoutTests/svg/dom/trusted-types-svg-script-href-iframe-removal-crash.html

@@ -1,0 +1,158 @@
+From 8b139406ff1aaf67be790bbbcd56533136a1b3f7 Mon Sep 17 00:00:00 2001
+From: Rupin Mittal <rupin@apple.com>
+Date: Mon, 7 Dec 2026 19:00:07 -0800
+Subject: [PATCH] StabilityTracer: Received invalid IPC message:
+ NetworkConnectionToWebProcess_ScheduleResourceLoad
+ https://bugs.webkit.org/show_bug.cgi?id=334460 rdar://190687097
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Reviewed by Alex Christensen.
+
+Consider this scenario:
+
+We have a main frame A.com and a nested iframe B.com (iframe_1). This iframe_1
+opens a popup with window.open("about:blank") and also creates an iframe in this
+popup (iframe_2).
+
+After this setup, the state is the that the main frame in the popup has an origin
+of B.com (When creating a document with URL about:blank, that document inherits
+its opener’s security origin, B.com in this case. See Document::initSecurityContext()).
+
+When iframe_2 does a fetch, the firstPartyForCookies it sends is the topDocument’s
+origin (B.com). B.com isn’t in the allowlist because the pop didn’t truly navigate
+to B.com (no load actually happened), so the web process is terminated.
+
+Given that we have a main frame with origin B.com, that origin should be a valid
+firstPartyForCookies, and thus, should be in the allowlist. We fix this by making
+sure that when creating a main frame, if this frame is created by an opener and
+has a URL that will inherit it’s opener security origin, then that security origin
+is added to the allowlist.
+
+* LayoutTests/http/tests/security/popup-document-open-by-cross-site-iframe-subframe-load-expected.txt: Added.
+* LayoutTests/http/tests/security/popup-document-open-by-cross-site-iframe-subframe-load.html: Added.
+* LayoutTests/http/tests/security/resources/open-popup-and-write-frame.html: Added.
+* Source/WebKit/UIProcess/WebPageProxy.cpp:
+(WebKit::WebPageProxy::createNewPage):
+
+Canonical link: https://commits.webkit.org/329101@main
+---
+ ...oss-site-iframe-subframe-load-expected.txt |  4 +++
+ ...en-by-cross-site-iframe-subframe-load.html | 16 +++++++++++
+ .../resources/open-popup-and-write-frame.html | 20 ++++++++++++++
+ Source/WebKit/UIProcess/WebPageProxy.cpp      | 27 ++++++++++++++++++-
+ 4 files changed, 66 insertions(+), 1 deletion(-)
+ create mode 100644 LayoutTests/http/tests/security/popup-document-open-by-cross-site-iframe-subframe-load-expected.txt
+ create mode 100644 LayoutTests/http/tests/security/popup-document-open-by-cross-site-iframe-subframe-load.html
+ create mode 100644 LayoutTests/http/tests/security/resources/open-popup-and-write-frame.html
+
+diff --git a/LayoutTests/http/tests/security/popup-document-open-by-cross-site-iframe-subframe-load-expected.txt b/LayoutTests/http/tests/security/popup-document-open-by-cross-site-iframe-subframe-load-expected.txt
+new file mode 100644
+index 0000000000000..197a262eb1546
+--- /dev/null
++++ b/LayoutTests/http/tests/security/popup-document-open-by-cross-site-iframe-subframe-load-expected.txt
+@@ -0,0 +1,4 @@
++A cross-site iframe opens an about:blank popup and writes a frame into it with document.open(). A load from that frame must not terminate the web process.
++
++PASS: The load from the frame in the popup completed.
++
+diff --git a/LayoutTests/http/tests/security/popup-document-open-by-cross-site-iframe-subframe-load.html b/LayoutTests/http/tests/security/popup-document-open-by-cross-site-iframe-subframe-load.html
+new file mode 100644
+index 0000000000000..1173f7a37f960
+--- /dev/null
++++ b/LayoutTests/http/tests/security/popup-document-open-by-cross-site-iframe-subframe-load.html
+@@ -0,0 +1,16 @@
++<!DOCTYPE html>
++<script>
++if (window.testRunner) {
++    testRunner.dumpAsText();
++    testRunner.waitUntilDone();
++}
++
++window.onmessage = (event) => {
++    document.getElementById("result").textContent = event.data;
++    if (window.testRunner)
++        testRunner.notifyDone();
++};
++</script>
++<p>A cross-site iframe opens an about:blank popup and writes a frame into it with document.open(). A load from that frame must not terminate the web process.</p>
++<pre id="result">FAIL: did not finish</pre>
++<iframe src="http://localhost:8000/security/resources/open-popup-and-write-frame.html"></iframe>
+diff --git a/LayoutTests/http/tests/security/resources/open-popup-and-write-frame.html b/LayoutTests/http/tests/security/resources/open-popup-and-write-frame.html
+new file mode 100644
+index 0000000000000..e3f28de63a961
+--- /dev/null
++++ b/LayoutTests/http/tests/security/resources/open-popup-and-write-frame.html
+@@ -0,0 +1,20 @@
++<!DOCTYPE html>
++<script>
++onload = () => {
++    const popup = window.open("about:blank");
++    popup.document.open();
++    popup.document.write("<iframe id='frame' srcdoc='<p>frame</p>'></iframe>");
++    popup.document.close();
++
++    const frame = popup.document.getElementById("frame");
++    frame.onload = async () => {
++        try {
++            const response = await frame.contentWindow.fetch("http://localhost:8000/resources/dummy.js");
++            await response.text();
++            parent.postMessage("PASS: The load from the frame in the popup completed.", "*");
++        } catch (e) {
++            parent.postMessage("FAIL: " + e, "*");
++        }
++    };
++};
++</script>
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
+index 50bd1b740b09d..a3fdbbd3800f0 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.cpp
++++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
+@@ -13445,12 +13445,20 @@ void WebPageProxy::createNewPage(IPC::Connection& connection, WindowFeatures&& w
+     if (RefPtr page = originatingFrameInfo->page())
+         openerAppInitiatedState = page->lastNavigationWasAppInitiated();
+ 
++    std::optional<WebCore::Site> openerSite;
++    if (navigationActionData.hasOpener && SecurityPolicy::shouldInheritSecurityOriginFromOwner(request.url())) {
++        auto openerOrigin = originatingFrame->documentSecurityOriginData();
++        if (!openerOrigin.isOpaque())
++            openerSite = WebCore::Site { openerOrigin };
++    }
++
+     auto completionHandler = [
+         this,
+         protectedThis = Ref { *this },
+         process,
+         mainFrameURL,
+         request,
++        openerSite = WTF::move(openerSite),
+         reply = WTF::move(reply),
+         privateClickMeasurement = navigationActionData.privateClickMeasurement,
+         openerAppInitiatedState = WTF::move(openerAppInitiatedState),
+@@ -13515,7 +13523,24 @@ void WebPageProxy::createNewPage(IPC::Connection& connection, WindowFeatures&& w
+         }
+ 
+         ASSERT(newPage->m_mainFrame);
+-        reply(newPage->webPageIDInProcess(process), newPage->creationParameters(process, *protect(newPage->drawingArea()).get(), newPage->m_mainFrame->frameID(), std::nullopt));
++
++        auto sendReply = [
++            reply = WTF::move(reply),
++            newPageID = newPage->webPageIDInProcess(process),
++            parameters = newPage->creationParameters(process, *protect(newPage->drawingArea()).get(), newPage->m_mainFrame->frameID(), std::nullopt)
++        ] mutable {
++            reply(newPageID, WTF::move(parameters));
++        };
++
++        if (openerSite) {
++            addAllowedFirstPartyForCookies(process, *openerSite, LoadedWebArchive::No, [
++                sendReply = WTF::move(sendReply),
++                shutdownPreventingScope = process->shutdownPreventingScope()
++            ] mutable {
++                sendReply();
++            });
++        } else
++            sendReply();
+ 
+ #if HAVE(APP_SSO)
+         newPage->m_shouldSuppressSOAuthorizationInNextNavigationPolicyDecision = true;

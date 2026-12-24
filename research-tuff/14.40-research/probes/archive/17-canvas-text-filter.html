@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>14.40 canvas text / filter edges</title>
+<style>
+  body{background:#0e1014;color:#d6dae2;font:14px/1.55 ui-monospace,Consolas,monospace;margin:0;padding:24px;max-width:900px}
+  h1{font-size:16px;color:#7fd1ae;margin:0 0 4px}
+  p.sub{color:#6c7686;margin:0 0 14px;font-size:12px}
+  button{background:#1a2230;color:#cfe4dc;border:1px solid #2c3a4c;padding:8px 14px;border-radius:4px;font:inherit;cursor:pointer}
+  #out{white-space:pre-wrap;font-size:12px;color:#9aa4b2;border-top:1px solid #232833;padding-top:12px;margin-top:16px}
+  .bad{color:#d98a8a}.good{color:#7fd1ae}.warn{color:#d9c07a}
+</style>
+</head>
+<body>
+<h1>canvas text and filter edges</h1>
+<p class="sub">
+  Three shapes that 627 has crash tests for: filter set after a deep save stack then fillText,
+  measureText with a font that cannot resolve, and stroke bounds read after the path is mutated.
+  Each step reports instead of asserting, so a wrong result is visible as a value, not a crash.
+</p>
+<button id="run">run</button>
+<div id="out"></div>
+
+<script src="../lib/probe.js"></script>
+<script>
+(function () {
+  R.init("canvas-text-filter");
+  var out = document.getElementById("out");
+
+  function log(k, v, cls) {
+    var d = document.createElement("div");
+    d.className = cls || "";
+    d.textContent = k + "  " + v;
+    out.appendChild(d);
+  }
+
+  function step(name, fn) {
+    try {
+      var v = fn();
+      R.event(name, { ok: true, value: String(v).slice(0, 160) });
+      log(name, String(v).slice(0, 130), "good");
+    } catch (e) {
+      R.event(name, { ok: false, err: (e && e.name) + ": " + String(e && e.message).slice(0, 140) });
+      log(name, String(e).slice(0, 130), "warn");
+    }
+    R.flushNow();
+  }
+
+  step("filter-supported", function () {
+    var c = document.createElement("canvas");
+    var x = c.getContext("2d");
+    x.filter = "blur(2px)";
+    return "filter=" + x.filter;
+  });
+
+  step("filter-fillText-deep-stack", function () {
+    var c = document.createElement("canvas");
+    c.width = 200; c.height = 100;
+    var x = c.getContext("2d");
+    x.font = "20px serif";
+    for (var i = 0; i < 15; i++) { x.save(); x.lineWidth = 1 + i; }
+    x.filter = "blur(5px)";
+    x.fillText("hello", 10, 50);
+    var d = x.getImageData(0, 0, 40, 40).data;
+    var nz = 0;
+    for (var j = 0; j < d.length; j++) if (d[j]) nz++;
+    return "drew nz=" + nz + " stack=" + 15 + " filter=" + x.filter;
+  });
+
+  step("measureText-unrealizable-font", function () {
+    var c = document.createElement("canvas");
+    var x = c.getContext("2d");
+    x.font = '10px ""';
+    var m = x.measureText("hello");
+    return "width=" + m.width + " font=" + x.font;
+  });
+
+  step("svg-stroke-bounds", function () {
+    var c = document.createElement("canvas");
+    var x = c.getContext("2d");
+    var p = new Path2D("M0 0 L100 100 L0 100 Z");
+    var inside = x.isPointInStroke(p, 10, 10);
+    x.lineWidth = 400;
+    var inside2 = x.isPointInStroke(p, 200, 200);
+    p.addPath(new Path2D("M0 0 L1 1"));
+    var inside3 = x.isPointInStroke(p, 0, 0);
+    return "a=" + inside + " b=" + inside2 + " c=" + inside3;
+  });
+
+  step("textmetrics-fields", function () {
+    var c = document.createElement("canvas");
+    var x = c.getContext("2d");
+    x.font = "16px serif";
+    var m = x.measureText("Hamburgefonstiv");
+    var keys = [];
+    for (var k in m) keys.push(k);
+    return "w=" + m.width + " asc=" + m.actualBoundingBoxAscent +
+           " desc=" + m.actualBoundingBoxDescent + " keys=" + keys.length;
+  });
+
+  step("text-baseline-ridiculous", function () {
+    var c = document.createElement("canvas");
+    c.width = 8; c.height = 8;
+    var x = c.getContext("2d");
+    x.font = "1e9px serif";
+    var m = x.measureText("a");
+    return "w=" + m.width + " font=" + x.font;
+  });
+
+  R.event("done", { fw: R.firmware });
+  log("done", R.firmware, "good");
+  R.flushNow();
+})();
+</script>
+</body>
+</html>

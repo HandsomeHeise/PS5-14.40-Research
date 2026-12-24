@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>14.40 canvas state stack vs measureText reentry (v3)</title>
+<style>
+  body{background:#0e1014;color:#d6dae2;font:14px/1.55 ui-monospace,Consolas,monospace;margin:0;padding:24px;max-width:920px}
+  h1{font-size:16px;color:#7fd1ae;margin:0 0 4px}
+  p.sub{color:#6c7686;margin:0 0 14px;font-size:12px}
+  button{background:#1a2230;color:#cfe4dc;border:1px solid #2c3a4c;padding:8px 14px;border-radius:4px;font:inherit;cursor:pointer}
+  #out{white-space:pre-wrap;font-size:12px;color:#9aa4b2;border-top:1px solid #232833;padding-top:12px;margin-top:16px}
+  .bad{color:#d98a8a}.good{color:#7fd1ae}.warn{color:#d9c07a}
+</style>
+</head>
+<body>
+<h1>canvas state stack vs measureText reentry (v3)</h1>
+<p class="sub">
+  local() faces resolve without a network trip, so v2 never fired. v3 holds an in-flight
+  served .ttf (the probe 03 shape) and calls measureText in a loop while armed. Inside the
+  then getter: read the state, push 40 tagged states past the inline capacity, read the top,
+  pop all 40, read again, then push one and leave it. Every read is compared to the tag that
+  should be current, so a stale stack slot shows up as a value mismatch.
+</p>
+<button id="run">run</button>
+<div id="out"></div>
+
+<script src="../lib/probe.js"></script>
+<script>
+(function () {
+  R.init("canvas-state-reentry");
+  var out = document.getElementById("out");
+  var serial = 0;
+  var S = { ctx: null, hits: 0, saves: 0, restores: 0, armed: false, obs: [] };
+
+  function log(k, v, cls) {
+    var d = document.createElement("div");
+    d.className = cls || "";
+    d.textContent = k + "  " + v;
+    out.appendChild(d);
+  }
+
+  function tagState(ctx, n) {
+    ctx.lineWidth = 1 + (n % 300) * 0.25;
+    ctx.lineJoin = (n % 2) ? "round" : "bevel";
+    ctx.lineCap = (n % 3) ? "square" : "butt";
+    ctx.miterLimit = 2 + (n % 100);
+  }
+
+  function sig(ctx) {
+    return ctx.lineWidth + "|" + ctx.lineJoin + "|" + ctx.lineCap + "|" + ctx.miterLimit;
+  }
+
+  function want(n) {
+    return (1 + (n % 300) * 0.25) + "|" + ((n % 2) ? "round" : "bevel") + "|" +
+           ((n % 3) ? "square" : "butt") + "|" + (2 + (n % 100));
+  }
+
+  function observe(label, got, exp) {
+    S.obs.push({ label: label, got: got, want: exp, match: got === exp });
+  }
+
+  /* install the getter once */
+  try {
+    Object.defineProperty(FontFace.prototype, "then", {
+      configurable: true,
+      get: function () {
+        S.hits++;
+        R.event("then-enter", { armed: S.armed, hit: S.hits, state: S.ctx ? sig(S.ctx) : "-" });
+        if (!S.armed || !S.ctx) return undefined;
+        var ctx = S.ctx;
+        try {
+          observe("enter", sig(ctx), S.base);
+          for (var i = 0; i < 40; i++) { ctx.save(); tagState(ctx, 100 + i); S.saves++; }
+          observe("top-after-40-saves", sig(ctx), want(139));
+          for (var j = 0; j < 40; j++) { ctx.restore(); S.restores++; }
+          observe("after-40-restores", sig(ctx), S.base);
+          ctx.save(); tagState(ctx, 7); S.saves++;
+          observe("left-pushed", sig(ctx), want(7));
+        } catch (e) {
+          S.obs.push({ label: "threw", got: String(e), want: "", match: false });
+        }
+        return undefined;
+      }
+    });
+  } catch (e) {
+    R.event("define-then", { err: String(e).slice(0, 120) });
+  }
+
+  function fire(fam, url) {
+    var ctx = S.ctx;
+    var face = new FontFace(fam, "url(" + url + ")");
+    document.fonts.add(face);
+    void face.loaded;
+
+    S.armed = true;
+    var before = S.hits;
+    var widths = [];
+    var t0 = performance.now();
+    try {
+      for (var k = 0; k < 60; k++) {
+        widths.push(+ctx.measureText("a").width.toFixed(2));
+        if (S.hits > before) break;
+      }
+    } catch (e) {
+      R.event("measure-loop", { err: String(e).slice(0, 160) });
+    }
+    S.armed = false;
+
+    R.event("fire-result", {
+      family: fam, hits: S.hits - before, saves: S.saves, restores: S.restores,
+      widths: widths.slice(0, 6).join(","), ms: Math.round(performance.now() - t0),
+      status: face.status, stateAfter: sig(ctx)
+    });
+    log("[fire] hits=" + (S.hits - before) + " saves=" + S.saves + " restores=" + S.restores +
+        " widths=" + widths.slice(0, 5).join(",") + " status=" + face.status,
+        (S.hits - before) > 0 ? "warn" : "bad");
+
+    for (var n = 0; n < S.obs.length; n++) {
+      var o = S.obs[n];
+      R.event("observed", o);
+      log("  obs " + n + " " + o.label, o.got + "  want " + o.want, o.match ? "good" : "bad");
+    }
+
+    var w2 = ctx.measureText("b").width;
+    R.event("post-read", { width: w2, state: sig(ctx) });
+    log("post read", "width=" + w2 + " state=" + sig(ctx));
+
+    R.event("done", { fw: R.firmware });
+    log("done", R.firmware, "good");
+    R.flushNow();
+  }
+
+  document.getElementById("run").addEventListener("click", function () {
+    out.textContent = "";
+    S.hits = 0; S.saves = 0; S.restores = 0; S.obs = [];
+
+    var fam = "Fam" + (++serial) + "x" + (Date.now() % 100000);
+    var url = "../assets/candidate.ttf?fp=" + fam;
+
+    var style = document.createElement("style");
+    style.textContent = "@font-face{font-family:" + fam + ";src:url(" + url + ")}";
+    document.head.appendChild(style);
+
+    var canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 64;
+    document.body.appendChild(canvas);
+    var ctx = canvas.getContext("2d");
+    S.ctx = ctx;
+
+    ctx.save();
+    ctx.lineWidth = 0.5;
+    ctx.miterLimit = 7;
+    var base = sig(ctx);
+    S.base = base;
+    ctx.font = "10px " + fam;
+
+    R.event("base", { family: fam, state: base });
+    log("base state", base, "good");
+
+    var warm = new FontFace(fam, "url(" + url + ")");
+    document.fonts.add(warm);
+    warm.loaded.then(function () { fire(fam, url); }, function () { fire(fam, url); });
+  });
+})();
+</script>
+</body>
+</html>

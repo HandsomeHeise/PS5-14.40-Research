@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>14.40 canvas pixel buffer initialisation</title>
+<style>
+  body{background:#0e1014;color:#d6dae2;font:14px/1.55 ui-monospace,Consolas,monospace;margin:0;padding:24px;max-width:920px}
+  h1{font-size:16px;color:#7fd1ae;margin:0 0 4px}
+  p.sub{color:#6c7686;margin:0 0 14px;font-size:12px}
+  button{background:#1a2230;color:#cfe4dc;border:1px solid #2c3a4c;padding:8px 14px;border-radius:4px;font:inherit;cursor:pointer}
+  #out{white-space:pre-wrap;font-size:12px;color:#9aa4b2;border-top:1px solid #232833;padding-top:12px;margin-top:16px}
+  .bad{color:#d98a8a}.good{color:#7fd1ae}.warn{color:#d9c07a}
+</style>
+</head>
+<body>
+<h1>canvas pixel buffers: are out-of-bounds reads zeroed or heap?</h1>
+<p class="sub">
+  Every region of a getImageData result that lies outside the canvas must be transparent
+  black. If the engine hands back a partially initialised buffer instead, the non-zero bytes
+  are heap contents. Also checks createImageData, which is uninitialised in some builds.
+</p>
+<button id="run">run</button>
+<div id="out"></div>
+
+<script src="../lib/probe.js"></script>
+<script>
+(function () {
+  R.init("canvas-pixel-init");
+  var out = document.getElementById("out");
+
+  function log(k, v, cls) {
+    var d = document.createElement("div");
+    d.className = cls || "";
+    d.textContent = k + "  " + v;
+    out.appendChild(d);
+  }
+
+  function scan(img) {
+    var d = img.data, nz = 0, first = -1, sample = [];
+    for (var i = 0; i < d.length; i++) {
+      if (d[i]) {
+        nz++;
+        if (first < 0) first = i;
+        if (sample.length < 16) sample.push(d[i]);
+      }
+    }
+    return { len: d.length, nonzero: nz, first: first, sample: sample };
+  }
+
+  function hex(a) {
+    var s = "";
+    for (var i = 0; i < a.length; i++) s += ("0" + a[i].toString(16)).slice(-2);
+    return s || "-";
+  }
+
+  function check(name, img) {
+    var s = scan(img);
+    R.event(name, s);
+    log(name, "len=" + s.len + " nonzero=" + s.nonzero +
+        (s.nonzero ? " first=" + s.first + " hex=" + hex(s.sample) : ""),
+        s.nonzero ? "bad" : "good");
+    R.flushNow();
+    return s;
+  }
+
+  var c = document.createElement("canvas");
+  c.width = 32;
+  c.height = 32;
+  var ctx = c.getContext("2d");
+  ctx.fillStyle = "#3f7fbf";
+  ctx.fillRect(0, 0, 32, 32);
+
+  var thresholds = [
+    ["far-positive", [1000000, 1000000, 8, 8]],
+    ["far-negative", [-1000000, -1000000, 8, 8]],
+    ["edge-overflow", [28, 28, 8, 8]],
+    ["inside", [0, 0, 4, 4]],
+    ["all-outside-left", [-16, 0, 16, 16]],
+    ["huge-offset-one-px", [2147483646, 2147483646, 1, 1]]
+  ];
+
+  var worst = 0, worstName = "";
+  for (var t = 0; t < thresholds.length; t++) {
+    var name = thresholds[t][0], a = thresholds[t][1];
+    try {
+      var s = check(name, ctx.getImageData(a[0], a[1], a[2], a[3]));
+      if (s.nonzero > worst) { worst = s.nonzero; worstName = name; }
+    } catch (e) {
+      R.event(name + "-throw", { err: String(e).slice(0, 120) });
+      log(name, "threw " + String(e).slice(0, 90));
+      R.flushNow();
+    }
+  }
+
+  /* createImageData must be transparent black */
+  try { check("createImageData", ctx.createImageData(64, 64)); } catch (e) {
+    log("createImageData", "threw " + e);
+  }
+
+  /* putImageData crossing every edge, then read the union back */
+  try {
+    var img = ctx.createImageData(8, 8);
+    for (var i = 0; i < img.data.length; i += 4) {
+      img.data[i] = 255; img.data[i + 3] = 255;
+    }
+    ctx.putImageData(img, 28, 28);
+    ctx.putImageData(img, -4, -4);
+    ctx.putImageData(img, 2147483646, 2147483646);
+    check("after-edge-put", ctx.getImageData(0, 0, 32, 32));
+  } catch (e) {
+    log("edge put", "threw " + e);
+  }
+
+  /* sample many fresh buffers: a heap leak shows up as a nonzero row somewhere */
+  var hits = 0, samples = [];
+  for (var n = 0; n < 48; n++) {
+    try {
+      var s2 = scan(ctx.getImageData(900000 + n * 37, 900000 + n * 13, 4, 4));
+      if (s2.nonzero) {
+        hits++;
+        if (samples.length < 4) samples.push(hex(s2.sample));
+      }
+    } catch (e) {}
+  }
+  R.event("sampled", { runs: 48, nonzeroRuns: hits, samples: samples });
+  log("sampled 48 outside reads", "nonzeroRuns=" + hits +
+      (hits ? " hex=" + samples.join(" ") : ""), hits ? "bad" : "good");
+
+  R.event("summary", { worst: worst, worstName: worstName });
+  log("worst", worstName + " " + worst, worst ? "bad" : "good");
+
+  R.event("done", { fw: R.firmware });
+  R.flushNow();
+})();
+</script>
+</body>
+</html>

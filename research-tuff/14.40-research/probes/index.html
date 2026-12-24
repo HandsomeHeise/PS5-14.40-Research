@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>14.40 research harness</title>
+<style>
+  body{background:#0e1014;color:#d6dae2;font:14px/1.6 ui-monospace,Consolas,monospace;margin:0;padding:28px;max-width:860px}
+  h1{font-size:17px;color:#7fd1ae;margin:0 0 2px}
+  h2{font-size:13px;color:#9aa4b2;margin:26px 0 10px;text-transform:uppercase;letter-spacing:.08em}
+  p.sub{color:#6c7686;font-size:12px;margin:0 0 22px}
+  a.card{display:block;border:1px solid #232833;border-radius:6px;padding:12px 14px;margin:0 0 10px;text-decoration:none;color:#cfd6e0}
+  a.card:hover{border-color:#7fd1ae}
+  .t{color:#7fd1ae;font-weight:700}
+  .d{color:#6c7686;font-size:12px}
+  table{border-collapse:collapse;width:100%;font-size:12px}
+  th,td{text-align:left;padding:5px 8px;border-bottom:1px solid #1b2029;vertical-align:top}
+  th{color:#6c7686;font-weight:400}
+  td.v{color:#7fd1ae}
+  td.x{color:#d98a8a}
+  footer{margin-top:24px;color:#4c5563;font-size:11px;border-top:1px solid #1b2029;padding-top:12px}
+</style>
+</head>
+<body>
+<h1>PS5 14.40 - live harness</h1>
+<p class="sub">
+  Only what is still open lives here. Twenty-three probes have been run and closed; they are in
+  <code>probes/archive/</code> and summarized in <code>docs/09-CLOSED-THREADS.md</code>.
+  Nothing on this page is expected to crash anything.
+</p>
+
+<h2>Tools</h2>
+
+<a class="card" href="00-fingerprint.html" style="border-color:#7fd1ae">
+  <div class="t">00 - fingerprint</div>
+  <div class="d">UA / firmware / WebKit version / API map. run first on every boot; it is the reference for what exists.</div>
+</a>
+
+<a class="card" href="05-api-census.html" style="border-color:#4a3c2c">
+  <div class="t">05 - API census</div>
+  <div class="d">which constructors and globals are actually present. the map every probe is judged against.</div>
+</a>
+
+<a class="card" href="25-intl-url.html" style="border-color:#7fd1ae">
+  <div class="t">25 - Intl / URL output oracle</div>
+  <div class="d">formatToParts must reconstruct format(); Segmenter indices monotonic, in range, slice-exact; URL href re-parse idempotent; Collator antisymmetry. Auto-runs.</div>
+</a>
+<a class="card" href="26-array-holes.html" style="border-color:#7fd1ae">
+  <div class="t">26 - array hole / uninitialized slot oracle</div>
+  <div class="d">Every hole must stay a hole: i in a false, value undefined, JSON null, after slice/splice/map/flat/concat/sort, grow/delete, proxy throws and length edges. Auto-runs.</div>
+</a>
+<a class="card" href="27-dataview-bounds.html" style="border-color:#7fd1ae">
+  <div class="t">27 - DataView / ArrayBuffer bounds oracle</div>
+  <div class="d">Every in-bounds integer read checked against the fill formula; OOB must throw RangeError; constructor ranges, subarray/slice, overlapping set, float round-trip. Auto-runs.</div>
+</a>
+<h2>Open - CVE shortlist</h2>
+<a class="card" href="28-css-nesting-adopted-uaf.html" style="border-color:#d9b06a">
+  <div class="t">28 - CSS nesting + shared adopted stylesheet UAF</div>
+  <div class="d">CVE-2025-24216 / bug 284055. One sheet with a nested <code>:has()</code> rule adopted into document and shadow root, recalc both trees, mutate, re-adopt. No resolved-nesting guard in the fork. Run with ?cycles=N.</div>
+</a>
+<a class="card" href="29-css-transform-fastpath-oob.html" style="border-color:#d9b06a">
+  <div class="t">29 - transform fast-path OOB</div>
+  <div class="d">CVE-2025-24209 / bug 286462. <code>translate</code> / <code>translatez</code> / <code>translate3d</code> at 9-10 bytes read pos[9..11] past the end. Sweep through transform, cssText, setProperty, plus the upstream assignment order. Run with ?reps=N.</div>
+</a>
+<h2>Closed threads</h2>
+<table>
+  <tr><th>thread</th><th>probe</th><th>verdict</th></tr>
+  <tr><td>canvas getContext reentry / 43720 write</td><td>01, 02, 08</td><td class="v">closed - guard holds</td></tr>
+  <tr><td>FontProxy measureText reentry</td><td>03, 15</td><td class="v">closed</td></tr>
+  <tr><td>JSC surface + typed-array OOB</td><td>04, 06, 11</td><td class="v">closed - DoS only</td></tr>
+  <tr><td>CSS surface / canvas text + filter</td><td>07, 17</td><td class="v">closed</td></tr>
+  <tr><td>ImageBitmap lifetime</td><td>09</td><td class="v">closed - unsupported</td></tr>
+  <tr><td>Workers</td><td>10</td><td class="v">closed - unsupported</td></tr>
+  <tr><td>Module then-tamper</td><td>12</td><td class="v">closed</td></tr>
+  <tr><td>Proxy poly-proto / private-name base</td><td>13, 14</td><td class="v">crash, not a read</td></tr>
+  <tr><td>Canvas pixel init / image decoders</td><td>16, 19, 20</td><td class="v">closed - zeroed</td></tr>
+  <tr><td>XSLT import UAF</td><td>18</td><td class="v">closed - no XSLT</td></tr>
+  <tr><td>SVG filter from transparent source</td><td>21</td><td class="v">closed - clean</td></tr>
+  <tr><td>Pointer / drag lifetime (candidate B)</td><td>22</td><td class="v">closed - no drag</td></tr>
+  <tr><td>YARR index/length/text</td><td>23</td><td class="v">closed - clean</td></tr>
+  <tr><td>Text codecs / strings / base64 / URI</td><td>24</td><td class="v">closed - clean</td></tr>
+  <tr><td>Intl formatToParts / Segmenter / URL</td><td>25</td><td class="v">closed - clean</td></tr>
+  <tr><td>Array holes / uninitialized slots</td><td>26</td><td class="v">closed - clean</td></tr>
+  <tr><td>DataView / ArrayBuffer bounds</td><td>27</td><td class="v">closed - clean</td></tr>
+</table>
+
+<footer>
+  raw pages: <a href="archive/" style="color:#6c7686">probes/archive/</a> - logs: <a href="../results/" style="color:#6c7686">results/</a>
+</footer>
+</body>
+</html>

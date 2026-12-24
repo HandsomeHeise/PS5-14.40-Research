@@ -1,0 +1,241 @@
+From 33a65851ea881fe7c9a52ed885b22d247af727d4 Mon Sep 17 00:00:00 2001
+From: Chris Dumez <cdumez@apple.com>
+Date: Tue, 8 Dec 2026 00:02:29 -0800
+Subject: [PATCH] Reclassify IOKit, IOSurfaceAccelerator and NearField SPI from
+ legacy to not-web-essential https://bugs.webkit.org/show_bug.cgi?id=334663
+
+Reviewed by Per Arne Vollan.
+
+Move the following entries from the AllowedSPI-legacy.toml files to
+[[not-web-essential]] entries in AllowedSPI.toml. A third-party browser
+engine on iOS does not need them to match MobileSafari's functionality:
+
+- IOKit HID device / manager and NearField SPI, used by WebKit's own CTAP
+  implementation to talk to USB and NFC security keys for Web Authentication.
+  Other browsers get Web Authentication, including security keys, through
+  public AuthenticationServices API.
+- IOKit HID event SPI, used by _WKTouchEventGenerator to synthesize touch
+  events for WebDriver automation and tests. Other browsers can inject input
+  into their own event handling instead.
+- IOKit power management assertion SPI, used by SleepDisabler for Screen Wake
+  Lock and media capture. Other browsers can use public API such as
+  UIApplication.idleTimerDisabled.
+- IOSurfaceAccelerator SPI, used on iOS to convert back/forward navigation
+  snapshots to a more compact format. Other browsers can use public API such
+  as VTPixelTransferSession.
+
+* Source/WebCore/Configurations/AllowedSPI-legacy.toml:
+* Source/WebCore/Configurations/AllowedSPI.toml:
+* Source/WebKit/Configurations/AllowedSPI-legacy.toml:
+* Source/WebKit/Configurations/AllowedSPI.toml:
+
+Canonical link: https://commits.webkit.org/329133@main
+---
+ .../Configurations/AllowedSPI-legacy.toml     |  5 --
+ Source/WebCore/Configurations/AllowedSPI.toml | 20 ++++++++
+ .../Configurations/AllowedSPI-legacy.toml     | 32 ------------
+ Source/WebKit/Configurations/AllowedSPI.toml  | 51 +++++++++++++++++++
+ 4 files changed, 71 insertions(+), 37 deletions(-)
+
+diff --git a/Source/WebCore/Configurations/AllowedSPI-legacy.toml b/Source/WebCore/Configurations/AllowedSPI-legacy.toml
+index 70f3428084d66..45389a024addb 100644
+--- a/Source/WebCore/Configurations/AllowedSPI-legacy.toml
++++ b/Source/WebCore/Configurations/AllowedSPI-legacy.toml
+@@ -360,14 +360,9 @@ symbols = [
+     "GSFontInitialize",
+     "GSFontPurgeFontCache",
+     "GSKeyboardGetModifierState",
+-    "IOPMAssertionCreateWithDescription",
+-    "IOPMAssertionRelease",
+     "IOPSCopyPowerSourcesInfo",
+     "IOPSCopyPowerSourcesList",
+     "IOPSGetPowerSourceDescription",
+-    "IOSurfaceAcceleratorCreate",
+-    "IOSurfaceAcceleratorGetRunLoopSource",
+-    "IOSurfaceAcceleratorTransformSurface",
+     "MAAudibleMediaPrefCopyPreferDescriptiveVideo",
+     "MACaptionAppearanceCopyFontDescriptorWithStrokeForStyle",
+     "MAImageCaptioningCopyCaptionWithSource",
+diff --git a/Source/WebCore/Configurations/AllowedSPI.toml b/Source/WebCore/Configurations/AllowedSPI.toml
+index cc2f9ee0c8eea..ecaf4703a73dd 100644
+--- a/Source/WebCore/Configurations/AllowedSPI.toml
++++ b/Source/WebCore/Configurations/AllowedSPI.toml
+@@ -93,6 +93,26 @@ symbols = [
+     "DDURLTapAndHoldSchemes",
+ ]
+ 
++# Used to prevent display or system sleep (Screen Wake Lock, media capture).
++# Other browsers can do this with public API such as
++# UIApplication.idleTimerDisabled.
++[[not-web-essential]]
++request = "rdar://194457783"
++symbols = [
++    "IOPMAssertionCreateWithDescription",
++    "IOPMAssertionRelease",
++]
++
++# Used on iOS to convert back/forward navigation snapshots to a more compact
++# format. Other browsers can use public API such as VTPixelTransferSession.
++[[not-web-essential]]
++request = "rdar://194457788"
++symbols = [
++    "IOSurfaceAcceleratorCreate",
++    "IOSurfaceAcceleratorGetRunLoopSource",
++    "IOSurfaceAcceleratorTransformSurface",
++]
++
+ [[temporary-usage]]
+ request = "rdar://141698311"
+ cleanup = "rdar://157890302"
+diff --git a/Source/WebKit/Configurations/AllowedSPI-legacy.toml b/Source/WebKit/Configurations/AllowedSPI-legacy.toml
+index 9e21902dc5cad..1027e4c200d58 100644
+--- a/Source/WebKit/Configurations/AllowedSPI-legacy.toml
++++ b/Source/WebKit/Configurations/AllowedSPI-legacy.toml
+@@ -118,7 +118,6 @@ classes = [
+     "MPAVRoutingController",
+     "MPMediaControlsConfiguration",
+     "MPMediaControlsViewController",
+-    "NFHardwareManager",
+     "NSBlockInvocation",
+     "NSDistributedNotificationCenter",
+     "NSURLError",
+@@ -268,7 +267,6 @@ selectors = [
+     { name = "analysisButton", class = "?" },
+     { name = "annotationsForFieldName:", class = "?" },
+     { name = "appLinksWithURL:limit:error:", class = "?" },
+-    { name = "areFeaturesSupported:outError:", class = "?" },
+     { name = "areaOfInterestAtPoint:", class = "?" },
+     { name = "attributeWithDomain:name:", class = "?" },
+     { name = "autocorrectSpellingEnabled", class = "?" },
+@@ -281,7 +279,6 @@ selectors = [
+     { name = "cancelRequestID:", class = "?" },
+     { name = "checkString:range:types:languages:options:", class = "?" },
+     { name = "compositionSessionType", class = "?" },
+-    { name = "connectTag:", class = "?" },
+     { name = "contentsDirtyRect", class = "?" },
+     { name = "contextId", class = "?" },
+     { name = "createBagForSubProfile", class = "AMSUIEngagementTask" },
+@@ -293,7 +290,6 @@ selectors = [
+     { name = "defaultWorkspace", class = "?" },
+     { name = "deleteFromInputWithFlags:", class = "?" },
+     { name = "digits", class = "?" },
+-    { name = "disconnectTag", class = "?" },
+     { name = "displayConfiguration", class = "?" },
+     { name = "documentRect", class = "?" },
+     { name = "effectiveBoolValueForSetting:", class = "?" },
+@@ -473,15 +469,11 @@ selectors = [
+     { name = "setWritingDirection:", class = "?" },
+     { name = "sharedConnection", class = "?" },
+     { name = "sharedDatabaseContext", class = "?" },
+-    { name = "sharedHardwareManager", class = "?" },
+     { name = "sharedInputModeController", class = "?" },
+     { name = "shouldWrap", class = "?" },
+     { name = "showAnimated:allowDelay:", class = "?" },
+     { name = "showScrollIndicatorsForContentOffsetChanges:", class = "?" },
+     { name = "smartInsertDeleteIsEnabled", class = "?" },
+-    { name = "startPollingWithError:", class = "?" },
+-    { name = "startReaderSession:", class = "?" },
+-    { name = "stopPolling", class = "?" },
+     { name = "supportedRecognitionLanguages", class = "?" },
+     { name = "tableViewForColumn:", class = "?" },
+     { name = "targetApplicationProxy", class = "?" },
+@@ -491,7 +483,6 @@ selectors = [
+     { name = "textRectForContentRect:", class = "?" },
+     { name = "textViewDelegate", class = "?" },
+     { name = "traits", class = "?" },
+-    { name = "transceive:", class = "?" },
+     { name = "translateFrom:to:withCompletion:", class = "?" },
+     { name = "translateTo:withCompletion:", class = "?" },
+     { name = "updateForChangedSelection", class = "?" },
+@@ -532,29 +523,6 @@ symbols = [
+     "GSEventSetHardwareKeyboardAttachedWithCountryCodeAndType",
+     "GSInitialize",
+     "GSSystemRootDirectory",
+-    "IOHIDDeviceClose",
+-    "IOHIDDeviceOpen",
+-    "IOHIDDeviceRegisterInputReportCallback",
+-    "IOHIDDeviceScheduleWithRunLoop",
+-    "IOHIDDeviceSetReport",
+-    "IOHIDDeviceUnscheduleFromRunLoop",
+-    "IOHIDEventAppendEvent",
+-    "IOHIDEventCreateDigitizerEvent",
+-    "IOHIDEventCreateDigitizerFingerEvent",
+-    "IOHIDEventCreateVendorDefinedEvent",
+-    "IOHIDEventGetIntegerValue",
+-    "IOHIDEventGetType",
+-    "IOHIDEventSetFloatValue",
+-    "IOHIDEventSetIntegerValue",
+-    "IOHIDEventSystemClientCreate",
+-    "IOHIDManagerClose",
+-    "IOHIDManagerCreate",
+-    "IOHIDManagerOpen",
+-    "IOHIDManagerRegisterDeviceMatchingCallback",
+-    "IOHIDManagerRegisterDeviceRemovalCallback",
+-    "IOHIDManagerScheduleWithRunLoop",
+-    "IOHIDManagerSetDeviceMatching",
+-    "IOHIDManagerUnscheduleFromRunLoop",
+     "MTLSetShaderCachePath",
+     "NEHelperTrackerGetDisposition",
+     "SecAccessControlCopyData",
+diff --git a/Source/WebKit/Configurations/AllowedSPI.toml b/Source/WebKit/Configurations/AllowedSPI.toml
+index f29060cd9767b..18cef678de013 100644
+--- a/Source/WebKit/Configurations/AllowedSPI.toml
++++ b/Source/WebKit/Configurations/AllowedSPI.toml
+@@ -208,6 +208,57 @@ selectors = [
+     { name = "isURLFromAppleOwnedDomain:", class = "AKAuthorizationController" },
+ ]
+ 
++# Used by WebKit's own CTAP implementation to talk to USB and NFC security keys
++# for Web Authentication. Other browsers get Web Authentication, including
++# security keys, through public AuthenticationServices API.
++[[not-web-essential]]
++request = "rdar://194457585"
++classes = [
++    "NFHardwareManager",
++]
++selectors = [
++    { name = "areFeaturesSupported:outError:", class = "NFHardwareManager" },
++    { name = "connectTag:", class = "NFReaderSession" },
++    { name = "disconnectTag", class = "NFReaderSession" },
++    { name = "sharedHardwareManager", class = "NFHardwareManager" },
++    { name = "startPollingWithError:", class = "NFReaderSession" },
++    { name = "startReaderSession:", class = "NFHardwareManager" },
++    { name = "stopPolling", class = "NFReaderSession" },
++    { name = "transceive:", class = "NFReaderSession" },
++]
++symbols = [
++    "IOHIDDeviceClose",
++    "IOHIDDeviceOpen",
++    "IOHIDDeviceRegisterInputReportCallback",
++    "IOHIDDeviceScheduleWithRunLoop",
++    "IOHIDDeviceSetReport",
++    "IOHIDDeviceUnscheduleFromRunLoop",
++    "IOHIDManagerClose",
++    "IOHIDManagerCreate",
++    "IOHIDManagerOpen",
++    "IOHIDManagerRegisterDeviceMatchingCallback",
++    "IOHIDManagerRegisterDeviceRemovalCallback",
++    "IOHIDManagerScheduleWithRunLoop",
++    "IOHIDManagerSetDeviceMatching",
++    "IOHIDManagerUnscheduleFromRunLoop",
++]
++
++# Used to synthesize touch events for WebDriver automation and tests. Other
++# browsers can inject input into their own event handling instead.
++[[not-web-essential]]
++request = "rdar://194457590"
++symbols = [
++    "IOHIDEventAppendEvent",
++    "IOHIDEventCreateDigitizerEvent",
++    "IOHIDEventCreateDigitizerFingerEvent",
++    "IOHIDEventCreateVendorDefinedEvent",
++    "IOHIDEventGetIntegerValue",
++    "IOHIDEventGetType",
++    "IOHIDEventSetFloatValue",
++    "IOHIDEventSetIntegerValue",
++    "IOHIDEventSystemClientCreate",
++]
++
+ # Added in rdar://112101742.
+ [[equivalent-api]]
+ request = "rdar://157876115"

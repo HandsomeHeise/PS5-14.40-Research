@@ -1,0 +1,1006 @@
+From 0e47567708cc76f86a6e87335bb48e36a954f43a Mon Sep 17 00:00:00 2001
+From: Anthony Tarbinian <a_tarbinian@apple.com>
+Date: Sat, 31 Oct 2026 11:39:39 -0700
+Subject: [PATCH] [Site Isolation] Preserve about:blank inherited origin on
+ history back/forward https://bugs.webkit.org/show_bug.cgi?id=318255
+ rdar://181053307
+
+Reviewed by Sihui Liu.
+
+imported/w3c/web-platform-tests/content-security-policy/inheritance/history.sub.html fails
+with site isolation enabled, and crashes in debug builds.
+
+An about:blank document inherits its origin from the initiator of the navigation that
+navigated it to about:blank. When a frame later traverses history back to about:blank, the
+document should be restored with the origin it originally inherited. The same applies to
+about:srcdoc as well.
+
+With site isolation, WebProcessPool::processForNavigationInternal picks the process for
+about:blank and about:srcdoc from navigation.originatingFrameInfo(). When a frame goes
+back or forward to an about:blank entry, originatingFrameInfo() is that frame itself,
+which is still showing the cross-site page it's leaving. So the about:blank was put in
+that page's process instead of the process of the frame it originally got its origin from,
+and the opener in the test could no longer access it.
+
+This patch has the UI process record, on the history entry, the site of the process the
+document committed in, and uses it to pick the process on a traversal.
+
+WebPageProxy::didCommitLoadForFrame records the site an about:blank or about:srcdoc
+document committed in on the frame's FrameState in the current back/forward entry. For a
+frame in a dedicated process that is the site of its process, so nothing comes from the web
+content process. The shared process has no site of its own, so there it is the site of the
+navigation's initiator, but only if the browsing context group maps that site to the shared
+process, so a web content process that misreports the initiator cannot direct a later
+traversal into another process. It does not record on a back/forward load, or on a reload,
+whose initiator is the about:blank itself, so the site recorded when the about:blank
+document was first created is kept.
+
+The site is stored in FrameState so it is available for main frames and for subframes.
+Only the UI process sets it: it is not serialized, FrameState::copy() keeps it, and
+FrameState::replacePayloadFrom() leaves it alone when the web content process updates the
+entry.
+
+For a traversal to an about:blank or about:srcdoc entry,
+WebPageProxy::receivedNavigationActionPolicyDecision reads the site recorded on the target
+entry. It passes it to WebProcessPool::processForNavigation, which returns the process the
+browsing context group has for that site, and to
+WebPageProxy::continueNavigationInNewProcess. continueNavigationInNewProcess uses the
+recorded site as the site the frame is registered under and as the effective site of the
+provisional frame, but only if the navigation continues in that site's process. If an
+earlier step picked another process, the previous behavior is kept and the initiator's
+origin is used. receivedNavigationActionPolicyDecision keeps the recorded site's
+FrameProcess alive until continueNavigationInNewProcess, so the process chosen for the
+traversal is still registered for that site when the frame is placed in it.
+
+This depends on 320471@main, which fixed a crash this test also hit, where concurrent
+navigations to the same site could each create a process for that site.
+
+Traversals that only navigate a subframe use the same path. One subframe case still
+doesn't work: when a parent navigates its cross-site iframe to about:blank, that
+about:blank is misclassified as the iframe's initial about:blank in the parent's process,
+so its history entry is replaced or skipped before it can be traversed. That is tracked
+separately by webkit.org/b/327859, and is why
+imported/w3c/web-platform-tests/content-security-policy/inheritance/history-iframe.sub.html
+still fails with site isolation enabled.
+
+The layout test opens a cross-site popup, has the opener navigate it to about:blank,
+then navigates it cross-site and goes back. It checks that the restored about:blank
+has the opener's origin again. The API tests check which process the frame ends up in:
+- AboutBlankPopupGoBackReturnsToInitiatorProcess: a popup that its opener navigated
+  to about:blank returns to the opener's process.
+- SelfInitiatedAboutBlankPopupGoBackReturnsToInitiatorProcess: a popup that navigated
+  itself to about:blank returns to its own original process, not the opener's.
+- SelfInitiatedAboutBlankIframeHistoryBackReturnsToInitiatorProcess: an iframe that
+  navigated itself to about:blank returns to its own original process when only the
+  iframe goes back.
+- SelfInitiatedAboutBlankIframeHistoryBackStaysInCurrentProcessWhenInitiatorProcessIsGone:
+  when no process is left for the site the about:blank committed in, the iframe stays in
+  its current process.
+- SelfInitiatedAboutBlankIframeHistoryBackAfterReloadReturnsToInitiatorProcess: the
+  same traversal still returns to the original process after the about:blank reloads.
+- SelfInitiatedAboutBlankIframeHistoryBackReturnsToSharedProcess: with the shared
+  process enabled, an iframe in it returns to the shared process.
+- SrcdocIframeHistoryBackReturnsToMainFrameProcess: an about:srcdoc iframe that navigated
+  itself cross-site returns to the main frame's process.
+
+Tests: Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm
+       http/tests/site-isolation/history/about-blank-history-back-preserves-inherited-origin.html
+
+* LayoutTests/http/tests/site-isolation/history/about-blank-history-back-preserves-inherited-origin-expected.txt: Added.
+* LayoutTests/http/tests/site-isolation/history/about-blank-history-back-preserves-inherited-origin.html: Added.
+* LayoutTests/http/tests/site-isolation/resources/history-back-when-asked.html: Added.
+* LayoutTests/platform/ios-site-isolation/TestExpectations:
+* LayoutTests/platform/mac-site-isolation/TestExpectations:
+* Source/WebKit/Shared/SessionState.cpp:
+(WebKit::FrameState::FrameState):
+(WebKit::FrameState::copy):
+(WebKit::FrameState::replacePayloadFrom):
+* Source/WebKit/Shared/SessionState.h:
+* Source/WebKit/Shared/SessionState.serialization.in:
+* Source/WebKit/UIProcess/WebFrameProxy.cpp:
+(WebKit::WebFrameProxy::prepareForProvisionalLoadInProcess):
+* Source/WebKit/UIProcess/WebFrameProxy.h:
+* Source/WebKit/UIProcess/WebPageProxy.cpp:
+(WebKit::backForwardInheritedSiteForNavigation):
+(WebKit::WebPageProxy::receivedNavigationActionPolicyDecision):
+(WebKit::WebPageProxy::continueNavigationInNewProcess):
+(WebKit::WebPageProxy::didCommitLoadForFrame):
+(WebKit::WebPageProxy::performProcessSwapForNavigationResponse):
+(WebKit::WebPageProxy::triggerProcessSwapForDocumentIsolationPolicy):
+* Source/WebKit/UIProcess/WebPageProxy.h:
+* Source/WebKit/UIProcess/WebProcessPool.cpp:
+(WebKit::WebProcessPool::processForNavigation):
+(WebKit::WebProcessPool::processForNavigationInternal):
+* Source/WebKit/UIProcess/WebProcessPool.h:
+* Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm:
+(TestWebKitAPI::TEST(SiteIsolation, AboutBlankPopupGoBackReturnsToInitiatorProcess)):
+(TestWebKitAPI::TEST(SiteIsolation, SelfInitiatedAboutBlankPopupGoBackReturnsToInitiatorProcess)):
+(TestWebKitAPI::waitUntilFirstChildFrameEvaluatesToTrue):
+(TestWebKitAPI::waitForFirstChildFrameToLoadAboutBlank):
+(TestWebKitAPI::TEST(SiteIsolation, SelfInitiatedAboutBlankIframeHistoryBackReturnsToInitiatorProcess)):
+(TestWebKitAPI::TEST(SiteIsolation, SelfInitiatedAboutBlankIframeHistoryBackAfterReloadReturnsToInitiatorProcess)):
+(TestWebKitAPI::TEST(SiteIsolation, SelfInitiatedAboutBlankIframeHistoryBackStaysInCurrentProcessWhenInitiatorProcessIsGone)):
+(TestWebKitAPI::TEST(SiteIsolation, SelfInitiatedAboutBlankIframeHistoryBackReturnsToSharedProcess)):
+(TestWebKitAPI::TEST(SiteIsolation, SrcdocIframeHistoryBackReturnsToMainFrameProcess)):
+
+Canonical link: https://commits.webkit.org/325382@main
+---
+ ...ck-preserves-inherited-origin-expected.txt |  18 ++
+ ...story-back-preserves-inherited-origin.html | 102 +++++++
+ .../resources/history-back-when-asked.html    |  14 +
+ .../ios-site-isolation/TestExpectations       |   1 -
+ .../mac-site-isolation/TestExpectations       |   1 -
+ Source/WebKit/Shared/SessionState.cpp         |   7 +-
+ Source/WebKit/Shared/SessionState.h           |   4 +-
+ .../Shared/SessionState.serialization.in      |   1 +
+ Source/WebKit/UIProcess/WebFrameProxy.cpp     |   8 +-
+ Source/WebKit/UIProcess/WebFrameProxy.h       |   3 +-
+ Source/WebKit/UIProcess/WebPageProxy.cpp      |  84 +++++-
+ Source/WebKit/UIProcess/WebPageProxy.h        |   2 +-
+ Source/WebKit/UIProcess/WebProcessPool.cpp    |  11 +-
+ Source/WebKit/UIProcess/WebProcessPool.h      |   4 +-
+ .../Tests/WebKit/WKWebView/SiteIsolation.mm   | 252 ++++++++++++++++++
+ 15 files changed, 483 insertions(+), 29 deletions(-)
+ create mode 100644 LayoutTests/http/tests/site-isolation/history/about-blank-history-back-preserves-inherited-origin-expected.txt
+ create mode 100644 LayoutTests/http/tests/site-isolation/history/about-blank-history-back-preserves-inherited-origin.html
+ create mode 100644 LayoutTests/http/tests/site-isolation/resources/history-back-when-asked.html
+
+diff --git a/LayoutTests/http/tests/site-isolation/history/about-blank-history-back-preserves-inherited-origin-expected.txt b/LayoutTests/http/tests/site-isolation/history/about-blank-history-back-preserves-inherited-origin-expected.txt
+new file mode 100644
+index 0000000000000..df2c33d2fe37d
+--- /dev/null
++++ b/LayoutTests/http/tests/site-isolation/history/about-blank-history-back-preserves-inherited-origin-expected.txt
+@@ -0,0 +1,18 @@
++A popup that its opener navigates to about:blank inherits the opener's origin, because the opener initiated the navigation. The opener can only modify the popup's DOM while the two are same-origin, so this checks that the about:blank still has the opener's origin after the popup goes back to it from a cross-site document.
++
++On success, you will see a series of "PASS" messages, followed by "TEST COMPLETE".
++
++
++PASS popupShowsLoadedAboutBlank() became true
++PASS popupHistoryLengthAfterAboutBlank is 2
++PASS openerCanModifyInheritedAboutBlank is true
++PASS popup.origin is window.origin
++PASS popupHistoryLengthAfterCrossSiteNavigation is 3
++PASS openerCanModifyCrossSitePopup is false
++PASS popupShowsLoadedAboutBlank() became true
++PASS openerCanModifyAboutBlankRestoredFromHistory is true
++PASS popup.origin is window.origin
++PASS successfullyParsed is true
++
++TEST COMPLETE
++
+diff --git a/LayoutTests/http/tests/site-isolation/history/about-blank-history-back-preserves-inherited-origin.html b/LayoutTests/http/tests/site-isolation/history/about-blank-history-back-preserves-inherited-origin.html
+new file mode 100644
+index 0000000000000..aae5aa76058b5
+--- /dev/null
++++ b/LayoutTests/http/tests/site-isolation/history/about-blank-history-back-preserves-inherited-origin.html
+@@ -0,0 +1,102 @@
++<!-- webkit-test-runner [ SiteIsolationEnabled=true UsesBackForwardCache=false ] -->
++<!DOCTYPE html>
++<html>
++<head>
++<script src="/js-test-resources/js-test.js"></script>
++</head>
++<body>
++<script>
++// main frame (opener) <- this file, hosted at 127.0.0.1
++//    |
++//    | window.open() to a cross-site page, then this frame navigates the popup to about:blank. Because
++//    this frame initiated that navigation, the about:blank inherits this frame's origin (127.0.0.1)
++//    and has to move from the cross-site process into this frame's process.
++//
++// The popup then navigates cross-site to localhost, which moves it to another process, and is asked
++// to go back. Restoring the about:blank entry has to restore the origin it originally inherited (127.0.0.1)
++//
++// From HTML Spec: browsing the Web, section 7.4.2.2, Item 23, sub-item 5:
++// https://html.spec.whatwg.org/multipage/browsing-the-web.html#beginning-navigation
++//
++// If url matches about:blank or is about:srcdoc, then:
++//     Set documentState's origin to initiatorOriginSnapshot.
++
++description("A popup that its opener navigates to about:blank inherits the opener's origin, because the opener initiated the navigation. The opener can only modify the popup's DOM while the two are same-origin, so this checks that the about:blank still has the opener's origin after the popup goes back to it from a cross-site document.");
++jsTestIsAsync = true;
++
++const crossSiteInitialURL = "http://localhost:8000/site-isolation/resources/post-message-to-opener.html";
++const crossSiteURL = "http://localhost:8000/site-isolation/resources/history-back-when-asked.html";
++
++let popup;
++let popupHistoryLengthAfterAboutBlank;
++let popupHistoryLengthAfterCrossSiteNavigation;
++let openerCanModifyInheritedAboutBlank;
++let openerCanModifyCrossSitePopup;
++let openerCanModifyAboutBlankRestoredFromHistory;
++
++function openerCanModifyPopupDOM()
++{
++    try {
++        popup.document.body.setAttribute("data-modified-by-opener", "yes");
++        return popup.document.body.getAttribute("data-modified-by-opener") === "yes";
++    } catch (e) {
++        return false;
++    }
++}
++
++// An about:blank runs no script and is cross-origin to the opener until it commits, so there is no event the opener can
++// wait for. shouldBecomeEqual() polls until the popup has loaded about:blank, or the test times out.
++function popupShowsLoadedAboutBlank()
++{
++    try {
++        return popup.location.href === "about:blank" && popup.document.readyState === "complete";
++    } catch (e) {
++        return false;
++    }
++}
++
++function messageMatching(predicate)
++{
++    return new Promise((resolve) => {
++        window.addEventListener("message", function handler(event) {
++            if (event.data && predicate(event.data)) {
++                window.removeEventListener("message", handler);
++                resolve(event.data);
++            }
++        });
++    });
++}
++
++(async () => {
++    let firstPageReady = messageMatching(data => data === "initial ping");
++    popup = window.open(crossSiteInitialURL);
++    await firstPageReady;
++
++    // Navigating a document that hasn't completely loaded replaces its history entry, so wait for the about:blank to load.
++    popup.location = "about:blank";
++    await shouldBecomeEqual("popupShowsLoadedAboutBlank()", "true");
++    openerCanModifyInheritedAboutBlank = openerCanModifyPopupDOM();
++    popupHistoryLengthAfterAboutBlank = popup.history.length;
++    shouldBe("popupHistoryLengthAfterAboutBlank", "2");
++    shouldBeTrue("openerCanModifyInheritedAboutBlank");
++    shouldBe("popup.origin", "window.origin");
++
++    let crossSiteReady = messageMatching(data => data.type === "ready");
++    popup.location = crossSiteURL;
++    popupHistoryLengthAfterCrossSiteNavigation = (await crossSiteReady).historyLength;
++    shouldBe("popupHistoryLengthAfterCrossSiteNavigation", "3");
++    openerCanModifyCrossSitePopup = openerCanModifyPopupDOM();
++    shouldBeFalse("openerCanModifyCrossSitePopup");
++
++    popup.postMessage("go-back", "*");
++    await shouldBecomeEqual("popupShowsLoadedAboutBlank()", "true");
++    openerCanModifyAboutBlankRestoredFromHistory = openerCanModifyPopupDOM();
++    shouldBeTrue("openerCanModifyAboutBlankRestoredFromHistory");
++    shouldBe("popup.origin", "window.origin");
++
++    popup.close();
++    finishJSTest();
++})();
++</script>
++</body>
++</html>
+diff --git a/LayoutTests/http/tests/site-isolation/resources/history-back-when-asked.html b/LayoutTests/http/tests/site-isolation/resources/history-back-when-asked.html
+new file mode 100644
+index 0000000000000..1dc9f5184c5ab
+--- /dev/null
++++ b/LayoutTests/http/tests/site-isolation/resources/history-back-when-asked.html
+@@ -0,0 +1,14 @@
++<!DOCTYPE html>
++<!-- Goes back on request rather than immediately, so the test can verify which process this
++     document committed in before the traversal happens. Cross-origin to the opener, so the request
++     arrives over postMessage: the opener cannot touch this frame's history object. -->
++<script>
++addEventListener("message", (event) => {
++    if (event.data === "go-back")
++        history.back();
++});
++
++if (window.opener)
++    window.opener.postMessage({ type: "ready", historyLength: history.length }, "*");
++</script>
++<body>history-back-when-asked</body>
+diff --git a/LayoutTests/platform/ios-site-isolation/TestExpectations b/LayoutTests/platform/ios-site-isolation/TestExpectations
+index 63ce26b0733be..f3cf2d7840a26 100644
+--- a/LayoutTests/platform/ios-site-isolation/TestExpectations
++++ b/LayoutTests/platform/ios-site-isolation/TestExpectations
+@@ -28,7 +28,6 @@ imported/w3c/web-platform-tests/html/interaction/focus/focus-input-type-switch.h
+ imported/w3c/web-platform-tests/html/semantics/interactive-elements/the-details-element/details-toggle-source.html [ Failure ]
+ imported/w3c/web-platform-tests/webcodecs/videoFrame-serialization.crossAgentCluster.https.html [ Failure ]
+ media/audio-play-with-video-element-interrupted.html [ Pass Failure Timeout ]
+-imported/w3c/web-platform-tests/content-security-policy/inheritance/history.sub.html [ Failure ]
+ webkit.org/b/327859 imported/w3c/web-platform-tests/content-security-policy/inheritance/history-iframe.sub.html [ Failure ]
+ imported/w3c/web-platform-tests/webrtc/RTCPeerConnection-getStats.https.html?rest [ Pass Failure ]
+ imported/w3c/web-platform-tests/webrtc/RTCRtpReceiver-getSynchronizationSources.https.html [ Pass Failure ]
+diff --git a/LayoutTests/platform/mac-site-isolation/TestExpectations b/LayoutTests/platform/mac-site-isolation/TestExpectations
+index 1b655c53e7825..3e9e8459abc6b 100644
+--- a/LayoutTests/platform/mac-site-isolation/TestExpectations
++++ b/LayoutTests/platform/mac-site-isolation/TestExpectations
+@@ -55,7 +55,6 @@ http/tests/storageAccess/grant-storage-access-under-opener-at-popup-user-gesture
+ http/tests/storageAccess/grant-storage-access-under-opener-at-popup-user-gesture.https.html [ Failure ]
+ http/wpt/webrtc/third-party-frame-ice-candidate-filtering.html [ Failure ]
+ imported/w3c/web-platform-tests/cookies/partitioned-cookies/partitioned-cookies.tentative.https.html [ Failure ]
+-imported/w3c/web-platform-tests/content-security-policy/inheritance/history.sub.html [ Failure ]
+ webkit.org/b/327859 imported/w3c/web-platform-tests/content-security-policy/inheritance/history-iframe.sub.html [ Failure ]
+ imported/w3c/web-platform-tests/html/semantics/embedded-content/media-elements/event_pause_noautoplay.html [ Pass Failure ]
+ imported/w3c/web-platform-tests/html/semantics/embedded-content/media-elements/event_play_noautoplay.html [ Pass Failure ]
+diff --git a/Source/WebKit/Shared/SessionState.cpp b/Source/WebKit/Shared/SessionState.cpp
+index 33cc90994ec6d..2198b8e019bc4 100644
+--- a/Source/WebKit/Shared/SessionState.cpp
++++ b/Source/WebKit/Shared/SessionState.cpp
+@@ -85,7 +85,7 @@ FrameState::FrameState(String&& urlString, String&& originalURLString, String&&
+ {
+ }
+ 
+-FrameState::FrameState(const String& urlString, const String& originalURLString, const String& referrer, const AtomString& target, std::optional<WebCore::FrameIdentifier> frameID, const std::optional<Vector<uint8_t>>& stateObjectData, int64_t documentSequenceNumber, int64_t itemSequenceNumber, std::optional<WTF::UUID> navigationAPIKey, WebCore::IntPoint scrollPosition, bool shouldRestoreScrollPosition, float pageScaleFactor, const std::optional<HTTPBody>& httpBody, std::optional<WebCore::BackForwardItemIdentifier> itemID, std::optional<WebCore::BackForwardFrameItemIdentifier> frameItemID, const String& title, WebCore::ShouldOpenExternalURLsPolicy shouldOpenExternalURLsPolicy, RefPtr<WebCore::SerializedScriptValue>&& sessionStateObject, bool wasCreatedByJSWithoutUserInteraction, bool wasRestoredFromSession, WebCore::IsInitialAboutBlank isInitialAboutBlank, const std::optional<WebCore::PolicyContainer>& policyContainer,
++FrameState::FrameState(const String& urlString, const String& originalURLString, const String& referrer, const AtomString& target, std::optional<WebCore::FrameIdentifier> frameID, const std::optional<Vector<uint8_t>>& stateObjectData, int64_t documentSequenceNumber, int64_t itemSequenceNumber, std::optional<WTF::UUID> navigationAPIKey, WebCore::IntPoint scrollPosition, bool shouldRestoreScrollPosition, float pageScaleFactor, const std::optional<HTTPBody>& httpBody, std::optional<WebCore::BackForwardItemIdentifier> itemID, std::optional<WebCore::BackForwardFrameItemIdentifier> frameItemID, const String& title, WebCore::ShouldOpenExternalURLsPolicy shouldOpenExternalURLsPolicy, RefPtr<WebCore::SerializedScriptValue>&& sessionStateObject, bool wasCreatedByJSWithoutUserInteraction, bool wasRestoredFromSession, WebCore::IsInitialAboutBlank isInitialAboutBlank, const std::optional<WebCore::PolicyContainer>& policyContainer, const std::optional<WebCore::Site>& inheritedSite,
+ #if PLATFORM(IOS_FAMILY)
+     WebCore::FloatRect exposedContentRect, WebCore::IntRect unobscuredContentRect, WebCore::FloatSize minimumLayoutSizeInScrollViewCoordinates, WebCore::IntSize contentSize, bool scaleIsInitial, WebCore::FloatBoxExtent obscuredInsets,
+ #endif
+@@ -113,6 +113,7 @@ FrameState::FrameState(const String& urlString, const String& originalURLString,
+     , wasRestoredFromSession(wasRestoredFromSession)
+     , isInitialAboutBlank(isInitialAboutBlank)
+     , policyContainer(policyContainer)
++    , inheritedSite(inheritedSite)
+ #if PLATFORM(IOS_FAMILY)
+     , exposedContentRect(exposedContentRect)
+     , unobscuredContentRect(unobscuredContentRect)
+@@ -151,6 +152,7 @@ Ref<FrameState> FrameState::copy()
+         wasRestoredFromSession,
+         isInitialAboutBlank,
+         policyContainer,
++        inheritedSite,
+ #if PLATFORM(IOS_FAMILY)
+         exposedContentRect,
+         unobscuredContentRect,
+@@ -169,7 +171,8 @@ void FrameState::replacePayloadFrom(Ref<FrameState>&& other)
+     // frameItemID and itemID are the position of this FrameState in the BF list tree
+     // owned by the surrounding WebBackForwardListFrameItem and are fixed at construction.
+     // children is the parallel data path of WebBackForwardListFrameItem::m_children and
+-    // is maintained there. Neither is affected by a payload replacement.
++    // is maintained there. Neither is affected by a payload replacement. inheritedSite is
++    // set by the UI process, so it is not part of the payload either.
+     urlString = WTF::move(other->urlString);
+     originalURLString = WTF::move(other->originalURLString);
+     referrer = WTF::move(other->referrer);
+diff --git a/Source/WebKit/Shared/SessionState.h b/Source/WebKit/Shared/SessionState.h
+index 316683b7e048b..5e1a9aa097b72 100644
+--- a/Source/WebKit/Shared/SessionState.h
++++ b/Source/WebKit/Shared/SessionState.h
+@@ -33,6 +33,7 @@
+ #include <WebCore/FrameLoaderTypes.h>
+ #include <WebCore/IntRect.h>
+ #include <WebCore/PolicyContainer.h>
++#include <WebCore/Site.h>
+ #include <wtf/ArgumentCoder.h>
+ #include <wtf/RefCounted.h>
+ #include <wtf/RunLoop.h>
+@@ -119,6 +120,7 @@ class FrameState : public RefCounted<FrameState> {
+     bool wasRestoredFromSession { false };
+     WebCore::IsInitialAboutBlank isInitialAboutBlank { WebCore::IsInitialAboutBlank::No };
+     std::optional<WebCore::PolicyContainer> policyContainer;
++    std::optional<WebCore::Site> inheritedSite;
+ 
+     // FIXME: These should not be per frame.
+ #if PLATFORM(IOS_FAMILY)
+@@ -145,7 +147,7 @@ class FrameState : public RefCounted<FrameState> {
+         Vector<Ref<FrameState>>&& children, Vector<AtomString>&& documentState
+     );
+ 
+-    FrameState(const String& urlString, const String& originalURLString, const String& referrer, const AtomString& target, std::optional<WebCore::FrameIdentifier>, const std::optional<Vector<uint8_t>>& stateObjectData, int64_t documentSequenceNumber, int64_t itemSequenceNumber, std::optional<WTF::UUID> navigationAPIKey, WebCore::IntPoint scrollPosition, bool shouldRestoreScrollPosition, float pageScaleFactor, const std::optional<HTTPBody>&, std::optional<WebCore::BackForwardItemIdentifier>, std::optional<WebCore::BackForwardFrameItemIdentifier>, const String& title, WebCore::ShouldOpenExternalURLsPolicy, RefPtr<WebCore::SerializedScriptValue>&& sessionStateObject, bool wasCreatedByJSWithoutUserInteraction, bool wasRestoredFromSession, WebCore::IsInitialAboutBlank, const std::optional<WebCore::PolicyContainer>&,
++    FrameState(const String& urlString, const String& originalURLString, const String& referrer, const AtomString& target, std::optional<WebCore::FrameIdentifier>, const std::optional<Vector<uint8_t>>& stateObjectData, int64_t documentSequenceNumber, int64_t itemSequenceNumber, std::optional<WTF::UUID> navigationAPIKey, WebCore::IntPoint scrollPosition, bool shouldRestoreScrollPosition, float pageScaleFactor, const std::optional<HTTPBody>&, std::optional<WebCore::BackForwardItemIdentifier>, std::optional<WebCore::BackForwardFrameItemIdentifier>, const String& title, WebCore::ShouldOpenExternalURLsPolicy, RefPtr<WebCore::SerializedScriptValue>&& sessionStateObject, bool wasCreatedByJSWithoutUserInteraction, bool wasRestoredFromSession, WebCore::IsInitialAboutBlank, const std::optional<WebCore::PolicyContainer>&, const std::optional<WebCore::Site>& inheritedSite,
+ #if PLATFORM(IOS_FAMILY)
+         WebCore::FloatRect exposedContentRect, WebCore::IntRect unobscuredContentRect, WebCore::FloatSize minimumLayoutSizeInScrollViewCoordinates, WebCore::IntSize contentSize, bool scaleIsInitial, WebCore::FloatBoxExtent obscuredInsets,
+ #endif
+diff --git a/Source/WebKit/Shared/SessionState.serialization.in b/Source/WebKit/Shared/SessionState.serialization.in
+index 5a227c2d78b8b..32d417a6fb086 100644
+--- a/Source/WebKit/Shared/SessionState.serialization.in
++++ b/Source/WebKit/Shared/SessionState.serialization.in
+@@ -66,6 +66,7 @@ header: "SessionState.h"
+     bool wasRestoredFromSession;
+     WebCore::IsInitialAboutBlank isInitialAboutBlank;
+     std::optional<WebCore::PolicyContainer> policyContainer;
++    [NotSerialized] std::optional<WebCore::Site> inheritedSite;
+ 
+ #if PLATFORM(IOS_FAMILY)
+     WebCore::FloatRect exposedContentRect;
+diff --git a/Source/WebKit/UIProcess/WebFrameProxy.cpp b/Source/WebKit/UIProcess/WebFrameProxy.cpp
+index 64004cbcce63a..5fc333d6f8cf7 100644
+--- a/Source/WebKit/UIProcess/WebFrameProxy.cpp
++++ b/Source/WebKit/UIProcess/WebFrameProxy.cpp
+@@ -651,7 +651,7 @@ void WebFrameProxy::didCreateSubframe(WebCore::FrameIdentifier frameID, String&&
+ #endif
+ }
+ 
+-void WebFrameProxy::prepareForProvisionalLoadInProcess(WebProcessProxy& process, API::Navigation& navigation, BrowsingContextGroup& group, std::optional<SecurityOriginData> effectiveOrigin, CompletionHandler<void(std::optional<WebCore::PageIdentifier>)>&& completionHandler)
++void WebFrameProxy::prepareForProvisionalLoadInProcess(WebProcessProxy& process, API::Navigation& navigation, BrowsingContextGroup& group, std::optional<Site> effectiveSite, CompletionHandler<void(std::optional<WebCore::PageIdentifier>)>&& completionHandler)
+ {
+     if (isMainFrame())
+         return completionHandler(*webPageIDInCurrentProcess());
+@@ -662,7 +662,7 @@ void WebFrameProxy::prepareForProvisionalLoadInProcess(WebProcessProxy& process,
+         return completionHandler(*webPageIDInCurrentProcess());
+     }
+ 
+-    Site site = effectiveOrigin ? Site { *effectiveOrigin } : Site { navigation.currentRequest().url() };
++    Site site = effectiveSite ? *effectiveSite : Site { navigation.currentRequest().url() };
+     // A document without a site, such as a data: URL document, joins the process's site.
+     if (auto& processSite = process.site(); site.isEmpty() && processSite)
+         site = *processSite;
+@@ -677,9 +677,9 @@ void WebFrameProxy::prepareForProvisionalLoadInProcess(WebProcessProxy& process,
+     Site mainFrameSite(page->mainFrame()->url());
+     auto mainFrameDomain = WebCore::RegistrableDomain { protect(page->mainFrame())->securityOrigin()->data() };
+ 
+-    // If we have an effectiveOrigin, it means we are loading about:blank which doesn't have any resources
++    // If we have an effectiveSite, it means we are loading about:blank which doesn't have any resources
+     // to load can commit it's provisional frame immediately
+-    CommitTiming commitTiming = effectiveOrigin ? CommitTiming::Immediately : CommitTiming::WaitForLoad;
++    CommitTiming commitTiming = effectiveSite ? CommitTiming::Immediately : CommitTiming::WaitForLoad;
+ 
+     m_provisionalFrame = nullptr;
+     m_provisionalFrame = adoptRef(*new ProvisionalFrameProxy(*this, group.ensureProcessForSite(site, mainFrameSite, process, protect(page->preferences())), commitTiming, navigation.navigationID()));
+diff --git a/Source/WebKit/UIProcess/WebFrameProxy.h b/Source/WebKit/UIProcess/WebFrameProxy.h
+index 99dbf2b8cb12e..d228916319863 100644
+--- a/Source/WebKit/UIProcess/WebFrameProxy.h
++++ b/Source/WebKit/UIProcess/WebFrameProxy.h
+@@ -72,6 +72,7 @@ class FrameTreeSyncData;
+ class ResourceRequest;
+ class SecurityOrigin;
+ class ShareableBitmapHandle;
++class Site;
+ class TextIndicator;
+ 
+ struct FocusEventData;
+@@ -242,7 +243,7 @@ class WebFrameProxy : public API::ObjectImpl<API::Object::Type::Frame>, public I
+     Vector<Ref<WebFrameProxy>> takeChildFrames();
+     void adoptChildFrames(Vector<Ref<WebFrameProxy>>&&);
+     ProcessID LEGACY_NODELETE processID() const;
+-    void prepareForProvisionalLoadInProcess(WebProcessProxy&, API::Navigation&, BrowsingContextGroup&, std::optional<WebCore::SecurityOriginData>, CompletionHandler<void(std::optional<WebCore::PageIdentifier>)>&&);
++    void prepareForProvisionalLoadInProcess(WebProcessProxy&, API::Navigation&, BrowsingContextGroup&, std::optional<WebCore::Site>, CompletionHandler<void(std::optional<WebCore::PageIdentifier>)>&&);
+ 
+     void commitProvisionalFrame(IPC::Connection&, WebCore::FrameIdentifier, FrameInfoData&&, WebCore::ResourceRequest&&, std::optional<WebCore::NavigationIdentifier>, String&& mimeType, bool frameHasCustomContentProvider, WebCore::FrameLoadType, bool hasCertificateInfo, bool usedLegacyTLS, bool privateRelayed, String&& proxyName, WebCore::ResourceResponseSource, bool containsPluginDocument, WebCore::HasInsecureContent, WebCore::MouseEventPolicy, WebCore::DocumentSecurityPolicy&&, HashSet<WebCore::SecurityOriginData>&& cspOriginsThatUpgradeInsecureNavigations, const UserData&, WebCore::RestoredFromBackForwardCache, RefPtr<FrameState>&& redirectReplaceFrameState);
+ 
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
+index 21a44c3b4da85..5141afd2a0e49 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.cpp
++++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
+@@ -6211,6 +6211,24 @@ Ref<BrowsingContextGroup> WebPageProxy::browsingContextGroupForCommittingNavigat
+     return m_browsingContextGroup;
+ }
+ 
++static std::optional<Site> backForwardInheritedSiteForNavigation(const API::Navigation& navigation, const WebFrameProxy& frame)
++{
++    auto& url = navigation.currentRequest().url();
++    if (!navigation.backForwardFrameLoadType() || (!url.isAboutBlank() && !url.isAboutSrcDoc()))
++        return std::nullopt;
++
++    // A main frame traversal loads the whole target entry. Only a child frame's traversal gets its own state attached to
++    // the navigation, see frameStateForBackForwardChildFrame().
++    RefPtr frameState = [&] -> RefPtr<const FrameState> {
++        if (frame.isMainFrame()) {
++            RefPtr targetItem = navigation.targetItem();
++            return targetItem ? &targetItem->mainFrameState() : nullptr;
++        }
++        return navigation.backForwardFrameState();
++    }();
++    return frameState ? frameState->inheritedSite : std::nullopt;
++}
++
+ void WebPageProxy::receivedNavigationActionPolicyDecision(WebProcessProxy& processInitiatingNavigation, PolicyAction policyAction, API::Navigation& navigation, Ref<API::NavigationAction>&& navigationAction, ProcessSwapRequestedByClient processSwapRequestedByClient, WebFrameProxy& frame, const FrameInfoData& frameInfo, WasNavigationIntercepted wasNavigationIntercepted, std::optional<PolicyDecisionConsoleMessage>&& message, CompletionHandler<void(PolicyDecision&&)>&& completionHandler)
+ {
+     WEBPAGEPROXY_RELEASE_LOG(Loading, "receivedNavigationActionPolicyDecision: frameID=%" PRIu64 ", isMainFrame=%d, navigationID=%" PRIu64 ", policyAction=%" PUBLIC_LOG_STRING, frame.frameID().toUInt64(), frame.isMainFrame(), navigation.navigationID().object().toUInt64(), toString(policyAction).characters());
+@@ -6383,6 +6401,7 @@ void WebPageProxy::receivedNavigationActionPolicyDecision(WebProcessProxy& proce
+ 
+     Site site { navigation.currentRequest().url() };
+     Site mainFrameSite = frame.isMainFrame() ? site : Site { pageLoadState().activeURL() };
++    auto backForwardInheritedSite = preferences->siteIsolationEnabled() ? backForwardInheritedSiteForNavigation(navigation, frame) : std::nullopt;
+     auto continueWithAllowedProcessForNavigation = [
+         this,
+         protectedThis = Ref { *this },
+@@ -6399,6 +6418,7 @@ void WebPageProxy::receivedNavigationActionPolicyDecision(WebProcessProxy& proce
+         replacedDataStoreForWebArchiveLoad,
+         site,
+         mainFrameSite,
++        backForwardInheritedSite,
+         preferences
+     ] (Ref<WebProcessProxy>&& processNavigatingTo, SuspendedPageProxy* destinationSuspendedPage, ASCIILiteral reason) mutable {
+         ASSERT(!processNavigatingTo->isInProcessCache());
+@@ -6467,7 +6487,7 @@ void WebPageProxy::receivedNavigationActionPolicyDecision(WebProcessProxy& proce
+             auto pendingNavigateEventID = navigationAction->data().pendingNavigateEventID;
+ 
+             // BrowsingContextGroup holds FrameProcess weakly; keep it alive across the navigate-event wait below.
+-            RefPtr frameProcessNavigatingTo = bcgForNavigation->processForSite(site);
++            RefPtr frameProcessNavigatingTo = bcgForNavigation->processForSite(backForwardInheritedSite ? *backForwardInheritedSite : site);
+ 
+             CompletionHandler<void(bool)> startSwap = [
+                 weakThis = WeakPtr { *this },
+@@ -6485,6 +6505,7 @@ void WebPageProxy::receivedNavigationActionPolicyDecision(WebProcessProxy& proce
+                 navigationUpgradeToHTTPSBehavior,
+                 replacedDataStoreForWebArchiveLoad,
+                 frameProcessNavigatingTo = WTF::move(frameProcessNavigatingTo),
++                backForwardInheritedSite = WTF::move(backForwardInheritedSite),
+                 preventNavigationProcessShutdown = WTF::move(preventNavigationProcessShutdown)
+             ] (bool cancelled) mutable {
+                 RefPtr protectedThis = weakThis.get();
+@@ -6507,7 +6528,7 @@ void WebPageProxy::receivedNavigationActionPolicyDecision(WebProcessProxy& proce
+                 }
+ 
+                 protectedThis->receivedPolicyDecision(policyAction, navigation.ptr(), std::nullopt, WTF::move(navigationAction), WillContinueLoadInNewProcess::Yes, std::nullopt, WTF::move(message), WTF::move(completionHandler));
+-                protectedThis->continueNavigationInNewProcess(navigation, frame.get(), WTF::move(suspendedPage), bcgForNavigation, WTF::move(processNavigatingTo), processSwapRequestedByClient, ShouldTreatAsContinuingLoad::YesAfterNavigationPolicyDecision, std::nullopt, loadedWebArchive, navigationUpgradeToHTTPSBehavior, WebCore::ProcessSwapDisposition::None, replacedDataStoreForWebArchiveLoad.get(), MonotonicTime { });
++                protectedThis->continueNavigationInNewProcess(navigation, frame.get(), WTF::move(suspendedPage), bcgForNavigation, WTF::move(processNavigatingTo), processSwapRequestedByClient, ShouldTreatAsContinuingLoad::YesAfterNavigationPolicyDecision, std::nullopt, loadedWebArchive, navigationUpgradeToHTTPSBehavior, WebCore::ProcessSwapDisposition::None, replacedDataStoreForWebArchiveLoad.get(), MonotonicTime { }, backForwardInheritedSite);
+             };
+ 
+             // A lost reply is not a hang: Connection::cancelAsyncReplyHandlers runs pending handlers with a
+@@ -6634,6 +6655,7 @@ void WebPageProxy::receivedNavigationActionPolicyDecision(WebProcessProxy& proce
+         loadedWebArchive,
+         frameInfo = FrameInfoData { frameInfo },
+         websiteDataStore = websiteDataStore.copyRef(),
++        backForwardInheritedSite,
+         continueWithProcessForNavigation = WTF::move(continueWithProcessForNavigation)
+     ](FrameProcess* sharedProcess) mutable {
+         if (sharedProcess) {
+@@ -6655,7 +6677,7 @@ void WebPageProxy::receivedNavigationActionPolicyDecision(WebProcessProxy& proce
+             return;
+         }
+         auto isolatedProcessType = frame->isMainFrame() ? WebProcessProxy::IsolatedProcessType::MainFrame : WebProcessProxy::IsolatedProcessType::SubFrame;
+-        protect(m_configuration->processPool())->processForNavigation(*this, frame, navigation, sourceURL, browsingContextGroup, isolatedProcessType, mainFrameSite, processSwapRequestedByClient, lockdownMode, enhancedSecurity, loadedWebArchive, frameInfo, WTF::move(websiteDataStore), WTF::move(continueWithProcessForNavigation));
++        protect(m_configuration->processPool())->processForNavigation(*this, frame, navigation, sourceURL, browsingContextGroup, isolatedProcessType, mainFrameSite, processSwapRequestedByClient, lockdownMode, enhancedSecurity, loadedWebArchive, frameInfo, WTF::move(websiteDataStore), backForwardInheritedSite, WTF::move(continueWithProcessForNavigation));
+     });
+ }
+ 
+@@ -6952,7 +6974,7 @@ void WebPageProxy::destroyProvisionalPage()
+     m_provisionalPage = nullptr;
+ }
+ 
+-void WebPageProxy::continueNavigationInNewProcess(API::Navigation& navigation, WebFrameProxy& frame, RefPtr<SuspendedPageProxy>&& suspendedPage, BrowsingContextGroup& browsingContextGroup, Ref<WebProcessProxy>&& newProcess, ProcessSwapRequestedByClient processSwapRequestedByClient, ShouldTreatAsContinuingLoad shouldTreatAsContinuingLoad, std::optional<NetworkResourceLoadIdentifier> existingNetworkResourceLoadIdentifierToResume, LoadedWebArchive loadedWebArchive, NavigationUpgradeToHTTPSBehavior navigationUpgradeToHTTPSBehavior, WebCore::ProcessSwapDisposition processSwapDisposition, WebsiteDataStore* replacedDataStoreForWebArchiveLoad, MonotonicTime originalNavigationStartTime)
++void WebPageProxy::continueNavigationInNewProcess(API::Navigation& navigation, WebFrameProxy& frame, RefPtr<SuspendedPageProxy>&& suspendedPage, BrowsingContextGroup& browsingContextGroup, Ref<WebProcessProxy>&& newProcess, ProcessSwapRequestedByClient processSwapRequestedByClient, ShouldTreatAsContinuingLoad shouldTreatAsContinuingLoad, std::optional<NetworkResourceLoadIdentifier> existingNetworkResourceLoadIdentifierToResume, LoadedWebArchive loadedWebArchive, NavigationUpgradeToHTTPSBehavior navigationUpgradeToHTTPSBehavior, WebCore::ProcessSwapDisposition processSwapDisposition, WebsiteDataStore* replacedDataStoreForWebArchiveLoad, MonotonicTime originalNavigationStartTime, const std::optional<Site>& backForwardInheritedSite)
+ {
+     WEBPAGEPROXY_RELEASE_LOG(Loading, "continueNavigationInNewProcess: newProcessPID=%i, hasSuspendedPage=%i", newProcess->processID(), !!suspendedPage);
+     LOG_WITH_STREAM(Loading, stream << "Continuing navigation "_s << navigation.navigationID().object().toUInt64() << " '"_s << navigation.loggingString() << "' in a new web process"_s);
+@@ -6968,7 +6990,7 @@ void WebPageProxy::continueNavigationInNewProcess(API::Navigation& navigation, W
+         && &browsingContextGroup == m_browsingContextGroup.ptr()) {
+         WEBPAGEPROXY_RELEASE_LOG(ProcessSwapping, "continueNavigationInNewProcess: Continuing navigation in the committed page because it came back to the committed page's process");
+         frame.transferNavigationCallbackToFrame(*committedMainFrame);
+-        continueNavigationInNewProcess(navigation, *committedMainFrame, nullptr, browsingContextGroup, WTF::move(newProcess), processSwapRequestedByClient, shouldTreatAsContinuingLoad, existingNetworkResourceLoadIdentifierToResume, loadedWebArchive, navigationUpgradeToHTTPSBehavior, processSwapDisposition, replacedDataStoreForWebArchiveLoad, originalNavigationStartTime);
++        continueNavigationInNewProcess(navigation, *committedMainFrame, nullptr, browsingContextGroup, WTF::move(newProcess), processSwapRequestedByClient, shouldTreatAsContinuingLoad, existingNetworkResourceLoadIdentifierToResume, loadedWebArchive, navigationUpgradeToHTTPSBehavior, processSwapDisposition, replacedDataStoreForWebArchiveLoad, originalNavigationStartTime, backForwardInheritedSite);
+         return;
+     }
+     navigation.setProcessID(newProcess->coreProcessIdentifier());
+@@ -7009,8 +7031,17 @@ void WebPageProxy::continueNavigationInNewProcess(API::Navigation& navigation, W
+ 
+     RefPtr websitePolicies = navigation.websitePolicies();
+     bool isServerSideRedirect = shouldTreatAsContinuingLoad == ShouldTreatAsContinuingLoad::YesAfterNavigationPolicyDecision && navigation.currentRequestIsRedirect();
+-    bool shouldInheritOriginFromInitiator = (currentRequestURL.isAboutBlank() || currentRequestURL.isAboutSrcDoc()) && navigation.originatingFrameInfo();
+-    Site navigationSite { shouldInheritOriginFromInitiator ? Site { navigation.originatingFrameInfo()->securityOrigin } : Site { currentRequestURL } };
++    auto inheritedSite = [&] -> std::optional<Site> {
++        if (backForwardInheritedSite) {
++            RefPtr frameProcess = browsingContextGroup.processForSite(*backForwardInheritedSite);
++            if (frameProcess && &frameProcess->process() == newProcess.ptr())
++                return backForwardInheritedSite;
++        }
++        if ((currentRequestURL.isAboutBlank() || currentRequestURL.isAboutSrcDoc()) && navigation.originatingFrameInfo())
++            return Site { navigation.originatingFrameInfo()->securityOrigin };
++        return std::nullopt;
++    }();
++    Site navigationSite { inheritedSite ? *inheritedSite : Site { currentRequestURL } };
+ 
+     if (siteIsolationEnabled && (!frame.isMainFrame() || newProcess->coreProcessIdentifier() == frame.process().coreProcessIdentifier())) {
+         // about:blank frames should inherit the origin of the which originated navigation.
+@@ -7022,8 +7053,6 @@ void WebPageProxy::continueNavigationInNewProcess(API::Navigation& navigation, W
+         // If url matches about:blank or is about:srcdoc, then:
+         //     Set documentState's origin to initiatorOriginSnapshot.
+         //     Set documentState's about base URL to initiatorBaseURLSnapshot.
+-        std::optional<SecurityOriginData> originator = shouldInheritOriginFromInitiator ? std::make_optional(navigation.originatingFrameInfo()->securityOrigin) : std::nullopt;
+-
+         auto shouldTreatAsContinuingLoad = isProcessSwappingOnNavigationResponse || navigation.currentRequestIsRedirect() ? WebCore::ShouldTreatAsContinuingLoad::YesAfterProvisionalLoadStarted : WebCore::ShouldTreatAsContinuingLoad::YesAfterNavigationPolicyDecision;
+ 
+         // When a child frame's Back/Forward navigation triggers a process swap (Site Isolation),
+@@ -7032,7 +7061,7 @@ void WebPageProxy::continueNavigationInNewProcess(API::Navigation& navigation, W
+         if (RefPtr frameState = navigation.backForwardFrameState()) {
+             WEBPAGEPROXY_RELEASE_LOG(Loading, "continueNavigationInNewProcess: Sending GoToBackForwardItem for child frame to new process, URL=%" SENSITIVE_LOG_STRING, frameState->urlString.utf8());
+             auto publicSuffix = WebCore::PublicSuffixStore::singleton().publicSuffix(currentRequestURL);
+-            frame.prepareForProvisionalLoadInProcess(newProcess, navigation, browsingContextGroup, originator, [
++            frame.prepareForProvisionalLoadInProcess(newProcess, navigation, browsingContextGroup, inheritedSite, [
+                 navigationID = navigation.navigationID(),
+                 frameState = WTF::move(frameState),
+                 shouldTreatAsContinuingLoad,
+@@ -7092,7 +7121,7 @@ void WebPageProxy::continueNavigationInNewProcess(API::Navigation& navigation, W
+             return frameItem->copyFrameStateForReplacingDocument(currentRequestURL);
+         }();
+ 
+-        frame.prepareForProvisionalLoadInProcess(newProcess, navigation, browsingContextGroup, originator, [
++        frame.prepareForProvisionalLoadInProcess(newProcess, navigation, browsingContextGroup, inheritedSite, [
+             loadParameters = WTF::move(loadParameters),
+             newProcess = newProcess.copyRef(),
+ #if ENABLE(CONTENT_EXTENSIONS)
+@@ -9901,6 +9930,35 @@ void WebPageProxy::didCommitLoadForFrame(IPC::Connection& connection, FrameIdent
+ #endif
+     }
+ 
++    if (protect(preferences())->siteIsolationEnabled() && !isBackForwardLoadType(frameLoadType) && !isReload(frameLoadType)) {
++        RefPtr currentItem = backForwardList().currentItem();
++        if (RefPtr frameItem = currentItem ? currentItem->mainFrameItem().childItemForFrameID(frameID) : nullptr) {
++            frameItem->frameState().inheritedSite = [&] -> std::optional<Site> {
++                if (!request.url().isAboutBlank() && !request.url().isAboutSrcDoc())
++                    return std::nullopt;
++
++                Ref frameProcess = frame->frameProcess();
++                if (!frameProcess->isSharedProcess()) {
++                    if (frameProcess->site()->isEmpty())
++                        return std::nullopt;
++                    return frameProcess->site();
++                }
++
++                RefPtr committedNavigation = navigationID ? m_navigationState->navigation(*navigationID) : nullptr;
++                if (!committedNavigation || !committedNavigation->originatingFrameInfo())
++                    return std::nullopt;
++
++                // The shared process has no site of its own. Only accept an initiator site that it hosts, so that a web
++                // process cannot steer a later traversal into a process the document was not already in.
++                Site initiatorSite { committedNavigation->originatingFrameInfo()->securityOrigin };
++                RefPtr browsingContextGroup = frameProcess->browsingContextGroup();
++                if (initiatorSite.isEmpty() || !browsingContextGroup || browsingContextGroup->processForSite(initiatorSite) != frameProcess.ptr())
++                    return std::nullopt;
++                return initiatorSite;
++            }();
++        }
++    }
++
+     // Reattach iframe subtree from BFCache restore. Always drain the pending entry to avoid
+     // leaking iframe processes when the BFCache restore fails (RestoredFromBackForwardCache::No).
+     if (frame->isMainFrame() && navigation) {
+@@ -12056,7 +12114,7 @@ void WebPageProxy::performProcessSwapForNavigationResponse(API::Navigation& navi
+ 
+         auto destinationWebProcessIdentifier = processForNavigation->coreProcessIdentifier();
+ 
+-        continueNavigationInNewProcess(*navigation, *mainFrame, nullptr, browsingContextGroupForSwap, WTF::move(processForNavigation), ProcessSwapRequestedByClient::No, ShouldTreatAsContinuingLoad::YesAfterProvisionalLoadStarted, existingNetworkResourceLoadIdentifierToResume, LoadedWebArchive::No, NavigationUpgradeToHTTPSBehavior::BasedOnPolicy, processSwapDisposition, nullptr, originalNavigationStartTime);
++        continueNavigationInNewProcess(*navigation, *mainFrame, nullptr, browsingContextGroupForSwap, WTF::move(processForNavigation), ProcessSwapRequestedByClient::No, ShouldTreatAsContinuingLoad::YesAfterProvisionalLoadStarted, existingNetworkResourceLoadIdentifierToResume, LoadedWebArchive::No, NavigationUpgradeToHTTPSBehavior::BasedOnPolicy, processSwapDisposition, nullptr, originalNavigationStartTime, std::nullopt);
+         completionHandler(destinationWebProcessIdentifier);
+     };
+ 
+@@ -12191,7 +12249,7 @@ void WebPageProxy::triggerProcessSwapForDocumentIsolationPolicy(WebCore::Navigat
+     // The old process must not report the provisional load as failed, as it continues in the new one.
+     processLoadingNavigation->send(Messages::WebFrame::StopLoadingDueToProcessSwap(navigationID), frame->frameID());
+     auto destinationWebProcessIdentifier = processForNavigation->coreProcessIdentifier();
+-    continueNavigationInNewProcess(*navigation, *frame, nullptr, browsingContextGroupForSwap, processForNavigation.releaseNonNull(), ProcessSwapRequestedByClient::No, ShouldTreatAsContinuingLoad::YesAfterProvisionalLoadStarted, existingNetworkResourceLoadIdentifierToResume, LoadedWebArchive::No, NavigationUpgradeToHTTPSBehavior::BasedOnPolicy, WebCore::ProcessSwapDisposition::None, nullptr, originalNavigationStartTime);
++    continueNavigationInNewProcess(*navigation, *frame, nullptr, browsingContextGroupForSwap, processForNavigation.releaseNonNull(), ProcessSwapRequestedByClient::No, ShouldTreatAsContinuingLoad::YesAfterProvisionalLoadStarted, existingNetworkResourceLoadIdentifierToResume, LoadedWebArchive::No, NavigationUpgradeToHTTPSBehavior::BasedOnPolicy, WebCore::ProcessSwapDisposition::None, nullptr, originalNavigationStartTime, std::nullopt);
+     completionHandler(destinationWebProcessIdentifier);
+ }
+ 
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.h b/Source/WebKit/UIProcess/WebPageProxy.h
+index bbf4f79d4b275..646fafe495b0e 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.h
++++ b/Source/WebKit/UIProcess/WebPageProxy.h
+@@ -3800,7 +3800,7 @@ class WebPageProxy final : public API::ObjectImpl<API::Object::Type::Page>, publ
+ 
+     void reportPageLoadResult(const WebCore::ResourceError&);
+ 
+-    void continueNavigationInNewProcess(API::Navigation&, WebFrameProxy&, RefPtr<SuspendedPageProxy>&&, BrowsingContextGroup&, Ref<WebProcessProxy>&&, ProcessSwapRequestedByClient, WebCore::ShouldTreatAsContinuingLoad, std::optional<NetworkResourceLoadIdentifier> existingNetworkResourceLoadIdentifierToResume, LoadedWebArchive, WebCore::NavigationUpgradeToHTTPSBehavior, WebCore::ProcessSwapDisposition, WebsiteDataStore* replacedDataStoreForWebArchiveLoad, MonotonicTime originalNavigationStartTime);
++    void continueNavigationInNewProcess(API::Navigation&, WebFrameProxy&, RefPtr<SuspendedPageProxy>&&, BrowsingContextGroup&, Ref<WebProcessProxy>&&, ProcessSwapRequestedByClient, WebCore::ShouldTreatAsContinuingLoad, std::optional<NetworkResourceLoadIdentifier> existingNetworkResourceLoadIdentifierToResume, LoadedWebArchive, WebCore::NavigationUpgradeToHTTPSBehavior, WebCore::ProcessSwapDisposition, WebsiteDataStore* replacedDataStoreForWebArchiveLoad, MonotonicTime originalNavigationStartTime, const std::optional<WebCore::Site>& backForwardInheritedSite);
+     RefPtr<WebProcessProxy> processLoadingNavigation(const API::Navigation&, WebFrameProxy&, WebCore::ProcessIdentifier loadingWebProcess);
+     void performProcessSwapForNavigationResponse(API::Navigation&, Ref<BrowsingContextGroup>&&, Ref<WebProcessProxy>&&, WebCore::ProcessSwapDisposition, WebCore::ProcessIdentifier loadingWebProcess, NetworkResourceLoadIdentifier, MonotonicTime originalNavigationStartTime, CompletionHandler<void(NavigationResponseProcessSwapResult&&)>&&);
+     void removeSuspendedPagesBeforeNavigation(WebProcessProxy&);
+diff --git a/Source/WebKit/UIProcess/WebProcessPool.cpp b/Source/WebKit/UIProcess/WebProcessPool.cpp
+index d0d7fe9676496..c92b670d82d0d 100644
+--- a/Source/WebKit/UIProcess/WebProcessPool.cpp
++++ b/Source/WebKit/UIProcess/WebProcessPool.cpp
+@@ -2436,7 +2436,7 @@ unsigned WebProcessPool::prewarmedProcessCountLimit() const
+     return m_hasUsedSiteIsolation ? 2 : 1;
+ }
+ 
+-void WebProcessPool::processForNavigation(WebPageProxy& page, WebFrameProxy& frame, const API::Navigation& navigation, const URL& sourceURL, BrowsingContextGroup& browsingContextGroup, WebProcessProxy::IsolatedProcessType isolatedProcessType, const Site& mainFrameSite, ProcessSwapRequestedByClient processSwapRequestedByClient, WebProcessProxy::LockdownMode lockdownMode, EnhancedSecurity enhancedSecurity, LoadedWebArchive loadedWebArchive, const FrameInfoData& frameInfo, Ref<WebsiteDataStore>&& dataStore, CompletionHandler<void(Ref<WebProcessProxy>&&, SuspendedPageProxy*, ASCIILiteral)>&& completionHandler)
++void WebProcessPool::processForNavigation(WebPageProxy& page, WebFrameProxy& frame, const API::Navigation& navigation, const URL& sourceURL, BrowsingContextGroup& browsingContextGroup, WebProcessProxy::IsolatedProcessType isolatedProcessType, const Site& mainFrameSite, ProcessSwapRequestedByClient processSwapRequestedByClient, WebProcessProxy::LockdownMode lockdownMode, EnhancedSecurity enhancedSecurity, LoadedWebArchive loadedWebArchive, const FrameInfoData& frameInfo, Ref<WebsiteDataStore>&& dataStore, const std::optional<WebCore::Site>& backForwardInheritedSite, CompletionHandler<void(Ref<WebProcessProxy>&&, SuspendedPageProxy*, ASCIILiteral)>&& completionHandler)
+ {
+     Site site { navigation.currentRequest().url() };
+ 
+@@ -2503,7 +2503,7 @@ void WebProcessPool::processForNavigation(WebPageProxy& page, WebFrameProxy& fra
+     }
+ 
+     ASSERT(isolatedProcessType != WebProcessProxy::IsolatedProcessType::Shared);
+-    auto [process, suspendedPage, reason] = processForNavigationInternal(page, frame, navigation, sourceURL, browsingContextGroup, isolatedProcessType, mainFrameSite, processSwapRequestedByClient, lockdownMode, enhancedSecurity, frameInfo, dataStore.copyRef());
++    auto [process, suspendedPage, reason] = processForNavigationInternal(page, frame, navigation, sourceURL, browsingContextGroup, isolatedProcessType, mainFrameSite, processSwapRequestedByClient, lockdownMode, enhancedSecurity, frameInfo, dataStore.copyRef(), backForwardInheritedSite);
+ 
+     // We are process-swapping so automatic process prewarming would be beneficial if the client has not explicitly enabled / disabled it.
+     bool doingAnAutomaticProcessSwap = processSwapRequestedByClient == ProcessSwapRequestedByClient::No && process.ptr() != sourceProcess.ptr();
+@@ -2570,7 +2570,7 @@ void WebProcessPool::prepareProcessForNavigation(Ref<WebProcessProxy>&& process,
+     });
+ }
+ 
+-std::tuple<Ref<WebProcessProxy>, RefPtr<SuspendedPageProxy>, ASCIILiteral> WebProcessPool::processForNavigationInternal(WebPageProxy& page, WebFrameProxy& frame, const API::Navigation& navigation, const URL& pageSourceURL, BrowsingContextGroup& browsingContextGroup, WebProcessProxy::IsolatedProcessType isolatedProcessType, const Site& mainFrameSite, ProcessSwapRequestedByClient processSwapRequestedByClient, WebProcessProxy::LockdownMode lockdownMode, EnhancedSecurity enhancedSecurity, const FrameInfoData& frameInfo, Ref<WebsiteDataStore>&& dataStore)
++std::tuple<Ref<WebProcessProxy>, RefPtr<SuspendedPageProxy>, ASCIILiteral> WebProcessPool::processForNavigationInternal(WebPageProxy& page, WebFrameProxy& frame, const API::Navigation& navigation, const URL& pageSourceURL, BrowsingContextGroup& browsingContextGroup, WebProcessProxy::IsolatedProcessType isolatedProcessType, const Site& mainFrameSite, ProcessSwapRequestedByClient processSwapRequestedByClient, WebProcessProxy::LockdownMode lockdownMode, EnhancedSecurity enhancedSecurity, const FrameInfoData& frameInfo, Ref<WebsiteDataStore>&& dataStore, const std::optional<WebCore::Site>& backForwardInheritedSite)
+ {
+     auto& targetURL = navigation.currentRequest().url();
+     auto targetSite = Site { targetURL };
+@@ -2631,6 +2631,11 @@ std::tuple<Ref<WebProcessProxy>, RefPtr<SuspendedPageProxy>, ASCIILiteral> WebPr
+         return { createNewProcess(), nullptr, "Redirect away from the origin of a process taken from the COOP process cache"_s };
+ 
+     if (siteIsolationEnabled && (targetURL.isAboutBlank() || targetURL.isAboutSrcDoc())) {
++        if (backForwardInheritedSite) {
++            if (RefPtr frameProcess = browsingContextGroup.processForSite(*backForwardInheritedSite))
++                return { frameProcess->process(), nullptr, "Frame is navigating back/forward to about:blank or about:srcdoc. Switching to process of the site recorded on the history entry."_s };
++        }
++
+         RefPtr navigationOriginatorFrame = navigation.originatingFrameInfo() ? WebFrameProxy::webFrame(navigation.originatingFrameInfo()->frameID) : nullptr;
+         if (navigationOriginatorFrame)
+             return { navigationOriginatorFrame->process(), nullptr, "Frame is navigating to about:blank or about:srcdoc from a cross site origin. Switching to process that originated navigation."_s };
+diff --git a/Source/WebKit/UIProcess/WebProcessPool.h b/Source/WebKit/UIProcess/WebProcessPool.h
+index df788adb86752..d78b858068552 100644
+--- a/Source/WebKit/UIProcess/WebProcessPool.h
++++ b/Source/WebKit/UIProcess/WebProcessPool.h
+@@ -494,7 +494,7 @@ class WebProcessPool final
+     bool hasBackgroundWebProcessesWithModels() const;
+ #endif
+ 
+-    void processForNavigation(WebPageProxy&, WebFrameProxy&, const API::Navigation&, const URL& sourceURL, BrowsingContextGroup&, WebProcessProxy::IsolatedProcessType, const WebCore::Site& mainFrameSite, ProcessSwapRequestedByClient, WebProcessProxy::LockdownMode, EnhancedSecurity, LoadedWebArchive, const FrameInfoData&, Ref<WebsiteDataStore>&&, CompletionHandler<void(Ref<WebProcessProxy>&&, SuspendedPageProxy*, ASCIILiteral)>&&);
++    void processForNavigation(WebPageProxy&, WebFrameProxy&, const API::Navigation&, const URL& sourceURL, BrowsingContextGroup&, WebProcessProxy::IsolatedProcessType, const WebCore::Site& mainFrameSite, ProcessSwapRequestedByClient, WebProcessProxy::LockdownMode, EnhancedSecurity, LoadedWebArchive, const FrameInfoData&, Ref<WebsiteDataStore>&&, const std::optional<WebCore::Site>& backForwardInheritedSite, CompletionHandler<void(Ref<WebProcessProxy>&&, SuspendedPageProxy*, ASCIILiteral)>&&);
+ 
+     void didReachGoodTimeToPrewarm(WebsiteDataStore*);
+ 
+@@ -658,7 +658,7 @@ class WebProcessPool final
+     void setSandboxEnabledInternal(bool, bool ignoreEnvironmentForTesting);
+ #endif
+ 
+-    std::tuple<Ref<WebProcessProxy>, RefPtr<SuspendedPageProxy>, ASCIILiteral> processForNavigationInternal(WebPageProxy&, WebFrameProxy&, const API::Navigation&, const URL& sourceURL, BrowsingContextGroup&, WebProcessProxy::IsolatedProcessType, const WebCore::Site& mainFrameSite, ProcessSwapRequestedByClient, WebProcessProxy::LockdownMode, EnhancedSecurity, const FrameInfoData&, Ref<WebsiteDataStore>&&);
++    std::tuple<Ref<WebProcessProxy>, RefPtr<SuspendedPageProxy>, ASCIILiteral> processForNavigationInternal(WebPageProxy&, WebFrameProxy&, const API::Navigation&, const URL& sourceURL, BrowsingContextGroup&, WebProcessProxy::IsolatedProcessType, const WebCore::Site& mainFrameSite, ProcessSwapRequestedByClient, WebProcessProxy::LockdownMode, EnhancedSecurity, const FrameInfoData&, Ref<WebsiteDataStore>&&, const std::optional<WebCore::Site>& backForwardInheritedSite);
+     void prepareProcessForNavigation(Ref<WebProcessProxy>&&, WebPageProxy&, SuspendedPageProxy*, ASCIILiteral reason, WebProcessProxy::IsolatedProcessType, const WebCore::Site&, const WebCore::Site& mainFrameSite, const API::Navigation&, WebProcessProxy::LockdownMode, EnhancedSecurity, LoadedWebArchive, Ref<WebsiteDataStore>&&, BrowsingContextGroup&, WebProcessProxy& sourceProcess, CompletionHandler<void(Ref<WebProcessProxy>&&, SuspendedPageProxy*, ASCIILiteral)>&&, unsigned previousAttemptsCount = 0);
+ 
+     Ref<WebProcessProxy> createNewWebProcess(WebsiteDataStore*, WebProcessProxy::LockdownMode, EnhancedSecurity, WebProcessProxy::EnableWebAssemblyDebugger = WebProcessProxy::EnableWebAssemblyDebugger::No, WebProcessProxy::IsPrewarmed = WebProcessProxy::IsPrewarmed::No, ProcessCrossOriginIsolation = ProcessCrossOriginIsolation::None, JSCOptionsForWebProcess = { });
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm
+index e83f598b96036..3ee44d3749aad 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm
+@@ -9082,6 +9082,258 @@ HTTPServer server({
+     EXPECT_TRUE(childURLIs(@"about:blank"));
+ }
+ 
++TEST(SiteIsolation, AboutBlankPopupGoBackReturnsToInitiatorProcess)
++{
++    HTTPServer server({
++        { "/example"_s, { "<script>w = window.open('https://webkit.org/webkit')</script>"_s } },
++        { "/webkit"_s, { "hi"_s } },
++        { "/apple"_s, { "hi"_s } }
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [opener, opened] = openerAndOpenedViews(server);
++    pid_t openerPID = [opener.webView mainFrame].info._processIdentifier;
++
++    // The opener initiates the navigation to about:blank, so the popup inherits the opener's origin and process.
++    [opener.webView evaluateJavaScript:@"w.location = 'about:blank'" completionHandler:nil];
++    [opened.navigationDelegate waitForDidFinishNavigation];
++    EXPECT_EQ([opened.webView mainFrame].info._processIdentifier, openerPID);
++
++    [opened.webView evaluateJavaScript:@"location = 'https://apple.com/apple'" completionHandler:nil];
++    [opened.navigationDelegate waitForDidFinishNavigation];
++    EXPECT_NE([opened.webView mainFrame].info._processIdentifier, openerPID);
++
++    // The apple.com document performs the traversal, but about:blank must return to the origin it inherited.
++    [opened.webView goBack];
++    [opened.navigationDelegate waitForDidFinishNavigation];
++    EXPECT_EQ([opened.webView mainFrame].info._processIdentifier, openerPID);
++    EXPECT_WK_STREQ([opener.webView objectByEvaluatingJavaScript:@"w.location.href"], "about:blank");
++}
++
++TEST(SiteIsolation, SelfInitiatedAboutBlankPopupGoBackReturnsToInitiatorProcess)
++{
++    // The opener's iframe keeps a webkit.org process in the browsing context group for the popup to return to.
++    HTTPServer server({
++        { "/example"_s, { "<iframe src='https://webkit.org/iframe'></iframe><script>onload = () => { w = window.open('https://webkit.org/webkit') }</script>"_s } },
++        { "/iframe"_s, { "hi"_s } },
++        { "/webkit"_s, { "hi"_s } },
++        { "/apple"_s, { "hi"_s } }
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [opener, opened] = openerAndOpenedViews(server);
++    pid_t openerPID = [opener.webView mainFrame].info._processIdentifier;
++    pid_t webKitPID = [opener.webView mainFrame].childFrames.firstObject.info._processIdentifier;
++    EXPECT_NE(webKitPID, openerPID);
++    EXPECT_EQ([opened.webView mainFrame].info._processIdentifier, webKitPID);
++
++    // The popup initiates its own navigation to about:blank, so it inherits webkit.org, not its opener's origin.
++    [opened.webView evaluateJavaScript:@"location = 'about:blank'" completionHandler:nil];
++    [opened.navigationDelegate waitForDidFinishNavigation];
++    EXPECT_EQ([opened.webView mainFrame].info._processIdentifier, webKitPID);
++
++    [opened.webView evaluateJavaScript:@"location = 'https://apple.com/apple'" completionHandler:nil];
++    [opened.navigationDelegate waitForDidFinishNavigation];
++    pid_t applePID = [opened.webView mainFrame].info._processIdentifier;
++    EXPECT_NE(applePID, webKitPID);
++    EXPECT_NE(applePID, openerPID);
++
++    // Neither the frame performing the traversal (apple.com) nor the opener (example.com) is the about:blank's initiator.
++    [opened.webView goBack];
++    [opened.navigationDelegate waitForDidFinishNavigation];
++    EXPECT_EQ([opened.webView mainFrame].info._processIdentifier, webKitPID);
++}
++
++static bool waitUntilFirstChildFrameEvaluatesToTrue(TestWKWebView *webView, NSString *condition)
++{
++    return TestWebKitAPI::Util::waitFor([&] {
++        return [[webView objectByEvaluatingJavaScript:condition inFrame:[webView firstChildFrame]] boolValue];
++    });
++}
++
++static bool waitForFirstChildFrameToLoadAboutBlank(TestWKWebView *webView)
++{
++    return waitUntilFirstChildFrameEvaluatesToTrue(webView, @"location.href == 'about:blank' && document.readyState == 'complete'");
++}
++
++TEST(SiteIsolation, SelfInitiatedAboutBlankIframeHistoryBackReturnsToInitiatorProcess)
++{
++    // The second webkit.org iframe keeps a webkit.org process in the browsing context group for the first one to return to.
++    // The shared process is disabled so that each site's iframes get their own process.
++    HTTPServer server({
++        { "/example"_s, { "<iframe src='https://webkit.org/frame1'></iframe><iframe src='https://webkit.org/frame2'></iframe>"_s } },
++        { "/frame1"_s, { "<script>onload = () => alert('frame1')</script>"_s } },
++        { "/frame2"_s, { "<script>onload = () => alert('frame2')</script>"_s } },
++        { "/apple"_s, { "<script>onload = () => alert('apple')</script>"_s } }
++    }, HTTPServer::Protocol::HttpsProxy);
++    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegateWithoutSharedProcess(server);
++    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
++    RetainPtr<NSString> firstAlert = [webView _test_waitForAlert];
++    RetainPtr<NSString> secondAlert = [webView _test_waitForAlert];
++    EXPECT_TRUE(([[NSSet setWithObjects:firstAlert.get(), secondAlert.get(), nil] isEqualToSet:[NSSet setWithObjects:@"frame1", @"frame2", nil]]));
++
++    auto firstIframePID = [webView = RetainPtr { webView }] {
++        return [webView mainFrame].childFrames.firstObject.info._processIdentifier;
++    };
++    pid_t mainFramePID = [webView mainFrame].info._processIdentifier;
++    pid_t webKitPID = [webView mainFrame].childFrames.lastObject.info._processIdentifier;
++    EXPECT_NE(webKitPID, mainFramePID);
++    EXPECT_EQ(firstIframePID(), webKitPID);
++
++    // The iframe initiates its own navigation to about:blank, so it inherits webkit.org, not its parent's origin.
++    [webView evaluateJavaScript:@"location.href = 'about:blank'" inFrame:[webView firstChildFrame] completionHandler:nil];
++    EXPECT_TRUE(waitForFirstChildFrameToLoadAboutBlank(webView.get()));
++    EXPECT_EQ(firstIframePID(), webKitPID);
++
++    [webView evaluateJavaScript:@"location.href = 'https://apple.com/apple'" inFrame:[webView firstChildFrame] completionHandler:nil];
++    EXPECT_WK_STREQ([webView _test_waitForAlert], "apple");
++    EXPECT_NE(firstIframePID(), webKitPID);
++
++    // Only the iframe goes back; the main frame is not navigated. Neither the frame performing the traversal (apple.com)
++    // nor the parent (example.com) is the about:blank's initiator.
++    [webView evaluateJavaScript:@"history.back()" inFrame:[webView firstChildFrame] completionHandler:nil];
++    EXPECT_TRUE(waitForFirstChildFrameToLoadAboutBlank(webView.get()));
++    EXPECT_EQ(firstIframePID(), webKitPID);
++    EXPECT_EQ([webView mainFrame].info._processIdentifier, mainFramePID);
++}
++
++TEST(SiteIsolation, SelfInitiatedAboutBlankIframeHistoryBackAfterReloadReturnsToInitiatorProcess)
++{
++    // The second webkit.org iframe keeps a webkit.org process in the browsing context group for the first one to return to.
++    // The shared process is disabled so that each site's iframes get their own process.
++    HTTPServer server({
++        { "/example"_s, { "<iframe src='https://webkit.org/frame1'></iframe><iframe src='https://webkit.org/frame2'></iframe>"_s } },
++        { "/frame1"_s, { "<script>onload = () => alert('frame1')</script>"_s } },
++        { "/frame2"_s, { "<script>onload = () => alert('frame2')</script>"_s } },
++        { "/apple"_s, { "<script>onload = () => alert('apple')</script>"_s } }
++    }, HTTPServer::Protocol::HttpsProxy);
++    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegateWithoutSharedProcess(server);
++    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
++    RetainPtr<NSString> firstAlert = [webView _test_waitForAlert];
++    RetainPtr<NSString> secondAlert = [webView _test_waitForAlert];
++    EXPECT_TRUE(([[NSSet setWithObjects:firstAlert.get(), secondAlert.get(), nil] isEqualToSet:[NSSet setWithObjects:@"frame1", @"frame2", nil]]));
++
++    auto firstIframePID = [webView = RetainPtr { webView }] {
++        return [webView mainFrame].childFrames.firstObject.info._processIdentifier;
++    };
++    pid_t webKitPID = [webView mainFrame].childFrames.lastObject.info._processIdentifier;
++    EXPECT_EQ(firstIframePID(), webKitPID);
++
++    // The iframe initiates its own navigation to about:blank, so it inherits webkit.org, not its parent's origin.
++    [webView evaluateJavaScript:@"location.href = 'about:blank'" inFrame:[webView firstChildFrame] completionHandler:nil];
++    EXPECT_TRUE(waitForFirstChildFrameToLoadAboutBlank(webView.get()));
++
++    // Reloading the about:blank must not replace the origin recorded for its history entry.
++    [webView evaluateJavaScript:@"document.body.dataset.beforeReload = 'yes'; location.reload()" inFrame:[webView firstChildFrame] completionHandler:nil];
++    EXPECT_TRUE(waitUntilFirstChildFrameEvaluatesToTrue(webView.get(), @"location.href == 'about:blank' && document.readyState == 'complete' && !document.body.dataset.beforeReload"));
++
++    [webView evaluateJavaScript:@"location.href = 'https://apple.com/apple'" inFrame:[webView firstChildFrame] completionHandler:nil];
++    EXPECT_WK_STREQ([webView _test_waitForAlert], "apple");
++    EXPECT_NE(firstIframePID(), webKitPID);
++
++    [webView evaluateJavaScript:@"history.back()" inFrame:[webView firstChildFrame] completionHandler:nil];
++    EXPECT_TRUE(waitForFirstChildFrameToLoadAboutBlank(webView.get()));
++    EXPECT_EQ(firstIframePID(), webKitPID);
++}
++
++TEST(SiteIsolation, SelfInitiatedAboutBlankIframeHistoryBackStaysInCurrentProcessWhenInitiatorProcessIsGone)
++{
++    // The iframe is the only webkit.org frame, so the webkit.org process goes away once it navigates to apple.com.
++    HTTPServer server({
++        { "/example"_s, { "<iframe src='https://webkit.org/frame1'></iframe>"_s } },
++        { "/frame1"_s, { "<script>onload = () => alert('frame1')</script>"_s } },
++        { "/apple"_s, { "<script>onload = () => alert('apple')</script>"_s } }
++    }, HTTPServer::Protocol::HttpsProxy);
++    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegateWithoutSharedProcess(server);
++    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
++    EXPECT_WK_STREQ([webView _test_waitForAlert], "frame1");
++
++    auto iframePID = [webView = RetainPtr { webView }] {
++        return [webView mainFrame].childFrames.firstObject.info._processIdentifier;
++    };
++    pid_t mainFramePID = [webView mainFrame].info._processIdentifier;
++    pid_t webKitPID = iframePID();
++    EXPECT_NE(webKitPID, mainFramePID);
++
++    [webView evaluateJavaScript:@"location.href = 'about:blank'" inFrame:[webView firstChildFrame] completionHandler:nil];
++    EXPECT_TRUE(waitForFirstChildFrameToLoadAboutBlank(webView.get()));
++    EXPECT_EQ(iframePID(), webKitPID);
++
++    [webView evaluateJavaScript:@"location.href = 'https://apple.com/apple'" inFrame:[webView firstChildFrame] completionHandler:nil];
++    EXPECT_WK_STREQ([webView _test_waitForAlert], "apple");
++    pid_t applePID = iframePID();
++    EXPECT_NE(applePID, webKitPID);
++    EXPECT_NE(applePID, mainFramePID);
++    while (processStillRunning(webKitPID))
++        Util::spinRunLoop();
++
++    // With no process left for the origin the about:blank inherited, the traversal stays in the iframe's current process.
++    [webView evaluateJavaScript:@"history.back()" inFrame:[webView firstChildFrame] completionHandler:nil];
++    EXPECT_TRUE(waitForFirstChildFrameToLoadAboutBlank(webView.get()));
++    EXPECT_EQ(iframePID(), applePID);
++    EXPECT_EQ([webView mainFrame].info._processIdentifier, mainFramePID);
++}
++
++TEST(SiteIsolation, SelfInitiatedAboutBlankIframeHistoryBackReturnsToSharedProcess)
++{
++    // The webkit.org iframes run in the shared process. The second one keeps it alive for the first one to return to.
++    HTTPServer server({
++        { "/example"_s, { "<iframe src='https://webkit.org/frame1'></iframe><iframe src='https://webkit.org/frame2'></iframe>"_s } },
++        { "/frame1"_s, { "<script>onload = () => alert('frame1')</script>"_s } },
++        { "/frame2"_s, { "<script>onload = () => alert('frame2')</script>"_s } },
++        { "/same-site-as-main-frame"_s, { "<script>onload = () => alert('same-site-as-main-frame')</script>"_s } }
++    }, HTTPServer::Protocol::HttpsProxy);
++    auto [webView, navigationDelegate] = siteIsolatedViewWithSharedProcess(server);
++    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
++    RetainPtr<NSString> firstAlert = [webView _test_waitForAlert];
++    RetainPtr<NSString> secondAlert = [webView _test_waitForAlert];
++    EXPECT_TRUE(([[NSSet setWithObjects:firstAlert.get(), secondAlert.get(), nil] isEqualToSet:[NSSet setWithObjects:@"frame1", @"frame2", nil]]));
++
++    auto firstIframePID = [webView = RetainPtr { webView }] {
++        return [webView mainFrame].childFrames.firstObject.info._processIdentifier;
++    };
++    pid_t mainFramePID = [webView mainFrame].info._processIdentifier;
++    pid_t sharedProcessPID = [webView mainFrame].childFrames.lastObject.info._processIdentifier;
++    EXPECT_NE(sharedProcessPID, mainFramePID);
++    EXPECT_EQ(firstIframePID(), sharedProcessPID);
++
++    [webView evaluateJavaScript:@"location.href = 'about:blank'" inFrame:[webView firstChildFrame] completionHandler:nil];
++    EXPECT_TRUE(waitForFirstChildFrameToLoadAboutBlank(webView.get()));
++    EXPECT_EQ(firstIframePID(), sharedProcessPID);
++
++    [webView evaluateJavaScript:@"location.href = 'https://example.com/same-site-as-main-frame'" inFrame:[webView firstChildFrame] completionHandler:nil];
++    EXPECT_WK_STREQ([webView _test_waitForAlert], "same-site-as-main-frame");
++    EXPECT_EQ(firstIframePID(), mainFramePID);
++
++    [webView evaluateJavaScript:@"history.back()" inFrame:[webView firstChildFrame] completionHandler:nil];
++    EXPECT_TRUE(waitForFirstChildFrameToLoadAboutBlank(webView.get()));
++    EXPECT_EQ(firstIframePID(), sharedProcessPID);
++}
++
++TEST(SiteIsolation, SrcdocIframeHistoryBackReturnsToMainFrameProcess)
++{
++    HTTPServer server({
++        { "/example"_s, { "<iframe srcdoc=\"<script>onload = () => alert('srcdoc')</script>\"></iframe><script>onload = () => alert('example')</script>"_s } },
++        { "/apple"_s, { "<script>onload = () => alert('apple')</script>"_s } }
++    }, HTTPServer::Protocol::HttpsProxy);
++    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegateWithoutSharedProcess(server);
++    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
++    EXPECT_WK_STREQ([webView _test_waitForAlert], "srcdoc");
++    EXPECT_WK_STREQ([webView _test_waitForAlert], "example");
++
++    auto iframePID = [webView = RetainPtr { webView }] {
++        return [webView mainFrame].childFrames.firstObject.info._processIdentifier;
++    };
++    pid_t mainFramePID = [webView mainFrame].info._processIdentifier;
++    EXPECT_EQ(iframePID(), mainFramePID);
++
++    [webView evaluateJavaScript:@"location.href = 'https://apple.com/apple'" inFrame:[webView firstChildFrame] completionHandler:nil];
++    EXPECT_WK_STREQ([webView _test_waitForAlert], "apple");
++    EXPECT_NE(iframePID(), mainFramePID);
++
++    [webView evaluateJavaScript:@"history.back()" inFrame:[webView firstChildFrame] completionHandler:nil];
++    EXPECT_WK_STREQ([webView _test_waitForAlert], "srcdoc");
++    EXPECT_EQ(iframePID(), mainFramePID);
++}
++
+ TEST(SiteIsolation, RedirectToCSP)
+ {
+     HTTPServer server({

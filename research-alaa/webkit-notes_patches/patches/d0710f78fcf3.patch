@@ -1,0 +1,873 @@
+From d0710f78fcf35b33f884470955c86c5733246479 Mon Sep 17 00:00:00 2001
+From: Basuke Suzuki <basuke@apple.com>
+Date: Thu, 29 Oct 2026 11:17:46 -0700
+Subject: [PATCH] [SecurityFlags] Read a flag through
+ SecurityFlags::radarxxxx(), so Swift can read one too rdar://185932723
+
+Reviewed by Chris Dumez and Elliott Williams.
+
+Swift in the WebKit target wants to check a security flag. It cannot read one through
+securityFlags(), which returns a const reference that Swift imports as
+UnsafePointer<WebKit.SecurityFlags>:
+
+    error: value of type 'UnsafePointer<WebKit.SecurityFlags>' has no member 'radar184485266'
+
+Reaching the flag would mean going through .pointee, or annotating the return so the struct is
+imported by value, which drags WTF::BitSet across the language boundary to read one bool.
+
+Make SecurityFlags a namespace instead, holding the generated type as SecurityFlags::Storage and
+one function per flag, so a check is SecurityFlags::radarxxxx() in C++ and
+SecurityFlags.radarxxxx() in Swift. Both read Storage::forProcess(), which is where the WebContent
+process assertion lives, and which is inline because a Swift caller resolves the read there rather
+than through a symbol this framework does not export. securityFlags() keeps its spelling and its
+callers, for the code that hands the whole value on, such as process creation parameters; a value
+in hand still answers through the instance getters. Everything else is the type rename that
+follows, including the IPC message and serialization descriptions.
+
+An entry in Modules/Internal/module.modulemap is what puts the flags in reach of the WebKit
+target's Swift. It names SecurityFlagsForSwift.h rather than the generated header, because a
+module map resolves header names against its own directory and the derived sources are not there.
+
+No new tests (this changes how a flag is spelled; the existing SecurityFlags tests cover the
+mechanism, and reading one from Swift is settled at compile time).
+
+* Source/WebKit/GPUProcess/GPUProcess.cpp:
+(WebKit::GPUProcess::securityFlagsDidChange):
+(WebKit::GPUProcess::initializeGPUProcess):
+* Source/WebKit/GPUProcess/GPUProcess.h:
+* Source/WebKit/GPUProcess/GPUProcess.messages.in:
+* Source/WebKit/GPUProcess/GPUProcessCreationParameters.h:
+* Source/WebKit/GPUProcess/GPUProcessCreationParameters.serialization.in:
+* Source/WebKit/Modules/Internal/SecurityFlagsForSwift.h: Added.
+* Source/WebKit/Modules/Internal/module.modulemap:
+* Source/WebKit/ModelProcess/ModelProcess.cpp:
+(WebKit::ModelProcess::securityFlagsDidChange):
+(WebKit::ModelProcess::initializeModelProcess):
+* Source/WebKit/ModelProcess/ModelProcess.h:
+* Source/WebKit/ModelProcess/ModelProcess.messages.in:
+* Source/WebKit/ModelProcess/ModelProcessCreationParameters.h:
+* Source/WebKit/ModelProcess/ModelProcessCreationParameters.serialization.in:
+* Source/WebKit/NetworkProcess/NetworkProcess.cpp:
+(WebKit::NetworkProcess::initializeNetworkProcess):
+(WebKit::NetworkProcess::securityFlagsDidChange):
+* Source/WebKit/NetworkProcess/NetworkProcess.h:
+* Source/WebKit/NetworkProcess/NetworkProcess.messages.in:
+* Source/WebKit/NetworkProcess/NetworkProcessCreationParameters.h:
+* Source/WebKit/NetworkProcess/NetworkProcessCreationParameters.serialization.in:
+* Source/WebKit/NetworkProcess/cocoa/NetworkProcessCocoa.mm:
+(WebKit::NetworkProcess::platformInitializeNetworkProcessCocoa):
+* Source/WebKit/Scripts/SecurityFlagsTemplates/SecurityFlags.cpp.erb:
+* Source/WebKit/Scripts/SecurityFlagsTemplates/SecurityFlags.h.erb:
+* Source/WebKit/Scripts/SecurityFlagsTemplates/SecurityFlags.serialization.in.erb:
+* Source/WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm:
+(WebKit::WebProcessPool::platformInitializeNetworkProcess):
+* Source/WebKit/UIProcess/GPU/GPUProcessProxy.cpp:
+(WebKit::GPUProcessProxy::securityFlagsDidChange):
+* Source/WebKit/UIProcess/GPU/GPUProcessProxy.h:
+* Source/WebKit/UIProcess/Model/ModelProcessProxy.cpp:
+(WebKit::ModelProcessProxy::securityFlagsDidChange):
+* Source/WebKit/UIProcess/Model/ModelProcessProxy.h:
+* Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp:
+(WebKit::NetworkProcessProxy::securityFlagsDidChange):
+* Source/WebKit/UIProcess/Network/NetworkProcessProxy.h:
+* Source/WebKit/UIProcess/SecurityFlagsController.cpp:
+(WebKit::SecurityFlagsController::SecurityFlagsController):
+(WebKit::SecurityFlagsController::flagsWithNamesDisabled):
+(WebKit::SecurityFlagsController::apply):
+* Source/WebKit/UIProcess/SecurityFlagsController.h:
+* Source/WebKit/WebKit.xcodeproj/project.pbxproj:
+* Tools/TestWebKitAPI/Tests/IPC/ArgumentCoderTests.cpp:
+
+Originally-landed-as: 316606.523@safari-7625-branch (dd6215a1b633). rdar://191049244
+Canonical link: https://commits.webkit.org/325145@main
+---
+ Source/WebKit/GPUProcess/GPUProcess.cpp       |  6 +--
+ Source/WebKit/GPUProcess/GPUProcess.h         |  2 +-
+ .../WebKit/GPUProcess/GPUProcess.messages.in  |  2 +-
+ .../GPUProcess/GPUProcessCreationParameters.h |  2 +-
+ ...ProcessCreationParameters.serialization.in |  2 +-
+ Source/WebKit/ModelProcess/ModelProcess.cpp   |  6 +--
+ Source/WebKit/ModelProcess/ModelProcess.h     |  2 +-
+ .../ModelProcess/ModelProcess.messages.in     |  2 +-
+ .../ModelProcessCreationParameters.h          |  2 +-
+ ...ProcessCreationParameters.serialization.in |  2 +-
+ .../Modules/Internal/SecurityFlagsForSwift.h  | 29 ++++++++++
+ .../Modules/Internal/WebKitInternalCxx.h      |  3 +-
+ .../WebKit/Modules/Internal/module.modulemap  |  6 +++
+ .../WebKit/NetworkProcess/NetworkProcess.cpp  |  6 +--
+ Source/WebKit/NetworkProcess/NetworkProcess.h |  2 +-
+ .../NetworkProcess/NetworkProcess.messages.in |  2 +-
+ .../NetworkProcessCreationParameters.h        |  2 +-
+ ...ProcessCreationParameters.serialization.in |  2 +-
+ .../cocoa/NetworkProcessCocoa.mm              |  2 +-
+ .../SecurityFlags.cpp.erb                     | 25 ++++-----
+ .../SecurityFlags.h.erb                       | 54 +++++++++++++------
+ .../SecurityFlags.serialization.in.erb        |  5 +-
+ .../UIProcess/Cocoa/WebProcessPoolCocoa.mm    |  2 +-
+ .../WebKit/UIProcess/GPU/GPUProcessProxy.cpp  |  2 +-
+ Source/WebKit/UIProcess/GPU/GPUProcessProxy.h |  4 +-
+ .../UIProcess/Model/ModelProcessProxy.cpp     |  2 +-
+ .../UIProcess/Model/ModelProcessProxy.h       |  4 +-
+ .../UIProcess/Network/NetworkProcessProxy.cpp |  2 +-
+ .../UIProcess/Network/NetworkProcessProxy.h   |  4 +-
+ .../UIProcess/SecurityFlagsController.cpp     | 10 ++--
+ .../UIProcess/SecurityFlagsController.h       |  4 +-
+ .../WebKit/WebKit.xcodeproj/project.pbxproj   |  2 +
+ .../Tests/IPC/ArgumentCoderTests.cpp          | 22 ++++----
+ 33 files changed, 139 insertions(+), 85 deletions(-)
+ create mode 100644 Source/WebKit/Modules/Internal/SecurityFlagsForSwift.h
+
+diff --git a/Source/WebKit/GPUProcess/GPUProcess.cpp b/Source/WebKit/GPUProcess/GPUProcess.cpp
+index 5fef7098d2e44..6b3e941de39e3 100644
+--- a/Source/WebKit/GPUProcess/GPUProcess.cpp
++++ b/Source/WebKit/GPUProcess/GPUProcess.cpp
+@@ -156,9 +156,9 @@ void GPUProcess::sharedPreferencesForWebProcessDidChange(WebCore::ProcessIdentif
+     completionHandler();
+ }
+ 
+-void GPUProcess::securityFlagsDidChange(SecurityFlags&& securityFlags)
++void GPUProcess::securityFlagsDidChange(SecurityFlags::Storage&& securityFlags)
+ {
+-    SecurityFlags::update(WTF::move(securityFlags));
++    SecurityFlags::Storage::update(WTF::move(securityFlags));
+ }
+ 
+ void GPUProcess::removeGPUConnectionToWebProcess(GPUConnectionToWebProcess& connection)
+@@ -255,7 +255,7 @@ void GPUProcess::initializeGPUProcess(GPUProcessCreationParameters&& parameters,
+     CompletionHandlerCallingScope callCompletionHandler(WTF::move(completionHandler));
+ 
+     applyProcessCreationParameters(WTF::move(parameters.auxiliaryProcessParameters));
+-    SecurityFlags::update(WTF::move(parameters.securityFlags));
++    SecurityFlags::Storage::update(WTF::move(parameters.securityFlags));
+     RELEASE_LOG(Process, "%p - GPUProcess::initializeGPUProcess:", this);
+     WTF::Thread::setCurrentThreadIsUserInitiated();
+     WebCore::initializeCommonAtomStrings();
+diff --git a/Source/WebKit/GPUProcess/GPUProcess.h b/Source/WebKit/GPUProcess/GPUProcess.h
+index 0380f6a6cb729..c1291a9942fb6 100644
+--- a/Source/WebKit/GPUProcess/GPUProcess.h
++++ b/Source/WebKit/GPUProcess/GPUProcess.h
+@@ -260,7 +260,7 @@ class GPUProcess final : public AuxiliaryProcess, public ThreadSafeRefCounted<GP
+     void updateGPUProcessPreferences(GPUProcessPreferences&&);
+     void createGPUConnectionToWebProcess(WebCore::ProcessIdentifier, PAL::SessionID, IPC::Connection::Handle&&, GPUProcessConnectionParameters&&, CompletionHandler<void()>&&);
+     void sharedPreferencesForWebProcessDidChange(WebCore::ProcessIdentifier, SharedPreferencesForWebProcess&&, CompletionHandler<void()>&&);
+-    void securityFlagsDidChange(SecurityFlags&&);
++    void securityFlagsDidChange(SecurityFlags::Storage&&);
+     void addSession(PAL::SessionID, GPUProcessSessionParameters&&);
+     void removeSession(PAL::SessionID);
+     void updateSandboxAccess(const Vector<SandboxExtension::Handle>&);
+diff --git a/Source/WebKit/GPUProcess/GPUProcess.messages.in b/Source/WebKit/GPUProcess/GPUProcess.messages.in
+index fb23390967e94..6a680175745ff 100644
+--- a/Source/WebKit/GPUProcess/GPUProcess.messages.in
++++ b/Source/WebKit/GPUProcess/GPUProcess.messages.in
+@@ -32,7 +32,7 @@ messages -> GPUProcess : AuxiliaryProcess {
+ 
+     CreateGPUConnectionToWebProcess(WebCore::ProcessIdentifier processIdentifier, PAL::SessionID sessionID, IPC::ConnectionHandle connectionHandle, struct WebKit::GPUProcessConnectionParameters parameters) -> () AllowedWhenWaitingForSyncReply
+     SharedPreferencesForWebProcessDidChange(WebCore::ProcessIdentifier processIdentifier, struct WebKit::SharedPreferencesForWebProcess sharedPreferencesForWebProcess) -> ()
+-    SecurityFlagsDidChange(struct WebKit::SecurityFlags securityFlags)
++    SecurityFlagsDidChange(struct WebKit::SecurityFlags::Storage securityFlags)
+ 
+     UpdateGPUProcessPreferences(struct WebKit::GPUProcessPreferences preferences)
+     UpdateSandboxAccess(Vector<WebKit::SandboxExtensionHandle> extensions);
+diff --git a/Source/WebKit/GPUProcess/GPUProcessCreationParameters.h b/Source/WebKit/GPUProcess/GPUProcessCreationParameters.h
+index d53e2ab9fbb57..399b23f04bbd8 100644
+--- a/Source/WebKit/GPUProcess/GPUProcessCreationParameters.h
++++ b/Source/WebKit/GPUProcess/GPUProcessCreationParameters.h
+@@ -49,7 +49,7 @@ namespace WebKit {
+ 
+ struct GPUProcessCreationParameters {
+     AuxiliaryProcessCreationParameters auxiliaryProcessParameters;
+-    SecurityFlags securityFlags;
++    SecurityFlags::Storage securityFlags;
+ #if ENABLE(MEDIA_STREAM)
+     bool useMockCaptureDevices { false };
+ #if PLATFORM(MAC)
+diff --git a/Source/WebKit/GPUProcess/GPUProcessCreationParameters.serialization.in b/Source/WebKit/GPUProcess/GPUProcessCreationParameters.serialization.in
+index 2c4c75204778d..20690910b860a 100644
+--- a/Source/WebKit/GPUProcess/GPUProcessCreationParameters.serialization.in
++++ b/Source/WebKit/GPUProcess/GPUProcessCreationParameters.serialization.in
+@@ -24,7 +24,7 @@
+ 
+ [RValue, DebugDecodingFailure] struct WebKit::GPUProcessCreationParameters {
+     WebKit::AuxiliaryProcessCreationParameters auxiliaryProcessParameters;
+-    WebKit::SecurityFlags securityFlags;
++    WebKit::SecurityFlags::Storage securityFlags;
+ 
+ #if ENABLE(MEDIA_STREAM)
+     bool useMockCaptureDevices;
+diff --git a/Source/WebKit/ModelProcess/ModelProcess.cpp b/Source/WebKit/ModelProcess/ModelProcess.cpp
+index 137b7808d7e05..b87a81f515fec 100644
+--- a/Source/WebKit/ModelProcess/ModelProcess.cpp
++++ b/Source/WebKit/ModelProcess/ModelProcess.cpp
+@@ -129,9 +129,9 @@ void ModelProcess::sharedPreferencesForWebProcessDidChange(WebCore::ProcessIdent
+     completionHandler();
+ }
+ 
+-void ModelProcess::securityFlagsDidChange(SecurityFlags&& securityFlags)
++void ModelProcess::securityFlagsDidChange(SecurityFlags::Storage&& securityFlags)
+ {
+-    SecurityFlags::update(WTF::move(securityFlags));
++    SecurityFlags::Storage::update(WTF::move(securityFlags));
+ }
+ 
+ void ModelProcess::removeModelConnectionToWebProcess(ModelConnectionToWebProcess& connection)
+@@ -211,7 +211,7 @@ void ModelProcess::initializeModelProcess(ModelProcessCreationParameters&& param
+ {
+     CompletionHandlerCallingScope callCompletionHandler(WTF::move(completionHandler));
+ 
+-    SecurityFlags::update(WTF::move(parameters.securityFlags));
++    SecurityFlags::Storage::update(WTF::move(parameters.securityFlags));
+     m_debugEntityMemoryLimit = parameters.debugEntityMemoryLimit;
+     m_debugImmersiveEntityMemoryLimit = parameters.debugImmersiveEntityMemoryLimit;
+ #if HAVE(CORE_RE)
+diff --git a/Source/WebKit/ModelProcess/ModelProcess.h b/Source/WebKit/ModelProcess/ModelProcess.h
+index 91002a1ae34b1..d522faf298307 100644
+--- a/Source/WebKit/ModelProcess/ModelProcess.h
++++ b/Source/WebKit/ModelProcess/ModelProcess.h
+@@ -113,7 +113,7 @@ class ModelProcess final : public AuxiliaryProcess, public ThreadSafeRefCounted<
+ #endif
+     void createModelConnectionToWebProcess(WebCore::ProcessIdentifier, PAL::SessionID, IPC::Connection::Handle&&, ModelProcessConnectionParameters&&, const std::optional<String>& attributionTaskID, CompletionHandler<void()>&&);
+     void sharedPreferencesForWebProcessDidChange(WebCore::ProcessIdentifier, SharedPreferencesForWebProcess&&, CompletionHandler<void()>&&);
+-    void securityFlagsDidChange(SecurityFlags&&);
++    void securityFlagsDidChange(SecurityFlags::Storage&&);
+     void addSession(PAL::SessionID);
+     void removeSession(PAL::SessionID);
+ 
+diff --git a/Source/WebKit/ModelProcess/ModelProcess.messages.in b/Source/WebKit/ModelProcess/ModelProcess.messages.in
+index adea10119ca02..d2b3add34f949 100644
+--- a/Source/WebKit/ModelProcess/ModelProcess.messages.in
++++ b/Source/WebKit/ModelProcess/ModelProcess.messages.in
+@@ -32,7 +32,7 @@ messages -> ModelProcess : AuxiliaryProcess {
+ 
+     CreateModelConnectionToWebProcess(WebCore::ProcessIdentifier processIdentifier, PAL::SessionID sessionID, IPC::ConnectionHandle connectionHandle, struct WebKit::ModelProcessConnectionParameters parameters, std::optional<String> attributionTaskID) -> () AllowedWhenWaitingForSyncReply
+     SharedPreferencesForWebProcessDidChange(WebCore::ProcessIdentifier processIdentifier, struct WebKit::SharedPreferencesForWebProcess sharedPreferencesForWebProcess) -> ()
+-    SecurityFlagsDidChange(struct WebKit::SecurityFlags securityFlags)
++    SecurityFlagsDidChange(struct WebKit::SecurityFlags::Storage securityFlags)
+ 
+     PrepareToSuspend(bool isSuspensionImminent, MonotonicTime estimatedSuspendTime) -> ()
+     ProcessDidResume()
+diff --git a/Source/WebKit/ModelProcess/ModelProcessCreationParameters.h b/Source/WebKit/ModelProcess/ModelProcessCreationParameters.h
+index 536430e8f5276..b58b498204f20 100644
+--- a/Source/WebKit/ModelProcess/ModelProcessCreationParameters.h
++++ b/Source/WebKit/ModelProcess/ModelProcessCreationParameters.h
+@@ -35,7 +35,7 @@ namespace WebKit {
+ 
+ struct ModelProcessCreationParameters {
+     AuxiliaryProcessCreationParameters auxiliaryProcessParameters;
+-    SecurityFlags securityFlags;
++    SecurityFlags::Storage securityFlags;
+     ProcessID parentPID;
+     String applicationVisibleName;
+     bool restrictiveRenderingMode { false };
+diff --git a/Source/WebKit/ModelProcess/ModelProcessCreationParameters.serialization.in b/Source/WebKit/ModelProcess/ModelProcessCreationParameters.serialization.in
+index 5e5d2838a2d2a..11c6231c51d55 100644
+--- a/Source/WebKit/ModelProcess/ModelProcessCreationParameters.serialization.in
++++ b/Source/WebKit/ModelProcess/ModelProcessCreationParameters.serialization.in
+@@ -26,7 +26,7 @@ headers: "ModelProcessCreationParameters.h" "AuxiliaryProcessCreationParameters.
+ 
+ [RValue] struct WebKit::ModelProcessCreationParameters {
+     WebKit::AuxiliaryProcessCreationParameters auxiliaryProcessParameters;
+-    WebKit::SecurityFlags securityFlags;
++    WebKit::SecurityFlags::Storage securityFlags;
+     ProcessID parentPID;
+     String applicationVisibleName;
+     bool restrictiveRenderingMode;
+diff --git a/Source/WebKit/Modules/Internal/SecurityFlagsForSwift.h b/Source/WebKit/Modules/Internal/SecurityFlagsForSwift.h
+new file mode 100644
+index 0000000000000..8f3ba8de795cc
+--- /dev/null
++++ b/Source/WebKit/Modules/Internal/SecurityFlagsForSwift.h
+@@ -0,0 +1,29 @@
++/*
++ * Copyright (C) 2026 Apple Inc. All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++// Exists so that Modules/Internal/module.modulemap has a header it can name.
++#include "SecurityFlags.h"
+diff --git a/Source/WebKit/Modules/Internal/WebKitInternalCxx.h b/Source/WebKit/Modules/Internal/WebKitInternalCxx.h
+index bb2bb93054daa..c275c39a789f3 100644
+--- a/Source/WebKit/Modules/Internal/WebKitInternalCxx.h
++++ b/Source/WebKit/Modules/Internal/WebKitInternalCxx.h
+@@ -25,4 +25,5 @@
+ 
+ // Add project-level C++ header files here to be able to access them from within Swift sources.
+ 
+-#include "IPCTesterReceiverMessages.h"
++#import "IPCTesterReceiverMessages.h"
++#import "SecurityFlags.h"
+diff --git a/Source/WebKit/Modules/Internal/module.modulemap b/Source/WebKit/Modules/Internal/module.modulemap
+index a57f12c84b267..19c64488b1e2f 100644
+--- a/Source/WebKit/Modules/Internal/module.modulemap
++++ b/Source/WebKit/Modules/Internal/module.modulemap
+@@ -465,6 +465,12 @@ module WebKit_Internal [system] {
+         export *
+     }
+ 
++    module SecurityFlags {
++        requires cplusplus20
++        header "SecurityFlagsForSwift.h"
++        export *
++    }
++
+     // FIXME: These parts of the module map needs work as discussed in https://github.com/WebKit/WebKit/pull/54322
+ 
+     module WebKit_Internal_Cxx {
+diff --git a/Source/WebKit/NetworkProcess/NetworkProcess.cpp b/Source/WebKit/NetworkProcess/NetworkProcess.cpp
+index 185814a3e1e5b..54c1724dd5ef7 100644
+--- a/Source/WebKit/NetworkProcess/NetworkProcess.cpp
++++ b/Source/WebKit/NetworkProcess/NetworkProcess.cpp
+@@ -321,7 +321,7 @@ void NetworkProcess::initializeNetworkProcess(NetworkProcessCreationParameters&&
+     CompletionHandlerCallingScope callCompletionHandler(WTF::move(completionHandler));
+ 
+     applyProcessCreationParameters(WTF::move(parameters.auxiliaryProcessParameters));
+-    SecurityFlags::update(WTF::move(parameters.securityFlags));
++    SecurityFlags::Storage::update(WTF::move(parameters.securityFlags));
+ #if HAVE(SEC_KEY_PROXY)
+     WTF::setProcessPrivileges({ ProcessPrivilege::CanAccessRawCookies });
+ #else
+@@ -473,9 +473,9 @@ void NetworkProcess::sharedPreferencesForWebProcessDidChange(WebCore::ProcessIde
+     completionHandler();
+ }
+ 
+-void NetworkProcess::securityFlagsDidChange(SecurityFlags&& securityFlags)
++void NetworkProcess::securityFlagsDidChange(SecurityFlags::Storage&& securityFlags)
+ {
+-    SecurityFlags::update(WTF::move(securityFlags));
++    SecurityFlags::Storage::update(WTF::move(securityFlags));
+ }
+ 
+ void NetworkProcess::isSecurityFlagEnabledForTesting(const String& flagName, CompletionHandler<void(std::optional<bool>)>&& completionHandler)
+diff --git a/Source/WebKit/NetworkProcess/NetworkProcess.h b/Source/WebKit/NetworkProcess/NetworkProcess.h
+index 4778da456d55d..2fbe8a512346c 100644
+--- a/Source/WebKit/NetworkProcess/NetworkProcess.h
++++ b/Source/WebKit/NetworkProcess/NetworkProcess.h
+@@ -563,7 +563,7 @@ class NetworkProcess final : public AuxiliaryProcess, private DownloadManager::C
+     void initializeNetworkProcess(NetworkProcessCreationParameters&&, CompletionHandler<void()>&&);
+     void createNetworkConnectionToWebProcess(WebCore::ProcessIdentifier, PAL::SessionID, NetworkProcessConnectionParameters&&,  CompletionHandler<void(std::optional<IPC::Connection::Handle>&&, WebCore::HTTPCookieAcceptPolicy)>&&);
+     void sharedPreferencesForWebProcessDidChange(WebCore::ProcessIdentifier, SharedPreferencesForWebProcess&&, CompletionHandler<void()>&&);
+-    void securityFlagsDidChange(SecurityFlags&&);
++    void securityFlagsDidChange(SecurityFlags::Storage&&);
+     void isSecurityFlagEnabledForTesting(const String&, CompletionHandler<void(std::optional<bool>)>&&);
+ 
+     void fetchWebsitesWithUserInteractions(PAL::SessionID, CompletionHandler<void(std::optional<HashMap<RegistrableDomain, WallTime>>&&)>&&);
+diff --git a/Source/WebKit/NetworkProcess/NetworkProcess.messages.in b/Source/WebKit/NetworkProcess/NetworkProcess.messages.in
+index 1ffb08f09491c..f0204242bc9b3 100644
+--- a/Source/WebKit/NetworkProcess/NetworkProcess.messages.in
++++ b/Source/WebKit/NetworkProcess/NetworkProcess.messages.in
+@@ -30,7 +30,7 @@ messages -> NetworkProcess : AuxiliaryProcess WantsAsyncDispatchMessage {
+ 
+     CreateNetworkConnectionToWebProcess(WebCore::ProcessIdentifier processIdentifier, PAL::SessionID sessionID, struct WebKit::NetworkProcessConnectionParameters parameters) -> (std::optional<IPC::ConnectionHandle> connectionHandle, enum:uint8_t WebCore::HTTPCookieAcceptPolicy cookieAcceptPolicy) AllowedWhenWaitingForSyncReply
+     SharedPreferencesForWebProcessDidChange(WebCore::ProcessIdentifier processIdentifier, struct WebKit::SharedPreferencesForWebProcess sharedPreferencesForWebProcess) -> ()
+-    SecurityFlagsDidChange(struct WebKit::SecurityFlags securityFlags)
++    SecurityFlagsDidChange(struct WebKit::SecurityFlags::Storage securityFlags)
+     IsSecurityFlagEnabledForTesting(String flagName) -> (std::optional<bool> enabled)
+ 
+     AddAllowedFirstPartyForCookies(WebCore::ProcessIdentifier processIdentifier, WebCore::RegistrableDomain firstPartyForCookies, enum:bool WebKit::LoadedWebArchive loadedWebArchive) -> ()
+diff --git a/Source/WebKit/NetworkProcess/NetworkProcessCreationParameters.h b/Source/WebKit/NetworkProcess/NetworkProcessCreationParameters.h
+index 33e1b47181f73..eb9a03cc25fe2 100644
+--- a/Source/WebKit/NetworkProcess/NetworkProcessCreationParameters.h
++++ b/Source/WebKit/NetworkProcess/NetworkProcessCreationParameters.h
+@@ -49,7 +49,7 @@ struct WebsiteDataStoreParameters;
+ struct NetworkProcessCreationParameters {
+     AuxiliaryProcessCreationParameters auxiliaryProcessParameters;
+ 
+-    SecurityFlags securityFlags;
++    SecurityFlags::Storage securityFlags;
+ 
+     CacheModel cacheModel { CacheModel::DocumentViewer };
+ 
+diff --git a/Source/WebKit/NetworkProcess/NetworkProcessCreationParameters.serialization.in b/Source/WebKit/NetworkProcess/NetworkProcessCreationParameters.serialization.in
+index 4595aac4fdc20..78363dbc60481 100644
+--- a/Source/WebKit/NetworkProcess/NetworkProcessCreationParameters.serialization.in
++++ b/Source/WebKit/NetworkProcess/NetworkProcessCreationParameters.serialization.in
+@@ -25,7 +25,7 @@ headers: "NetworkProcessCreationParameters.h" "AuxiliaryProcessCreationParameter
+ [RValue] struct WebKit::NetworkProcessCreationParameters {
+     WebKit::AuxiliaryProcessCreationParameters auxiliaryProcessParameters
+ 
+-    WebKit::SecurityFlags securityFlags
++    WebKit::SecurityFlags::Storage securityFlags
+ 
+     WebKit::CacheModel cacheModel
+ 
+diff --git a/Source/WebKit/NetworkProcess/cocoa/NetworkProcessCocoa.mm b/Source/WebKit/NetworkProcess/cocoa/NetworkProcessCocoa.mm
+index 1ac473d898850..d90ccf8328a58 100644
+--- a/Source/WebKit/NetworkProcess/cocoa/NetworkProcessCocoa.mm
++++ b/Source/WebKit/NetworkProcess/cocoa/NetworkProcessCocoa.mm
+@@ -124,7 +124,7 @@ static void blockNetworkAccessIfNeeded(IPC::Connection* parentProcessConnection)
+ 
+ void NetworkProcess::platformInitializeNetworkProcessCocoa(const NetworkProcessCreationParameters& parameters)
+ {
+-    RELEASE_LOG(Process, "SecurityFlags: radar184485266 is %" PUBLIC_LOG_STRING, securityFlags().radar184485266() ? "enforced" : "disabled");
++    RELEASE_LOG(Process, "SecurityFlags: radar184485266 is %" PUBLIC_LOG_STRING, SecurityFlags::radar184485266() ? "enforced" : "disabled");
+ 
+     m_isParentProcessFullWebBrowserOrRunningTest = parameters.isParentProcessFullWebBrowserOrRunningTest;
+ #if PLATFORM(IOS_FAMILY)
+diff --git a/Source/WebKit/Scripts/SecurityFlagsTemplates/SecurityFlags.cpp.erb b/Source/WebKit/Scripts/SecurityFlagsTemplates/SecurityFlags.cpp.erb
+index 518134701c05f..f7d67c3c75a94 100644
+--- a/Source/WebKit/Scripts/SecurityFlagsTemplates/SecurityFlags.cpp.erb
++++ b/Source/WebKit/Scripts/SecurityFlagsTemplates/SecurityFlags.cpp.erb
+@@ -31,31 +31,24 @@
+ #include <wtf/RunLoop.h>
+ #include <wtf/RuntimeApplicationChecks.h>
+ 
+-namespace WebKit {
++namespace WebKit::SecurityFlags {
+ 
+-SecurityFlags SecurityFlags::s_flagsForProcess;
++Storage Storage::s_forProcess;
+ 
+-const SecurityFlags& securityFlags()
+-{
+-    ASSERT(!isInWebProcess());
+-
+-    return SecurityFlags::s_flagsForProcess;
+-}
+-
+-bool SecurityFlags::update(SecurityFlags&& flags)
++bool Storage::update(Storage&& flags)
+ {
+     // Release-assert on the write side: a write there would disable flags, where a read answers the secure default.
+     RELEASE_ASSERT(!isInWebProcess());
+     ASSERT(RunLoop::isMain());
+ 
+-    if (flags == s_flagsForProcess)
++    if (flags == s_forProcess)
+         return false;
+ 
+-    s_flagsForProcess.replaceWith(flags);
++    s_forProcess.replaceWith(flags);
+     return true;
+ }
+ 
+-bool SecurityFlags::disableFlagNamed(StringView name)
++bool Storage::disableFlagNamed(StringView name)
+ {
+ <% @securityFlags.each do |flag| -%>
+ <%- if flag.condition -%>
+@@ -72,7 +65,7 @@ bool SecurityFlags::disableFlagNamed(StringView name)
+     return false;
+ }
+ 
+-std::optional<bool> SecurityFlags::isFlagEnabledNamedForTesting(StringView name) const
++std::optional<bool> Storage::isFlagEnabledNamedForTesting(StringView name) const
+ {
+ <% @securityFlags.each do |flag| -%>
+ <%- if flag.condition -%>
+@@ -87,7 +80,7 @@ std::optional<bool> SecurityFlags::isFlagEnabledNamedForTesting(StringView name)
+     return std::nullopt;
+ }
+ 
+-void SecurityFlags::replaceWith(const SecurityFlags& other)
++void Storage::replaceWith(const Storage& other)
+ {
+     for (size_t index = 0; index < flagCount; ++index) {
+         if (other.m_disabledFlags.get(index))
+@@ -97,4 +90,4 @@ void SecurityFlags::replaceWith(const SecurityFlags& other)
+     }
+ }
+ 
+-} // namespace WebKit
++} // namespace WebKit::SecurityFlags
+diff --git a/Source/WebKit/Scripts/SecurityFlagsTemplates/SecurityFlags.h.erb b/Source/WebKit/Scripts/SecurityFlagsTemplates/SecurityFlags.h.erb
+index 9c4cf20651fd1..04ac7c44785c3 100644
+--- a/Source/WebKit/Scripts/SecurityFlagsTemplates/SecurityFlags.h.erb
++++ b/Source/WebKit/Scripts/SecurityFlagsTemplates/SecurityFlags.h.erb
+@@ -30,21 +30,30 @@
+ #include <array>
+ #include <optional>
+ #include <wtf/BitSet.h>
++#include <wtf/RuntimeApplicationChecks.h>
+ #include <wtf/text/StringView.h>
+ 
+-namespace WebKit {
++namespace WebKit::SecurityFlags {
+ 
+ // Generated from Source/WTF/Scripts/Preferences/SecurityFlags.yaml. Stores the *disabled* flags, so zero means every fix is enforced.
+ // Reads are atomic per flag, so a check may run on any thread. Never send this to the WebContent process.
+-struct SecurityFlags {
++struct Storage {
+     // A flag's bit is its sorted position and is not stable across versions; the wire form carries names, not bits.
+     static constexpr size_t flagCount = <%= @securityFlags.size %>;
+ 
+-    SecurityFlags() = default;
+-    SecurityFlags(const SecurityFlags&) = default;
++    Storage() = default;
++    Storage(const Storage&) = default;
+ 
+     // Overwriting the words in place is not safe against a reader on another thread, so replaceWith() is the only way.
+-    SecurityFlags& operator=(const SecurityFlags&) = delete;
++    Storage& operator=(const Storage&) = delete;
++
++    // The value for this process. Inline so that a Swift caller resolves the read here, rather than through a symbol
++    // this framework does not export.
++    static const Storage& forProcess()
++    {
++        ASSERT(!isInWebProcess());
++        return s_forProcess;
++    }
+ 
+ <% @securityFlags.each do |flag| -%>
+ <%- if flag.condition -%>
+@@ -61,12 +70,12 @@ struct SecurityFlags {
+     bool disableFlagNamed(StringView);
+ 
+     // Applies one flag at a time, so a reader on another thread always sees a well-defined value for the flag it asked about.
+-    void replaceWith(const SecurityFlags&);
++    void replaceWith(const Storage&);
+ 
+-    // Replaces the value securityFlags() answers for this process; true when that value changed.
+-    static bool update(SecurityFlags&&);
++    // Replaces the value forProcess() answers; true when that value changed.
++    static bool update(Storage&&);
+ 
+-    bool operator==(const SecurityFlags&) const = default;
++    bool operator==(const Storage&) const = default;
+ 
+     // Nullopt if this build has no flag by that name.
+     std::optional<bool> isFlagEnabledNamedForTesting(StringView) const;
+@@ -84,7 +93,7 @@ struct SecurityFlags {
+         return words;
+     }
+ 
+-    static std::optional<SecurityFlags> fromDisabledFlagsForIPC(std::array<uint64_t, ipcWordCount> words)
++    static std::optional<Storage> fromDisabledFlagsForIPC(std::array<uint64_t, ipcWordCount> words)
+     {
+         // A bit belonging to no flag can only be a sender bug, so reject rather than quietly dropping it.
+         for (size_t index = flagCount; index < ipcWordCount * 64; ++index) {
+@@ -92,7 +101,7 @@ struct SecurityFlags {
+                 return std::nullopt;
+         }
+ 
+-        SecurityFlags flags;
++        Storage flags;
+         for (size_t index = 0; index < flagCount; ++index) {
+             if (words[index / 64] & (1ULL << (index % 64)))
+                 flags.m_disabledFlags.set(index);
+@@ -101,14 +110,27 @@ struct SecurityFlags {
+     }
+ 
+ private:
+-    friend const SecurityFlags& securityFlags();
+-
+-    static SecurityFlags s_flagsForProcess;
++    static Storage s_forProcess;
+ 
+     WTF::BitSet<flagCount> m_disabledFlags;
+ };
+ 
+-// The one value for this process. The WebContent process is never given one, so reading there is a bug.
+-const SecurityFlags& securityFlags();
++// A flag check, in C++ and in Swift alike: SecurityFlags::radarNNNNNN().
++<% @securityFlags.each do |flag| -%>
++<%- if flag.condition -%>
++#if <%= flag.condition %>
++<%- end -%>
++inline bool <%= flag.name %>() { return Storage::forProcess().<%= flag.name %>(); }
++<%- if flag.condition -%>
++#endif
++<%- end -%>
++<% end -%>
++
++} // namespace WebKit::SecurityFlags
++
++namespace WebKit {
++
++// For the code that hands the whole value on, such as process creation parameters.
++inline const SecurityFlags::Storage& securityFlags() { return SecurityFlags::Storage::forProcess(); }
+ 
+ } // namespace WebKit
+diff --git a/Source/WebKit/Scripts/SecurityFlagsTemplates/SecurityFlags.serialization.in.erb b/Source/WebKit/Scripts/SecurityFlagsTemplates/SecurityFlags.serialization.in.erb
+index eadf4f7a855eb..6b41f360cc45f 100644
+--- a/Source/WebKit/Scripts/SecurityFlagsTemplates/SecurityFlags.serialization.in.erb
++++ b/Source/WebKit/Scripts/SecurityFlagsTemplates/SecurityFlags.serialization.in.erb
+@@ -24,8 +24,9 @@
+ # THE POSSIBILITY OF SUCH DAMAGE.
+ 
+ # WebKitPlatform because the WebKit framework does not export the generated coders, and TestIPC has to link this one.
++# CustomHeader because the generator otherwise guesses the header from the namespace, which is not what this is called.
+ webkit_platform_headers: "SecurityFlags.h"
+ 
+-[WebKitPlatform, CreateUsing=fromDisabledFlagsForIPC] struct WebKit::SecurityFlags {
+-    std::array<uint64_t, WebKit::SecurityFlags::ipcWordCount> disabledFlagsForIPC();
++[CustomHeader, WebKitPlatform, CreateUsing=fromDisabledFlagsForIPC] struct WebKit::SecurityFlags::Storage {
++    std::array<uint64_t, WebKit::SecurityFlags::Storage::ipcWordCount> disabledFlagsForIPC();
+ }
+diff --git a/Source/WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm b/Source/WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm
+index 6af9f2f655a69..c3884fc716c3a 100644
+--- a/Source/WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm
++++ b/Source/WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm
+@@ -634,7 +634,7 @@ static void logProcessPoolState(const WebProcessPool& pool)
+     parameters.enableEnhancedSecurityLinks = ![defaults objectForKey:WebPreferencesKey::enhancedSecurityLinksEnabledKey().createNSString().get()] || [defaults boolForKey:WebPreferencesKey::enhancedSecurityLinksEnabledKey().createNSString().get()];
+ #endif
+ 
+-    RELEASE_LOG(Process, "SecurityFlags: radar184485266 is %" PUBLIC_LOG_STRING, securityFlags().radar184485266() ? "enforced" : "disabled");
++    RELEASE_LOG(Process, "SecurityFlags: radar184485266 is %" PUBLIC_LOG_STRING, SecurityFlags::radar184485266() ? "enforced" : "disabled");
+ }
+ 
+ void WebProcessPool::platformInvalidateContext()
+diff --git a/Source/WebKit/UIProcess/GPU/GPUProcessProxy.cpp b/Source/WebKit/UIProcess/GPU/GPUProcessProxy.cpp
+index 5ce90a7ff3042..5681ee72f347f 100644
+--- a/Source/WebKit/UIProcess/GPU/GPUProcessProxy.cpp
++++ b/Source/WebKit/UIProcess/GPU/GPUProcessProxy.cpp
+@@ -554,7 +554,7 @@ void GPUProcessProxy::sharedPreferencesForWebProcessDidChange(WebProcessProxy& w
+     sendWithAsyncReply(Messages::GPUProcess::SharedPreferencesForWebProcessDidChange { webProcessProxy.coreProcessIdentifier(), WTF::move(sharedPreferencesForWebProcess) }, WTF::move(completionHandler));
+ }
+ 
+-void GPUProcessProxy::securityFlagsDidChange(const SecurityFlags& securityFlags)
++void GPUProcessProxy::securityFlagsDidChange(const SecurityFlags::Storage& securityFlags)
+ {
+     send(Messages::GPUProcess::SecurityFlagsDidChange { securityFlags }, 0);
+ }
+diff --git a/Source/WebKit/UIProcess/GPU/GPUProcessProxy.h b/Source/WebKit/UIProcess/GPU/GPUProcessProxy.h
+index 3732e318a49df..369a7c0fb07e1 100644
+--- a/Source/WebKit/UIProcess/GPU/GPUProcessProxy.h
++++ b/Source/WebKit/UIProcess/GPU/GPUProcessProxy.h
+@@ -84,7 +84,7 @@ class WebsiteDataStore;
+ struct CoreIPCAuditToken;
+ struct GPUProcessConnectionParameters;
+ struct GPUProcessCreationParameters;
+-struct SecurityFlags;
++namespace SecurityFlags { struct Storage; }
+ struct SharedPreferencesForWebProcess;
+ 
+ class GPUProcessProxy final : public AuxiliaryProcessProxy {
+@@ -101,7 +101,7 @@ class GPUProcessProxy final : public AuxiliaryProcessProxy {
+     void createGPUProcessConnection(WebProcessProxy&, IPC::Connection::Handle&&, GPUProcessConnectionParameters&&);
+ 
+     void sharedPreferencesForWebProcessDidChange(WebProcessProxy&, SharedPreferencesForWebProcess&&, CompletionHandler<void()>&&);
+-    void securityFlagsDidChange(const SecurityFlags&);
++    void securityFlagsDidChange(const SecurityFlags::Storage&);
+ 
+     void updateProcessAssertion();
+ 
+diff --git a/Source/WebKit/UIProcess/Model/ModelProcessProxy.cpp b/Source/WebKit/UIProcess/Model/ModelProcessProxy.cpp
+index 5c09a7ffb2cbb..71812e23fbe75 100644
+--- a/Source/WebKit/UIProcess/Model/ModelProcessProxy.cpp
++++ b/Source/WebKit/UIProcess/Model/ModelProcessProxy.cpp
+@@ -174,7 +174,7 @@ void ModelProcessProxy::sharedPreferencesForWebProcessDidChange(WebProcessProxy&
+     sendWithAsyncReply(Messages::ModelProcess::SharedPreferencesForWebProcessDidChange { webProcessProxy.coreProcessIdentifier(), WTF::move(sharedPreferencesForWebProcess) }, WTF::move(completionHandler));
+ }
+ 
+-void ModelProcessProxy::securityFlagsDidChange(const SecurityFlags& securityFlags)
++void ModelProcessProxy::securityFlagsDidChange(const SecurityFlags::Storage& securityFlags)
+ {
+     send(Messages::ModelProcess::SecurityFlagsDidChange { securityFlags }, 0);
+ }
+diff --git a/Source/WebKit/UIProcess/Model/ModelProcessProxy.h b/Source/WebKit/UIProcess/Model/ModelProcessProxy.h
+index cf56343c0ea3d..8f4f3175b8e24 100644
+--- a/Source/WebKit/UIProcess/Model/ModelProcessProxy.h
++++ b/Source/WebKit/UIProcess/Model/ModelProcessProxy.h
+@@ -60,7 +60,7 @@ class WebProcessProxy;
+ class WebsiteDataStore;
+ struct ModelProcessConnectionParameters;
+ struct ModelProcessCreationParameters;
+-struct SecurityFlags;
++namespace SecurityFlags { struct Storage; }
+ struct SharedPreferencesForWebProcess;
+ 
+ class ModelProcessProxy final : public AuxiliaryProcessProxy {
+@@ -75,7 +75,7 @@ class ModelProcessProxy final : public AuxiliaryProcessProxy {
+ 
+     void createModelProcessConnection(WebProcessProxy&, IPC::Connection::Handle&& connectionIdentifier, ModelProcessConnectionParameters&&);
+     void sharedPreferencesForWebProcessDidChange(WebProcessProxy&, SharedPreferencesForWebProcess&&, CompletionHandler<void()>&&);
+-    void securityFlagsDidChange(const SecurityFlags&);
++    void securityFlagsDidChange(const SecurityFlags::Storage&);
+ 
+     void updateProcessAssertion();
+ 
+diff --git a/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp b/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp
+index a04cb27926241..c476aa16613a9 100644
+--- a/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp
++++ b/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp
+@@ -407,7 +407,7 @@ void NetworkProcessProxy::sharedPreferencesForWebProcessDidChange(WebProcessProx
+     sendWithAsyncReply(Messages::NetworkProcess::SharedPreferencesForWebProcessDidChange { webProcessProxy.coreProcessIdentifier(), WTF::move(sharedPreferencesForWebProcess) }, WTF::move(completionHandler));
+ }
+ 
+-void NetworkProcessProxy::securityFlagsDidChange(const SecurityFlags& securityFlags)
++void NetworkProcessProxy::securityFlagsDidChange(const SecurityFlags::Storage& securityFlags)
+ {
+     send(Messages::NetworkProcess::SecurityFlagsDidChange { securityFlags }, 0);
+ }
+diff --git a/Source/WebKit/UIProcess/Network/NetworkProcessProxy.h b/Source/WebKit/UIProcess/Network/NetworkProcessProxy.h
+index 6fb58e05bc283..e9328321d2f72 100644
+--- a/Source/WebKit/UIProcess/Network/NetworkProcessProxy.h
++++ b/Source/WebKit/UIProcess/Network/NetworkProcessProxy.h
+@@ -124,7 +124,7 @@ enum class WebsiteDataType : uint32_t;
+ 
+ struct FrameInfoData;
+ struct NetworkProcessCreationParameters;
+-struct SecurityFlags;
++namespace SecurityFlags { struct Storage; }
+ struct ResourceLoadInfo;
+ struct WebPushMessage;
+ struct WebsiteData;
+@@ -156,7 +156,7 @@ class NetworkProcessProxy final : public AuxiliaryProcessProxy {
+     void getNetworkProcessConnection(WebProcessProxy&, CompletionHandler<void(NetworkProcessConnectionInfo&&)>&&);
+ 
+     void sharedPreferencesForWebProcessDidChange(WebProcessProxy&, SharedPreferencesForWebProcess&&, CompletionHandler<void()>&&);
+-    void securityFlagsDidChange(const SecurityFlags&);
++    void securityFlagsDidChange(const SecurityFlags::Storage&);
+     void isSecurityFlagEnabledForTesting(const String&, CompletionHandler<void(std::optional<bool>)>&&);
+ 
+     Ref<DownloadProxy> createDownloadProxy(WebsiteDataStore&, Ref<API::DownloadClient>&&, const WebCore::ResourceRequest&, const std::optional<FrameInfoData>&, WebPageProxy* originatingPage);
+diff --git a/Source/WebKit/UIProcess/SecurityFlagsController.cpp b/Source/WebKit/UIProcess/SecurityFlagsController.cpp
+index dcc80486bc7fe..24922e8c818c9 100644
+--- a/Source/WebKit/UIProcess/SecurityFlagsController.cpp
++++ b/Source/WebKit/UIProcess/SecurityFlagsController.cpp
+@@ -52,7 +52,7 @@ void SecurityFlagsController::initialize()
+ SecurityFlagsController::SecurityFlagsController()
+     : m_persistentlyDisabledNames(platformPersistentlyDisabledFlagNames())
+ {
+-    SecurityFlags::update(flagsWithNamesDisabled({ }, IncludePersistentNames::Yes));
++    SecurityFlags::Storage::update(flagsWithNamesDisabled({ }, IncludePersistentNames::Yes));
+ 
+     for (auto& name : borrow(m_persistentlyDisabledNames)) {
+         UNUSED_VARIABLE(name);
+@@ -60,9 +60,9 @@ SecurityFlagsController::SecurityFlagsController()
+     }
+ }
+ 
+-SecurityFlags SecurityFlagsController::flagsWithNamesDisabled(const Vector<String>& names, IncludePersistentNames includePersistentNames) const
++SecurityFlags::Storage SecurityFlagsController::flagsWithNamesDisabled(const Vector<String>& names, IncludePersistentNames includePersistentNames) const
+ {
+-    SecurityFlags flags;
++    SecurityFlags::Storage flags;
+     size_t unknownNameCount = 0;
+ 
+     for (auto& name : borrow(names)) {
+@@ -92,9 +92,9 @@ void SecurityFlagsController::setDisabledFlagsNamedForTesting(const Vector<Strin
+     apply(flagsWithNamesDisabled(names, IncludePersistentNames::No));
+ }
+ 
+-void SecurityFlagsController::apply(SecurityFlags&& newFlags)
++void SecurityFlagsController::apply(SecurityFlags::Storage&& newFlags)
+ {
+-    if (SecurityFlags::update(WTF::move(newFlags)))
++    if (SecurityFlags::Storage::update(WTF::move(newFlags)))
+         propagateToChildProcesses();
+ }
+ 
+diff --git a/Source/WebKit/UIProcess/SecurityFlagsController.h b/Source/WebKit/UIProcess/SecurityFlagsController.h
+index 32be0df5e9cf7..31abbad2fbc36 100644
+--- a/Source/WebKit/UIProcess/SecurityFlagsController.h
++++ b/Source/WebKit/UIProcess/SecurityFlagsController.h
+@@ -56,8 +56,8 @@ class SecurityFlagsController {
+     SecurityFlagsController();
+ 
+     enum class IncludePersistentNames : bool { No, Yes };
+-    SecurityFlags flagsWithNamesDisabled(const Vector<String>&, IncludePersistentNames) const;
+-    void apply(SecurityFlags&&);
++    SecurityFlags::Storage flagsWithNamesDisabled(const Vector<String>&, IncludePersistentNames) const;
++    void apply(SecurityFlags::Storage&&);
+     void propagateToChildProcesses();
+ 
+     static Vector<String> platformPersistentlyDisabledFlagNames();
+diff --git a/Source/WebKit/WebKit.xcodeproj/project.pbxproj b/Source/WebKit/WebKit.xcodeproj/project.pbxproj
+index 241c2b5498957..b827c591f1cb2 100644
+--- a/Source/WebKit/WebKit.xcodeproj/project.pbxproj
++++ b/Source/WebKit/WebKit.xcodeproj/project.pbxproj
+@@ -3700,6 +3700,7 @@
+ 		07EF07582745A8160066EA04 /* DisplayCaptureSessionManager.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = DisplayCaptureSessionManager.mm; sourceTree = "<group>"; };
+ 		07EF07592745A8160066EA04 /* DisplayCaptureSessionManager.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = DisplayCaptureSessionManager.h; sourceTree = "<group>"; };
+ 		07EF24BE2E309EFE004429B6 /* WebKitInternalCxx.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = WebKitInternalCxx.h; sourceTree = "<group>"; };
++		5E55104200000000000C0001 /* SecurityFlagsForSwift.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SecurityFlagsForSwift.h; sourceTree = "<group>"; };
+ 		07F0337B30107D3900B69551 /* WKFastScrollTracker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WKFastScrollTracker.swift; sourceTree = "<group>"; };
+ 		07F0337D3B2E1A0044AABBCC /* WKDirectionalScrollLockTracker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WKDirectionalScrollLockTracker.swift; sourceTree = "<group>"; };
+ 		07F1A2B52F900F010000DA03 /* WKWebView+RefreshControl.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = "WKWebView+RefreshControl.swift"; sourceTree = "<group>"; };
+@@ -9720,6 +9721,7 @@
+ 			isa = PBXGroup;
+ 			children = (
+ 				0744DA532CE05F9500AACC81 /* module.modulemap */,
++				5E55104200000000000C0001 /* SecurityFlagsForSwift.h */,
+ 				07EF24BE2E309EFE004429B6 /* WebKitInternalCxx.h */,
+ 			);
+ 			path = Internal;
+diff --git a/Tools/TestWebKitAPI/Tests/IPC/ArgumentCoderTests.cpp b/Tools/TestWebKitAPI/Tests/IPC/ArgumentCoderTests.cpp
+index 050a2e9b518f5..97d193d9a7f80 100644
+--- a/Tools/TestWebKitAPI/Tests/IPC/ArgumentCoderTests.cpp
++++ b/Tools/TestWebKitAPI/Tests/IPC/ArgumentCoderTests.cpp
+@@ -783,23 +783,23 @@ TEST(ArgumentCoderShareableResourceHandle, OverflowingOffsetAndSizeIsRejectedNot
+ TEST(ArgumentCoderSecurityFlags, SecureDefaultRoundTrips)
+ {
+     IPC::Encoder encoder(IPC::MessageName::IPCTester_EmptyMessage, 0);
+-    encoder << WebKit::SecurityFlags { };
++    encoder << WebKit::SecurityFlags::Storage { };
+ 
+     auto decoder = IPC::Decoder::create(encoder.span(), { });
+     ASSERT_TRUE(decoder);
+ 
+-    auto flags = decoder->decode<WebKit::SecurityFlags>();
++    auto flags = decoder->decode<WebKit::SecurityFlags::Storage>();
+     ASSERT_TRUE(flags.has_value());
+-    EXPECT_TRUE(*flags == WebKit::SecurityFlags { });
++    EXPECT_TRUE(*flags == WebKit::SecurityFlags::Storage { });
+ }
+ 
+ TEST(ArgumentCoderSecurityFlags, DisabledFlagRoundTrips)
+ {
+-    std::array<uint64_t, WebKit::SecurityFlags::ipcWordCount> words { };
++    std::array<uint64_t, WebKit::SecurityFlags::Storage::ipcWordCount> words { };
+     words[0] |= 1ULL;
+-    auto original = WebKit::SecurityFlags::fromDisabledFlagsForIPC(words);
++    auto original = WebKit::SecurityFlags::Storage::fromDisabledFlagsForIPC(words);
+     ASSERT_TRUE(original.has_value());
+-    EXPECT_FALSE(*original == WebKit::SecurityFlags { });
++    EXPECT_FALSE(*original == WebKit::SecurityFlags::Storage { });
+ 
+     IPC::Encoder encoder(IPC::MessageName::IPCTester_EmptyMessage, 0);
+     encoder << *original;
+@@ -807,7 +807,7 @@ TEST(ArgumentCoderSecurityFlags, DisabledFlagRoundTrips)
+     auto decoder = IPC::Decoder::create(encoder.span(), { });
+     ASSERT_TRUE(decoder);
+ 
+-    auto flags = decoder->decode<WebKit::SecurityFlags>();
++    auto flags = decoder->decode<WebKit::SecurityFlags::Storage>();
+     ASSERT_TRUE(flags.has_value());
+     EXPECT_TRUE(*flags == *original);
+     EXPECT_EQ(flags->disabledFlagsForIPC(), words);
+@@ -817,11 +817,11 @@ TEST(ArgumentCoderSecurityFlags, BitBelongingToNoFlagIsRejectedNotCrashed)
+ {
+     // A flag count that fills the last word leaves no bit for this test to set, and flagCount / 64 would then
+     // index one past the end.
+-    if constexpr (!(WebKit::SecurityFlags::flagCount % 64))
++    if constexpr (!(WebKit::SecurityFlags::Storage::flagCount % 64))
+         GTEST_SKIP() << "every bit belongs to a flag at this flag count";
+     else {
+-        std::array<uint64_t, WebKit::SecurityFlags::ipcWordCount> words { };
+-        words[WebKit::SecurityFlags::flagCount / 64] |= 1ULL << (WebKit::SecurityFlags::flagCount % 64);
++        std::array<uint64_t, WebKit::SecurityFlags::Storage::ipcWordCount> words { };
++        words[WebKit::SecurityFlags::Storage::flagCount / 64] |= 1ULL << (WebKit::SecurityFlags::Storage::flagCount % 64);
+ 
+         IPC::Encoder encoder(IPC::MessageName::IPCTester_EmptyMessage, 0);
+         encoder << words;
+@@ -829,7 +829,7 @@ TEST(ArgumentCoderSecurityFlags, BitBelongingToNoFlagIsRejectedNotCrashed)
+         auto decoder = IPC::Decoder::create(encoder.span(), { });
+         ASSERT_TRUE(decoder);
+ 
+-        auto flags = decoder->decode<WebKit::SecurityFlags>();
++        auto flags = decoder->decode<WebKit::SecurityFlags::Storage>();
+         EXPECT_FALSE(flags.has_value());
+     }
+ }

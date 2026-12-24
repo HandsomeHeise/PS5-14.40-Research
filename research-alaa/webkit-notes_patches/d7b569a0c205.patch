@@ -1,0 +1,2020 @@
+From d7b569a0c205c0b0346ce3c268cec676b712f466 Mon Sep 17 00:00:00 2001
+From: Anne van Kesteren <annevk@annevk.nl>
+Date: Fri, 6 Nov 2026 23:42:27 -0800
+Subject: [PATCH] Implement Report and ReportBody as dictionaries
+ https://bugs.webkit.org/show_bug.cgi?id=330301 rdar://191919096
+
+Reviewed by Ryan Reno and Brent Fulgham.
+
+ReportingObserver now gives its callback and takeRecords() reports as plain
+objects, as the Reporting API has required since
+https://github.com/w3c/reporting/pull/284. This removes the Report,
+ReportBody, and body interfaces, including the Report, ReportBody, and
+CSPViolationReportBody globals and the toJSON() methods. Reports can now be
+structured-cloned, which web platform tests rely on to post them from workers
+and frames.
+
+Chrome and Firefox still ship interfaces with toJSON(), but
+https://github.com/w3c/reporting/issues/216 agreed on this change, and the risk
+is deemed minimal: reading a report or passing it to JSON.stringify() still
+works, explicit toJSON() calls are very rare per GitHub search, and when one
+throws, only the reports of that ReportingObserver callback are lost.
+
+Report.idl declares the dictionaries. Its body member is a union of the body
+dictionaries, as a dictionary member converts with its declared type. The C++
+Report and ReportBody classes remain for buffering, IPC, and network reports;
+takeRecords() converts them.
+
+The bindings generator now lists every IDL file whose types a binding uses in
+the binding's .dep file, not only its ancestors. Otherwise incremental builds
+keep the JSReportingObserver and JSReportingObserverCallback bindings, which
+need to change now that Report is a dictionary.
+
+The imported web platform tests no longer call toJSON() and post reports
+themselves.
+
+Tests: imported/w3c/web-platform-tests/content-security-policy/reporting-api/report-body-dictionary.https.html
+       imported/w3c/web-platform-tests/reporting/historical.any.html
+       imported/w3c/web-platform-tests/reporting/historical.any.serviceworker.html
+       imported/w3c/web-platform-tests/reporting/historical.any.sharedworker.html
+       imported/w3c/web-platform-tests/reporting/historical.any.worker.html
+       imported/w3c/web-platform-tests/reporting/report-dictionary.html
+       imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/cache-storage-reporting-dedicated-worker.https.html
+       imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/cache-storage-reporting-service-worker.https.html
+       imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/cache-storage-reporting-shared-worker.https.html
+       imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/reporting-to-frame-owner.https.html
+       imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/reporting-to-worker-owner.https.html
+
+Canonical link: https://commits.webkit.org/326027@main
+---
+ LayoutTests/TestExpectations                  |  7 --
+ .../report-body-dictionary.https-expected.txt |  3 +
+ .../report-body-dictionary.https.html         | 37 ++++++++
+ .../reporting-api/w3c-import.log              |  1 +
+ ...local-documents-inheriting-none.https.html |  2 +-
+ ...orting-dedicated-worker.https-expected.txt |  4 +-
+ ...ache-storage-reporting-document.https.html |  2 +-
+ ...eporting-service-worker.https-expected.txt |  4 +-
+ ...reporting-shared-worker.https-expected.txt |  4 +-
+ .../reporting-navigation.https.window.js      |  4 +-
+ ...reporting-subresource-corp.https.window.js |  4 +-
+ .../workers-coep-report.https.html            |  4 +-
+ ...ed-and-service-worker-responses.https.html |  6 +-
+ .../reporting-navigation.https.html           |  4 +-
+ .../reporting-subresource-corp.https.html     |  4 +-
+ ...eporting-to-frame-owner.https-expected.txt | 15 ++--
+ ...porting-to-worker-owner.https-expected.txt | 14 ++-
+ .../resources/reporting-worker.js             |  8 +-
+ .../resources/worker-owner.js                 |  2 +-
+ ...ng-cache-storage-corp.tentative.https.html |  4 +-
+ ...vice-worker-responses.tentative.https.html |  6 +-
+ ...ting-dedicated-worker.tentative.https.html |  4 +-
+ ...ting-subresource-corp.tentative.https.html |  4 +-
+ .../reporting.tentative.https.html            |  2 +-
+ .../resources/reporting-worker.js             |  2 +-
+ .../permissions-policy-report-json.js         |  9 +-
+ .../reporting/generateTestReport.html         |  6 +-
+ .../reporting/historical.any-expected.txt     | 12 +++
+ .../reporting/historical.any.html             |  1 +
+ .../reporting/historical.any.js               | 19 ++++
+ .../historical.any.serviceworker-expected.txt | 12 +++
+ .../historical.any.serviceworker.html         |  1 +
+ .../historical.any.sharedworker-expected.txt  | 12 +++
+ .../historical.any.sharedworker.html          |  1 +
+ .../historical.any.worker-expected.txt        | 12 +++
+ .../reporting/historical.any.worker.html      |  1 +
+ .../reporting/report-dictionary-expected.txt  |  3 +
+ .../reporting/report-dictionary.html          | 35 ++++++++
+ .../reporting/w3c-import.log                  |  2 +
+ Source/WebCore/CMakeLists.txt                 |  7 --
+ .../WebCore/DerivedSources-input.xcfilelist   |  7 --
+ .../WebCore/DerivedSources-output.xcfilelist  | 14 ---
+ Source/WebCore/DerivedSources.make            |  7 --
+ .../reporting/DeprecationReportBody.idl       | 39 ---------
+ .../IntegrityPolicyViolationReportBody.idl    | 36 --------
+ Source/WebCore/Modules/reporting/Report.h     | 53 ++++++++++-
+ Source/WebCore/Modules/reporting/Report.idl   | 86 +++++++++++++++---
+ .../WebCore/Modules/reporting/ReportBody.idl  | 31 -------
+ .../reporting/ReportDictionary.h}             | 22 +++--
+ .../Modules/reporting/ReportingObserver.cpp   | 87 ++++++++++++++++++-
+ .../Modules/reporting/ReportingObserver.h     |  3 +-
+ .../reporting/ReportingObserverCallback.h     |  6 +-
+ .../Modules/reporting/TestReportBody.idl      | 32 -------
+ Source/WebCore/Sources.txt                    |  8 --
+ .../WebCore/WebCore.xcodeproj/project.pbxproj | 26 +-----
+ .../bindings/js/JSReportBodyCustom.cpp        | 56 ------------
+ .../WebCore/bindings/js/WebCoreBuiltinNames.h |  5 --
+ .../bindings/scripts/CodeGeneratorJS.pm       | 30 +++----
+ .../loader/CORPViolationReportBody.idl        | 35 --------
+ .../page/csp/CSPViolationReportBody.idl       | 43 ---------
+ 60 files changed, 443 insertions(+), 467 deletions(-)
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting-api/report-body-dictionary.https-expected.txt
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting-api/report-body-dictionary.https.html
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any-expected.txt
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.html
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.js
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.serviceworker-expected.txt
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.serviceworker.html
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.sharedworker-expected.txt
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.sharedworker.html
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.worker-expected.txt
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.worker.html
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/reporting/report-dictionary-expected.txt
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/reporting/report-dictionary.html
+ delete mode 100644 Source/WebCore/Modules/reporting/DeprecationReportBody.idl
+ delete mode 100644 Source/WebCore/Modules/reporting/IntegrityPolicyViolationReportBody.idl
+ delete mode 100644 Source/WebCore/Modules/reporting/ReportBody.idl
+ rename Source/WebCore/{loader/COEPInheritenceViolationReportBody.idl => Modules/reporting/ReportDictionary.h} (74%)
+ delete mode 100644 Source/WebCore/Modules/reporting/TestReportBody.idl
+ delete mode 100644 Source/WebCore/bindings/js/JSReportBodyCustom.cpp
+ delete mode 100644 Source/WebCore/loader/CORPViolationReportBody.idl
+ delete mode 100644 Source/WebCore/page/csp/CSPViolationReportBody.idl
+
+diff --git a/LayoutTests/TestExpectations b/LayoutTests/TestExpectations
+index d033751258b61..f0d0d978b0611 100644
+--- a/LayoutTests/TestExpectations
++++ b/LayoutTests/TestExpectations
+@@ -342,13 +342,6 @@ compositing/background-color/background-color-clamping.html [ Skip ]
+ # Support for COEP violation reporting is missing.
+ imported/w3c/web-platform-tests/html/cross-origin-opener-policy/reporting/access-reporting/
+ imported/w3c/web-platform-tests/html/cross-origin-opener-policy/reporting/document-reporting/
+-imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/reporting-to-frame-owner.https.html
+-imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/reporting-to-worker-owner.https.html
+-
+-# The worker posts Report.toJSON() results, whose body can't be structured-cloned.
+-imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/cache-storage-reporting-dedicated-worker.https.html [ Skip ]
+-imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/cache-storage-reporting-service-worker.https.html [ Skip ]
+-imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/cache-storage-reporting-shared-worker.https.html [ Skip ]
+ 
+ fast/frames/frame-append-body-child-crash.html [ Slow ]
+ [ Debug ] fast/frames/lots-of-objects.html [ Slow ]
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting-api/report-body-dictionary.https-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting-api/report-body-dictionary.https-expected.txt
+new file mode 100644
+index 0000000000000..975095635a112
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting-api/report-body-dictionary.https-expected.txt
+@@ -0,0 +1,3 @@
++
++PASS A CSP violation report body is a plain object with every CSPViolationReportBody member
++
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting-api/report-body-dictionary.https.html b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting-api/report-body-dictionary.https.html
+new file mode 100644
+index 0000000000000..75b264756e41b
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting-api/report-body-dictionary.https.html
+@@ -0,0 +1,37 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<meta http-equiv="content-security-policy" content="img-src 'none'; report-to csp-group">
++<title>ReportingObserver is given CSP violation report bodies as dictionaries</title>
++<link rel="help" href="https://w3c.github.io/webappsec-csp/#dictdef-cspviolationreportbody">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<script>
++promise_test(async t => {
++  const reports = await new Promise(resolve => {
++    const observer = new ReportingObserver(reports => {
++      observer.disconnect();
++      resolve(reports);
++    }, { types: ["csp-violation"] });
++    observer.observe();
++    new Image().src = "/content-security-policy/support/fail.png";
++  });
++  assert_equals(reports.length, 1);
++  const body = reports[0].body;
++  assert_equals(Object.getPrototypeOf(body), Object.prototype, "prototype");
++  assert_array_equals(Object.keys(body), [
++    "blockedURL",
++    "columnNumber",
++    "disposition",
++    "documentURL",
++    "effectiveDirective",
++    "lineNumber",
++    "originalPolicy",
++    "referrer",
++    "sample",
++    "sourceFile",
++    "statusCode",
++  ], "keys");
++  assert_false("toJSON" in body, "toJSON");
++  assert_object_equals(structuredClone(body), body, "structured clone");
++}, "A CSP violation report body is a plain object with every CSPViolationReportBody member");
++</script>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting-api/w3c-import.log b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting-api/w3c-import.log
+index 19be7ffb7e66a..4d2dd304f7a32 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting-api/w3c-import.log
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting-api/w3c-import.log
+@@ -13,6 +13,7 @@ None
+ ------------------------------------------------------------------------
+ List of files:
+ /LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting-api/dedicated-worker-correct-url-in-report.html
++/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting-api/report-body-dictionary.https.html
+ /LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting-api/report-to-directive-allowed-in-meta.https.sub.html
+ /LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting-api/report-to-directive-allowed-in-meta.https.sub.html.sub.headers
+ /LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting-api/reporting-api-doesnt-send-reports-without-violation.https.sub.html
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/block-local-documents-inheriting-none.https.html b/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/block-local-documents-inheriting-none.https.html
+index cf5176606e831..21ec2f2281381 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/block-local-documents-inheriting-none.https.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/block-local-documents-inheriting-none.https.html
+@@ -22,7 +22,7 @@
+   const reports = [];
+ 
+   const observer = new frame.contentWindow.ReportingObserver(
+-    rs => reports.push(...rs.map(r => r.toJSON()))
++    rs => reports.push(...rs)
+   );
+   observer.observe();
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/cache-storage-reporting-dedicated-worker.https-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/cache-storage-reporting-dedicated-worker.https-expected.txt
+index a30cf733902c3..b75201eec5050 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/cache-storage-reporting-dedicated-worker.https-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/cache-storage-reporting-dedicated-worker.https-expected.txt
+@@ -1,4 +1,4 @@
+ 
+-FAIL COEP support on DedicatedWorker. assert_equals: expected 1 but got 0
+-FAIL COEP-Report-Only support on DedicatedWorker. assert_equals: expected 1 but got 0
++PASS COEP support on DedicatedWorker.
++PASS COEP-Report-Only support on DedicatedWorker.
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/cache-storage-reporting-document.https.html b/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/cache-storage-reporting-document.https.html
+index b769c57bb004a..2a6af07612d8d 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/cache-storage-reporting-document.https.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/cache-storage-reporting-document.https.html
+@@ -17,7 +17,7 @@
+   return await new Promise((resolve) => {
+     const observer = new frame.contentWindow.ReportingObserver((reports) => {
+       observer.disconnect();
+-      resolve(reports.map(r => r.toJSON()));
++      resolve(reports);
+     });
+     observer.observe();
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/cache-storage-reporting-service-worker.https-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/cache-storage-reporting-service-worker.https-expected.txt
+index 2b61ffff882ab..18ee8af5fdb96 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/cache-storage-reporting-service-worker.https-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/cache-storage-reporting-service-worker.https-expected.txt
+@@ -1,4 +1,4 @@
+ 
+-FAIL COEP support on ServiceWorker. assert_equals: expected 1 but got 0
+-FAIL COEP-Report-Only support on ServiceWorker. assert_equals: expected 1 but got 0
++PASS COEP support on ServiceWorker.
++PASS COEP-Report-Only support on ServiceWorker.
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/cache-storage-reporting-shared-worker.https-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/cache-storage-reporting-shared-worker.https-expected.txt
+index 44ea7477f584c..936803551ede7 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/cache-storage-reporting-shared-worker.https-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/cache-storage-reporting-shared-worker.https-expected.txt
+@@ -1,4 +1,4 @@
+ 
+-FAIL COEP support on SharedWorker. assert_equals: expected 1 but got 0
+-FAIL COEP-Report-Only support on SharedWorker. assert_equals: expected 1 but got 0
++PASS COEP support on SharedWorker.
++PASS COEP-Report-Only support on SharedWorker.
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/credentialless/reporting-navigation.https.window.js b/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/credentialless/reporting-navigation.https.window.js
+index 1d62996e38372..b9b913701cc81 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/credentialless/reporting-navigation.https.window.js
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/credentialless/reporting-navigation.https.window.js
+@@ -56,9 +56,7 @@ async function observeReports(global, expected_count) {
+       resolve();
+ 
+     const observer = new global.ReportingObserver((rs) => {
+-      for (const r of rs) {
+-        reports.push(r.toJSON());
+-      }
++      reports.push(...rs);
+       if (expected_count <= reports.length)
+         resolve();
+     });
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/credentialless/reporting-subresource-corp.https.window.js b/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/credentialless/reporting-subresource-corp.https.window.js
+index a976b576d45b4..a7a3f5736c1f8 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/credentialless/reporting-subresource-corp.https.window.js
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/credentialless/reporting-subresource-corp.https.window.js
+@@ -15,9 +15,7 @@ async function observeReports(global, expected_count) {
+       resolve();
+ 
+     const observer = new global.ReportingObserver((rs) => {
+-      for (const r of rs) {
+-        reports.push(r.toJSON());
+-      }
++      reports.push(...rs);
+       if (expected_count <= reports.length)
+         resolve();
+     });
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/multi-globals/workers-coep-report.https.html b/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/multi-globals/workers-coep-report.https.html
+index e1f16a61e1269..c880d62e6a306 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/multi-globals/workers-coep-report.https.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/multi-globals/workers-coep-report.https.html
+@@ -13,9 +13,7 @@
+ async function observeReports(global) {
+   const reports = [];
+   const observer = new global.ReportingObserver((rs) => {
+-    for (const r of rs) {
+-      reports.push(r.toJSON());
+-    }
++    reports.push(...rs);
+   });
+   observer.observe();
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/reporting-cached-and-service-worker-responses.https.html b/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/reporting-cached-and-service-worker-responses.https.html
+index e481cb4665b79..1b8111de155eb 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/reporting-cached-and-service-worker-responses.https.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/reporting-cached-and-service-worker-responses.https.html
+@@ -44,7 +44,7 @@
+     const reports = [];
+     const observed = new Promise(resolve => {
+       new ReportingObserver(list => {
+-        reports.push(...list.map(report => report.toJSON()));
++        reports.push(...list);
+         if (reports.length >= count)
+           resolve();
+       }).observe();
+@@ -103,7 +103,7 @@
+     await corsImageLoaded;
+ 
+     reports.push(...observer.takeRecords());
+-    return { reports: reports.map(report => report.toJSON()), corsImageWasLoading };
++    return { reports, corsImageWasLoading };
+   }, [url, whileLoading]);
+ }
+ 
+@@ -157,7 +157,7 @@
+       });
+     }
+     reports.push(...observer.takeRecords());
+-    return reports.map(report => report.toJSON());
++    return reports;
+   }, [url]);
+   assert_equals(reports.length, 1);
+   checkReport(reports[0], new URL(frameURL).href, new URL(url).href, "reporting", "image");
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/reporting-navigation.https.html b/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/reporting-navigation.https.html
+index dea8947818387..a11035c16e5d4 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/reporting-navigation.https.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/reporting-navigation.https.html
+@@ -75,9 +75,7 @@
+       resolve();
+ 
+     const observer = new global.ReportingObserver((rs) => {
+-      for (const r of rs) {
+-        reports.push(r.toJSON());
+-      }
++      reports.push(...rs);
+       if (expected_count <= reports.length)
+         resolve();
+     });
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/reporting-subresource-corp.https.html b/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/reporting-subresource-corp.https.html
+index fe5cd56a5da68..ab69330c3c0fc 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/reporting-subresource-corp.https.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/reporting-subresource-corp.https.html
+@@ -28,9 +28,7 @@
+       resolve();
+ 
+     observer = new global.ReportingObserver((rs) => {
+-      for (const r of rs) {
+-        reports.push(r.toJSON());
+-      }
++      reports.push(...rs);
+       if (expected_count <= reports.length)
+         resolve();
+     });
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/reporting-to-frame-owner.https-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/reporting-to-frame-owner.https-expected.txt
+index 085dd5ee11fdb..7d109e6510710 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/reporting-to-frame-owner.https-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/reporting-to-frame-owner.https-expected.txt
+@@ -1,14 +1,11 @@
+ 
+-
+-Harness Error (TIMEOUT), message = null
+-
+ PASS Reporting to coep-none frame with coep-none worker
+ PASS Reporting to coep-none frame with coep-report-only worker
+ PASS Reporting to coep-none frame with coep-require-corp worker
+-TIMEOUT Reporting to coep-report-only frame with coep-none worker Test timed out
+-NOTRUN Reporting to coep-report-only frame with coep-report-only worker
+-NOTRUN Reporting to coep-report-only frame with coep-require-corp worker
+-NOTRUN Reporting to coep-require-corp frame with coep-none worker
+-NOTRUN Reporting to coep-require-corp frame with coep-report-only worker
+-NOTRUN Reporting to coep-require-corp frame with coep-require-corp worker
++PASS Reporting to coep-report-only frame with coep-none worker
++PASS Reporting to coep-report-only frame with coep-report-only worker
++PASS Reporting to coep-report-only frame with coep-require-corp worker
++PASS Reporting to coep-require-corp frame with coep-none worker
++PASS Reporting to coep-require-corp frame with coep-report-only worker
++PASS Reporting to coep-require-corp frame with coep-require-corp worker
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/reporting-to-worker-owner.https-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/reporting-to-worker-owner.https-expected.txt
+index 2724a343bea07..26c6b25f391ad 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/reporting-to-worker-owner.https-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/reporting-to-worker-owner.https-expected.txt
+@@ -1,13 +1,11 @@
+ 
+-Harness Error (TIMEOUT), message = null
+-
+ PASS Reporting to coep-none worker with coep-none worker
+ PASS Reporting to coep-none worker with coep-report-only worker
+ PASS Reporting to coep-none worker with coep-require-corp worker
+-TIMEOUT Reporting to coep-report-only worker with coep-none worker Test timed out
+-NOTRUN Reporting to coep-report-only worker with coep-report-only worker
+-NOTRUN Reporting to coep-report-only worker with coep-require-corp worker
+-NOTRUN Reporting to coep-require-corp worker with coep-none worker
+-NOTRUN Reporting to coep-require-corp worker with coep-report-only worker
+-NOTRUN Reporting to coep-require-corp worker with coep-require-corp worker
++PASS Reporting to coep-report-only worker with coep-none worker
++PASS Reporting to coep-report-only worker with coep-report-only worker
++PASS Reporting to coep-report-only worker with coep-require-corp worker
++PASS Reporting to coep-require-corp worker with coep-none worker
++PASS Reporting to coep-require-corp worker with coep-report-only worker
++PASS Reporting to coep-require-corp worker with coep-require-corp worker
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/resources/reporting-worker.js b/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/resources/reporting-worker.js
+index cd51500887e0d..fb157f4fc9fad 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/resources/reporting-worker.js
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/resources/reporting-worker.js
+@@ -3,9 +3,7 @@ async function run({script, port, expected_count = 0}) {
+   let resolveEveryReport;
+   const receivedEveryReport = new Promise(r => resolveEveryReport = r);
+   const observer = new ReportingObserver((rs) => {
+-    for (const r of rs) {
+-      reports.push(r.toJSON());
+-    }
++    reports.push(...rs);
+     if (expected_count > 0 && reports.length >= expected_count) {
+       resolveEveryReport();
+     }
+@@ -21,9 +19,7 @@ async function run({script, port, expected_count = 0}) {
+     await receivedEveryReport;
+   } else {
+     // No reports are expected: collect anything already queued.
+-    for (const r of observer.takeRecords()) {
+-      reports.push(r.toJSON());
+-    }
++    reports.push(...observer.takeRecords());
+   }
+   observer.disconnect();
+   port.postMessage(reports);
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/resources/worker-owner.js b/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/resources/worker-owner.js
+index d1f172a0b87c7..77b78fcf1f6dc 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/resources/worker-owner.js
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/resources/worker-owner.js
+@@ -12,7 +12,7 @@ function startWorkerAndObserveReports(worker_url, wait_for_report) {
+   const report_promise = new Promise(resolve => {
+     const observer = new ReportingObserver(reports => {
+       observer.disconnect();
+-      resolve(reports.map(r => r.toJSON()));
++      resolve(reports);
+     });
+     observer.observe();
+   });
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-cache-storage-corp.tentative.https.html b/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-cache-storage-corp.tentative.https.html
+index 38ba4704a9447..edb6674daaea0 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-cache-storage-corp.tentative.https.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-cache-storage-corp.tentative.https.html
+@@ -54,9 +54,7 @@
+           resolve();
+ 
+         const observer = new ReportingObserver((rs) => {
+-          for (const r of rs) {
+-            reports_received.push(r.toJSON());
+-          }
++          reports_received.push(...rs);
+           if (count <= reports_received.length)
+             resolve();
+         });
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-cached-and-service-worker-responses.tentative.https.html b/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-cached-and-service-worker-responses.tentative.https.html
+index a62c2d835a5d5..7b00511c89df4 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-cached-and-service-worker-responses.tentative.https.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-cached-and-service-worker-responses.tentative.https.html
+@@ -36,7 +36,7 @@
+     const reports = [];
+     const observed = new Promise(resolve => {
+       new ReportingObserver(list => {
+-        reports.push(...list.map(report => report.toJSON()));
++        reports.push(...list);
+         if (reports.length >= count)
+           resolve();
+       }).observe();
+@@ -95,7 +95,7 @@
+     await corsImageLoaded;
+ 
+     reports.push(...observer.takeRecords());
+-    return { reports: reports.map(report => report.toJSON()), corsImageWasLoading };
++    return { reports, corsImageWasLoading };
+   }, [url, whileLoading]);
+ }
+ 
+@@ -149,7 +149,7 @@
+       });
+     }
+     reports.push(...observer.takeRecords());
+-    return reports.map(report => report.toJSON());
++    return reports;
+   }, [url]);
+   assert_equals(reports.length, 1);
+   checkReport(reports[0], new URL(frameURL).href, new URL(url).href, "reporting", "image");
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-dedicated-worker.tentative.https.html b/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-dedicated-worker.tentative.https.html
+index dbbeba65bc076..085a9c1394343 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-dedicated-worker.tentative.https.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-dedicated-worker.tentative.https.html
+@@ -49,7 +49,7 @@
+ function takeReports(uuid) {
+   return new RemoteContext(uuid).execute_script(() => {
+     self.observedReports.push(...self.reportingObserver.takeRecords());
+-    return self.observedReports.map(report => report.toJSON());
++    return self.observedReports;
+   });
+ }
+ 
+@@ -60,7 +60,7 @@
+     const reports = [];
+     const observed = new Promise(resolve => {
+       new ReportingObserver(list => {
+-        reports.push(...list.map(report => report.toJSON()));
++        reports.push(...list);
+         if (reports.length >= 2)
+           resolve();
+       }).observe();
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-subresource-corp.tentative.https.html b/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-subresource-corp.tentative.https.html
+index 5ced0aa7e090c..c68b53ad1ee71 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-subresource-corp.tentative.https.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-subresource-corp.tentative.https.html
+@@ -44,9 +44,7 @@
+           resolve();
+ 
+         const observer = new ReportingObserver((rs) => {
+-          for (const r of rs) {
+-            reports_received.push(r.toJSON());
+-          }
++          reports_received.push(...rs);
+           if (count <= reports_received.length)
+             resolve();
+         });
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting.tentative.https.html b/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting.tentative.https.html
+index 0161508fd0afd..217e239cc2464 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting.tentative.https.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting.tentative.https.html
+@@ -49,7 +49,7 @@
+         return;
+       }
+       new ReportingObserver(list => {
+-        reports.push(...list.map(report => report.toJSON()));
++        reports.push(...list);
+         if (reports.length >= count)
+           resolve();
+       }, options).observe();
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/resources/reporting-worker.js b/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/resources/reporting-worker.js
+index ff40749cfa6d8..d90c72fe2deac 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/resources/reporting-worker.js
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/resources/reporting-worker.js
+@@ -1,7 +1,7 @@
+ function run({script, port}) {
+   const observer = new ReportingObserver((rs) => {
+       for (const r of rs) {
+-        port.postMessage(r.toJSON());
++        port.postMessage(r);
+       }
+   });
+   observer.observe();
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/permissions-policy/resources/permissions-policy-report-json.js b/LayoutTests/imported/w3c/web-platform-tests/permissions-policy/resources/permissions-policy-report-json.js
+index ad84ff9ce4d68..9a82d9d519db9 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/permissions-policy/resources/permissions-policy-report-json.js
++++ b/LayoutTests/imported/w3c/web-platform-tests/permissions-policy/resources/permissions-policy-report-json.js
+@@ -3,10 +3,8 @@
+  */
+ 
+ const check_report_json = (report) => {
+-  // Ensures toJSON method exists on report.
+-  assert_equals(typeof report.toJSON, "function");
+-  const report_json = report.toJSON();
+-  // Ensures toJSON() call is successful.
++  // Ensures JSON.stringify() serializes the report correctly.
++  const report_json = JSON.parse(JSON.stringify(report));
+   assert_equals(report.type, report_json.type);
+   assert_equals(report.url, report_json.url);
+   assert_equals(report.body.featureId, report_json.body.featureId);
+@@ -14,7 +12,4 @@ const check_report_json = (report) => {
+   assert_equals(report.body.sourceFile, report_json.body.sourceFile);
+   assert_equals(report.body.lineNumber, report_json.body.lineNumber);
+   assert_equals(report.body.columnNumber, report_json.body.columnNumber);
+-  // Ensures JSON.stringify() serializes the report correctly.
+-  assert_false(JSON.stringify(report) === "{}");
+-  assert_equals(JSON.stringify(report), JSON.stringify(report_json));
+ }
+\ No newline at end of file
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/reporting/generateTestReport.html b/LayoutTests/imported/w3c/web-platform-tests/reporting/generateTestReport.html
+index 1c6e7dc225726..9ce01504f0456 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/reporting/generateTestReport.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/reporting/generateTestReport.html
+@@ -16,13 +16,11 @@
+         assert_equals(reports[0].type, "test");
+         assert_true(reports[0].url.endsWith("reporting/generateTestReport.html"));
+         assert_equals(reports[0].body.message, "Test message.");
+-        // Ensure that the toJSON() call of the report are valid.
+-        const reportJSON = reports[0].toJSON();
++        // Ensure that report can be successfully JSON serialized.
++        const reportJSON = JSON.parse(JSON.stringify(reports[0]));
+         assert_equals(reports[0].type, reportJSON.type);
+         assert_equals(reports[0].url, reportJSON.url);
+         assert_equals(reports[0].body.message, reportJSON.body.message);
+-        // Ensure that report can be successfully JSON serialized.
+-        assert_equals(JSON.stringify(reports[0]), JSON.stringify(reportJSON));
+       });
+       test.done();
+     });
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any-expected.txt
+new file mode 100644
+index 0000000000000..ff69460475e5b
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any-expected.txt
+@@ -0,0 +1,12 @@
++
++PASS Report is not exposed
++PASS ReportBody is not exposed
++PASS ConnectionAllowlistViolationReport is not exposed
++PASS CrashReportBody is not exposed
++PASS CSPViolationReportBody is not exposed
++PASS DeprecationReportBody is not exposed
++PASS IntegrityViolationReportBody is not exposed
++PASS InterventionReportBody is not exposed
++PASS PermissionsPolicyViolationReportBody is not exposed
++PASS ScriptingPolicyReportBody is not exposed
++
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.html b/LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.html
+new file mode 100644
+index 0000000000000..2382913528e69
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.html
+@@ -0,0 +1 @@
++<!-- This file is required for WebKit test infrastructure to run the templated test -->
+\ No newline at end of file
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.js b/LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.js
+new file mode 100644
+index 0000000000000..db187345a736e
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.js
+@@ -0,0 +1,19 @@
++// META: global=window,worker
++
++// Report, ReportBody, and the dictionaries that inherit from ReportBody.
++for (const name of [
++  "Report",
++  "ReportBody",
++  "ConnectionAllowlistViolationReport",
++  "CrashReportBody",
++  "CSPViolationReportBody",
++  "DeprecationReportBody",
++  "IntegrityViolationReportBody",
++  "InterventionReportBody",
++  "PermissionsPolicyViolationReportBody",
++  "ScriptingPolicyReportBody",
++]) {
++  test(() => {
++    assert_false(name in self);
++  }, `${name} is not exposed`);
++}
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.serviceworker-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.serviceworker-expected.txt
+new file mode 100644
+index 0000000000000..ff69460475e5b
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.serviceworker-expected.txt
+@@ -0,0 +1,12 @@
++
++PASS Report is not exposed
++PASS ReportBody is not exposed
++PASS ConnectionAllowlistViolationReport is not exposed
++PASS CrashReportBody is not exposed
++PASS CSPViolationReportBody is not exposed
++PASS DeprecationReportBody is not exposed
++PASS IntegrityViolationReportBody is not exposed
++PASS InterventionReportBody is not exposed
++PASS PermissionsPolicyViolationReportBody is not exposed
++PASS ScriptingPolicyReportBody is not exposed
++
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.serviceworker.html b/LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.serviceworker.html
+new file mode 100644
+index 0000000000000..2382913528e69
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.serviceworker.html
+@@ -0,0 +1 @@
++<!-- This file is required for WebKit test infrastructure to run the templated test -->
+\ No newline at end of file
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.sharedworker-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.sharedworker-expected.txt
+new file mode 100644
+index 0000000000000..ff69460475e5b
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.sharedworker-expected.txt
+@@ -0,0 +1,12 @@
++
++PASS Report is not exposed
++PASS ReportBody is not exposed
++PASS ConnectionAllowlistViolationReport is not exposed
++PASS CrashReportBody is not exposed
++PASS CSPViolationReportBody is not exposed
++PASS DeprecationReportBody is not exposed
++PASS IntegrityViolationReportBody is not exposed
++PASS InterventionReportBody is not exposed
++PASS PermissionsPolicyViolationReportBody is not exposed
++PASS ScriptingPolicyReportBody is not exposed
++
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.sharedworker.html b/LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.sharedworker.html
+new file mode 100644
+index 0000000000000..2382913528e69
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.sharedworker.html
+@@ -0,0 +1 @@
++<!-- This file is required for WebKit test infrastructure to run the templated test -->
+\ No newline at end of file
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.worker-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.worker-expected.txt
+new file mode 100644
+index 0000000000000..ff69460475e5b
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.worker-expected.txt
+@@ -0,0 +1,12 @@
++
++PASS Report is not exposed
++PASS ReportBody is not exposed
++PASS ConnectionAllowlistViolationReport is not exposed
++PASS CrashReportBody is not exposed
++PASS CSPViolationReportBody is not exposed
++PASS DeprecationReportBody is not exposed
++PASS IntegrityViolationReportBody is not exposed
++PASS InterventionReportBody is not exposed
++PASS PermissionsPolicyViolationReportBody is not exposed
++PASS ScriptingPolicyReportBody is not exposed
++
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.worker.html b/LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.worker.html
+new file mode 100644
+index 0000000000000..2382913528e69
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.worker.html
+@@ -0,0 +1 @@
++<!-- This file is required for WebKit test infrastructure to run the templated test -->
+\ No newline at end of file
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/reporting/report-dictionary-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/reporting/report-dictionary-expected.txt
+new file mode 100644
+index 0000000000000..d0fc67ce7889c
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/reporting/report-dictionary-expected.txt
+@@ -0,0 +1,3 @@
++
++PASS A report and its body are plain objects that can be structured-cloned
++
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/reporting/report-dictionary.html b/LayoutTests/imported/w3c/web-platform-tests/reporting/report-dictionary.html
+new file mode 100644
+index 0000000000000..1f824098209d9
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/reporting/report-dictionary.html
+@@ -0,0 +1,35 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<title>Reporting: ReportingObserver is given reports as dictionaries</title>
++<link rel="help" href="https://w3c.github.io/reporting/#dom-report">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<script src="/resources/testdriver.js"></script>
++<script src="/resources/testdriver-vendor.js"></script>
++<script>
++function checkReport(report) {
++  assert_equals(Object.getPrototypeOf(report), Object.prototype, "report prototype");
++  assert_array_equals(Object.keys(report), ["body", "type", "url"], "report keys");
++  assert_false("toJSON" in report, "report toJSON");
++  assert_equals(report.type, "test");
++  assert_equals(report.url, location.href);
++  assert_equals(Object.getPrototypeOf(report.body), Object.prototype, "body prototype");
++  assert_array_equals(Object.keys(report.body), ["message"], "body keys");
++  assert_false("toJSON" in report.body, "body toJSON");
++  assert_equals(report.body.message, "Test message.");
++}
++
++promise_test(async t => {
++  const reports = await new Promise(resolve => {
++    const observer = new ReportingObserver(reports => {
++      observer.disconnect();
++      resolve(reports);
++    });
++    observer.observe();
++    test_driver.generate_test_report("Test message.");
++  });
++  assert_equals(reports.length, 1);
++  checkReport(reports[0]);
++  checkReport(structuredClone(reports[0]));
++}, "A report and its body are plain objects that can be structured-cloned");
++</script>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/reporting/w3c-import.log b/LayoutTests/imported/w3c/web-platform-tests/reporting/w3c-import.log
+index 610e28cd66519..4907047db5c6e 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/reporting/w3c-import.log
++++ b/LayoutTests/imported/w3c/web-platform-tests/reporting/w3c-import.log
+@@ -38,9 +38,11 @@ List of files:
+ /LayoutTests/imported/w3c/web-platform-tests/reporting/generateTestReport-honors-endpoint.https.sub.html
+ /LayoutTests/imported/w3c/web-platform-tests/reporting/generateTestReport-honors-endpoint.https.sub.html.sub.headers
+ /LayoutTests/imported/w3c/web-platform-tests/reporting/generateTestReport.html
++/LayoutTests/imported/w3c/web-platform-tests/reporting/historical.any.js
+ /LayoutTests/imported/w3c/web-platform-tests/reporting/idlharness.any.js
+ /LayoutTests/imported/w3c/web-platform-tests/reporting/nestedReport.html
+ /LayoutTests/imported/w3c/web-platform-tests/reporting/order.html
++/LayoutTests/imported/w3c/web-platform-tests/reporting/report-dictionary.html
+ /LayoutTests/imported/w3c/web-platform-tests/reporting/reporting-api-honors-limits.https.sub.html
+ /LayoutTests/imported/w3c/web-platform-tests/reporting/reporting-api-honors-limits.https.sub.html.sub.headers
+ /LayoutTests/imported/w3c/web-platform-tests/reporting/reporting-isolated-across-navigations.https.sub.html
+diff --git a/Source/WebCore/CMakeLists.txt b/Source/WebCore/CMakeLists.txt
+index e07c7841d155a..b7bbfd4c3fbb6 100644
+--- a/Source/WebCore/CMakeLists.txt
++++ b/Source/WebCore/CMakeLists.txt
+@@ -686,13 +686,9 @@ set(WebCore_NON_SVG_IDL_FILES
+     Modules/remoteplayback/RemotePlayback.idl
+     Modules/remoteplayback/RemotePlaybackAvailabilityCallback.idl
+ 
+-    Modules/reporting/DeprecationReportBody.idl
+-    Modules/reporting/IntegrityPolicyViolationReportBody.idl
+     Modules/reporting/Report.idl
+-    Modules/reporting/ReportBody.idl
+     Modules/reporting/ReportingObserver.idl
+     Modules/reporting/ReportingObserverCallback.idl
+-    Modules/reporting/TestReportBody.idl
+ 
+     Modules/screen-wake-lock/WakeLock.idl
+     Modules/screen-wake-lock/WakeLockSentinel.idl
+@@ -1436,8 +1432,6 @@ set(WebCore_NON_SVG_IDL_FILES
+     inspector/InspectorFrontendHost.idl
+     inspector/RTCLogsCallback.idl
+ 
+-    loader/COEPInheritenceViolationReportBody.idl
+-    loader/CORPViolationReportBody.idl
+ 
+     mathml/MathMLAnchorElement.idl
+     mathml/MathMLElement.idl
+@@ -1522,7 +1516,6 @@ set(WebCore_NON_SVG_IDL_FILES
+     page/WindowPostMessageOptions.idl
+     page/WorkerNavigator.idl
+ 
+-    page/csp/CSPViolationReportBody.idl
+ 
+     plugins/DOMMimeType.idl
+     plugins/DOMMimeTypeArray.idl
+diff --git a/Source/WebCore/DerivedSources-input.xcfilelist b/Source/WebCore/DerivedSources-input.xcfilelist
+index 93f4fcee69b8c..01faac18cb87f 100644
+--- a/Source/WebCore/DerivedSources-input.xcfilelist
++++ b/Source/WebCore/DerivedSources-input.xcfilelist
+@@ -871,13 +871,9 @@ $(PROJECT_DIR)/Modules/push-api/WindowPush.idl
+ $(PROJECT_DIR)/Modules/remoteplayback/HTMLMediaElement+RemotePlayback.idl
+ $(PROJECT_DIR)/Modules/remoteplayback/RemotePlayback.idl
+ $(PROJECT_DIR)/Modules/remoteplayback/RemotePlaybackAvailabilityCallback.idl
+-$(PROJECT_DIR)/Modules/reporting/DeprecationReportBody.idl
+-$(PROJECT_DIR)/Modules/reporting/IntegrityPolicyViolationReportBody.idl
+ $(PROJECT_DIR)/Modules/reporting/Report.idl
+-$(PROJECT_DIR)/Modules/reporting/ReportBody.idl
+ $(PROJECT_DIR)/Modules/reporting/ReportingObserver.idl
+ $(PROJECT_DIR)/Modules/reporting/ReportingObserverCallback.idl
+-$(PROJECT_DIR)/Modules/reporting/TestReportBody.idl
+ $(PROJECT_DIR)/Modules/screen-wake-lock/Navigator+ScreenWakeLock.idl
+ $(PROJECT_DIR)/Modules/screen-wake-lock/WakeLock.idl
+ $(PROJECT_DIR)/Modules/screen-wake-lock/WakeLockSentinel.idl
+@@ -1942,8 +1938,6 @@ $(PROJECT_DIR)/inspector/InspectorAuditDOMObject.idl
+ $(PROJECT_DIR)/inspector/InspectorAuditResourcesObject.idl
+ $(PROJECT_DIR)/inspector/InspectorFrontendHost.idl
+ $(PROJECT_DIR)/inspector/RTCLogsCallback.idl
+-$(PROJECT_DIR)/loader/COEPInheritenceViolationReportBody.idl
+-$(PROJECT_DIR)/loader/CORPViolationReportBody.idl
+ $(PROJECT_DIR)/make-hash-tools.pl
+ $(PROJECT_DIR)/mathml/MathMLAnchorElement.idl
+ $(PROJECT_DIR)/mathml/MathMLElement.idl
+@@ -2071,7 +2065,6 @@ $(PROJECT_DIR)/page/WindowOrWorkerGlobalScope.idl
+ $(PROJECT_DIR)/page/WindowPostMessageOptions.idl
+ $(PROJECT_DIR)/page/WindowSessionStorage.idl
+ $(PROJECT_DIR)/page/WorkerNavigator.idl
+-$(PROJECT_DIR)/page/csp/CSPViolationReportBody.idl
+ $(PROJECT_DIR)/platform/ColorData.gperf
+ $(PROJECT_DIR)/platform/LogMessages.in
+ $(PROJECT_DIR)/platform/network/HTTPHeaderNames.in
+diff --git a/Source/WebCore/DerivedSources-output.xcfilelist b/Source/WebCore/DerivedSources-output.xcfilelist
+index 749da9648ee9c..bf3698f4170b8 100644
+--- a/Source/WebCore/DerivedSources-output.xcfilelist
++++ b/Source/WebCore/DerivedSources-output.xcfilelist
+@@ -397,12 +397,6 @@ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSByteLengthQueuingStrategy.cpp
+ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSByteLengthQueuingStrategy.h
+ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSCDATASection.cpp
+ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSCDATASection.h
+-$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSCOEPInheritenceViolationReportBody.cpp
+-$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSCOEPInheritenceViolationReportBody.h
+-$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSCORPViolationReportBody.cpp
+-$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSCORPViolationReportBody.h
+-$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSCSPViolationReportBody.cpp
+-$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSCSPViolationReportBody.h
+ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSCSSAnimation.cpp
+ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSCSSAnimation.h
+ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSCSSAnimationEvent.cpp
+@@ -926,8 +920,6 @@ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSDeprecatedCSSOMValue.cpp
+ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSDeprecatedCSSOMValue.h
+ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSDeprecatedCSSOMValueList.cpp
+ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSDeprecatedCSSOMValueList.h
+-$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSDeprecationReportBody.cpp
+-$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSDeprecationReportBody.h
+ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSDetectedBarcode.cpp
+ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSDetectedBarcode.h
+ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSDetectedFace.cpp
+@@ -1854,8 +1846,6 @@ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSInspectorFrontendHost.cpp
+ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSInspectorFrontendHost.h
+ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSInstallEvent.cpp
+ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSInstallEvent.h
+-$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSIntegrityPolicyViolationReportBody.cpp
+-$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSIntegrityPolicyViolationReportBody.h
+ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSInternalSettings.cpp
+ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSInternalSettings.h
+ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSInternalSettingsGenerated.cpp
+@@ -2708,8 +2698,6 @@ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSRenderingMode.cpp
+ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSRenderingMode.h
+ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSReport.cpp
+ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSReport.h
+-$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSReportBody.cpp
+-$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSReportBody.h
+ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSReportingObserver.cpp
+ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSReportingObserver.h
+ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSReportingObserverCallback.cpp
+@@ -3138,8 +3126,6 @@ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSSubscriptionObserverCallback.cpp
+ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSSubscriptionObserverCallback.h
+ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSSubtleCrypto.cpp
+ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSSubtleCrypto.h
+-$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSTestReportBody.cpp
+-$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSTestReportBody.h
+ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSText.cpp
+ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSText.h
+ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSTextDecoder.cpp
+diff --git a/Source/WebCore/DerivedSources.make b/Source/WebCore/DerivedSources.make
+index 8d65c3845c606..959f175b1d0bf 100644
+--- a/Source/WebCore/DerivedSources.make
++++ b/Source/WebCore/DerivedSources.make
+@@ -621,13 +621,9 @@ JS_BINDING_IDLS := \
+     $(WebCore)/Modules/remoteplayback/HTMLMediaElement+RemotePlayback.idl \
+     $(WebCore)/Modules/remoteplayback/RemotePlayback.idl \
+     $(WebCore)/Modules/remoteplayback/RemotePlaybackAvailabilityCallback.idl \
+-    $(WebCore)/Modules/reporting/DeprecationReportBody.idl \
+-    $(WebCore)/Modules/reporting/IntegrityPolicyViolationReportBody.idl \
+     $(WebCore)/Modules/reporting/Report.idl \
+-    $(WebCore)/Modules/reporting/ReportBody.idl \
+     $(WebCore)/Modules/reporting/ReportingObserver.idl \
+     $(WebCore)/Modules/reporting/ReportingObserverCallback.idl \
+-    $(WebCore)/Modules/reporting/TestReportBody.idl \
+     $(WebCore)/Modules/screen-wake-lock/Navigator+ScreenWakeLock.idl \
+     $(WebCore)/Modules/screen-wake-lock/WakeLock.idl \
+     $(WebCore)/Modules/screen-wake-lock/WakeLockSentinel.idl \
+@@ -1591,8 +1587,6 @@ JS_BINDING_IDLS := \
+     $(WebCore)/inspector/InspectorAuditResourcesObject.idl \
+     $(WebCore)/inspector/InspectorFrontendHost.idl \
+     $(WebCore)/inspector/RTCLogsCallback.idl \
+-    $(WebCore)/loader/COEPInheritenceViolationReportBody.idl \
+-    $(WebCore)/loader/CORPViolationReportBody.idl \
+     $(WebCore)/page/BarProp.idl \
+     $(WebCore)/page/Crypto.idl \
+     $(WebCore)/page/DOMSelection.idl \
+@@ -1707,7 +1701,6 @@ JS_BINDING_IDLS := \
+     $(WebCore)/page/WebKitBuffer.idl \
+     $(WebCore)/page/WebKitBufferNamespace.idl \
+     $(WebCore)/page/WorkerNavigator.idl \
+-    $(WebCore)/page/csp/CSPViolationReportBody.idl \
+     $(WebCore)/plugins/DOMMimeType.idl \
+     $(WebCore)/plugins/DOMMimeTypeArray.idl \
+     $(WebCore)/plugins/DOMPlugin.idl \
+diff --git a/Source/WebCore/Modules/reporting/DeprecationReportBody.idl b/Source/WebCore/Modules/reporting/DeprecationReportBody.idl
+deleted file mode 100644
+index f1c24025d257a..0000000000000
+--- a/Source/WebCore/Modules/reporting/DeprecationReportBody.idl
++++ /dev/null
+@@ -1,39 +0,0 @@
+-/*
+- * Copyright (C) 2022 Apple Inc. All rights reserved.
+- *
+- * Redistribution and use in source and binary forms, with or without
+- * modification, are permitted provided that the following conditions
+- * are met:
+- * 1. Redistributions of source code must retain the above copyright
+- *    notice, this list of conditions and the following disclaimer.
+- * 2. Redistributions in binary form must reproduce the above copyright
+- *    notice, this list of conditions and the following disclaimer in the
+- *    documentation and/or other materials provided with the distribution.
+- *
+- * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
+- * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+- * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+- * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
+- * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+- * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+- * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+- * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+- * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+- * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
+- * THE POSSIBILITY OF SUCH DAMAGE.
+- */
+- 
+-// https://wicg.github.io/deprecation-reporting/
+-[
+-    EnabledBySetting=DeprecationReportingEnabled,
+-    Exposed=(Window,Worker),
+-] interface DeprecationReportBody : ReportBody {
+-    readonly attribute DOMString id;
+-    readonly attribute Date? anticipatedRemoval;
+-    readonly attribute DOMString message;
+-    readonly attribute DOMString? sourceFile;
+-    readonly attribute unsigned long? lineNumber;
+-    readonly attribute unsigned long? columnNumber;
+-
+-    [Default] object toJSON();
+-};
+diff --git a/Source/WebCore/Modules/reporting/IntegrityPolicyViolationReportBody.idl b/Source/WebCore/Modules/reporting/IntegrityPolicyViolationReportBody.idl
+deleted file mode 100644
+index 8b4fed6742f8b..0000000000000
+--- a/Source/WebCore/Modules/reporting/IntegrityPolicyViolationReportBody.idl
++++ /dev/null
+@@ -1,36 +0,0 @@
+-/*
+- * Copyright (C) 2025 Shopify Inc. All rights reserved.
+- *
+- * Redistribution and use in source and binary forms, with or without
+- * modification, are permitted provided that the following conditions
+- * are met:
+- * 1. Redistributions of source code must retain the above copyright
+- *    notice, this list of conditions and the following disclaimer.
+- * 2. Redistributions in binary form must reproduce the above copyright
+- *    notice, this list of conditions and the following disclaimer in the
+- *    documentation and/or other materials provided with the distribution.
+- *
+- * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
+- * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+- * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+- * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
+- * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+- * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+- * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+- * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+- * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+- * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
+- * THE POSSIBILITY OF SUCH DAMAGE.
+- */
+- 
+-// https://w3c.github.io/reporting/#reportingobserver
+-[
+-    LegacyNoInterfaceObject
+-] interface IntegrityPolicyViolationReportBody : ReportBody {
+-    readonly attribute USVString documentURL;
+-    readonly attribute USVString blockedURL;
+-    readonly attribute USVString destination;
+-    readonly attribute boolean reportOnly;
+-    [Default] object toJSON();
+-};
+-
+diff --git a/Source/WebCore/Modules/reporting/Report.h b/Source/WebCore/Modules/reporting/Report.h
+index d0e49f1eedeaf..0b1f9093e9834 100644
+--- a/Source/WebCore/Modules/reporting/Report.h
++++ b/Source/WebCore/Modules/reporting/Report.h
+@@ -1,5 +1,5 @@
+ /*
+- * Copyright (C) 2022 Apple Inc. All rights reserved.
++ * Copyright (C) 2022-2026 Apple Inc. All rights reserved.
+  *
+  * Redistribution and use in source and binary forms, with or without
+  * modification, are permitted provided that the following conditions
+@@ -25,9 +25,12 @@
+ 
+ #pragma once
+ 
++#include <WebCore/FetchRequestDestination.h>
+ #include <WebCore/ReportBody.h>
++#include <WebCore/SecurityPolicyViolationEventDisposition.h>
+ #include <wtf/JSONValues.h>
+ #include <wtf/RefCounted.h>
++#include <wtf/WallTime.h>
+ #include <wtf/text/WTFString.h>
+ 
+ namespace WebCore {
+@@ -37,6 +40,54 @@ class FormData;
+ class Report : public RefCounted<Report> {
+     WTF_MAKE_TZONE_ALLOCATED_EXPORT(Report, WEBCORE_EXPORT);
+ public:
++    // The body dictionaries of Report.idl.
++    struct COEPInheritenceViolationReportBody {
++        String type;
++        String blockedURL;
++        String disposition;
++    };
++
++    struct CORPViolationReportBody {
++        String type;
++        String blockedURL;
++        FetchRequestDestination destination;
++        String disposition;
++    };
++
++    struct CSPViolationReportBody {
++        String documentURL;
++        String referrer;
++        String blockedURL;
++        String effectiveDirective;
++        String originalPolicy;
++        String sourceFile;
++        String sample;
++        SecurityPolicyViolationEventDisposition disposition;
++        unsigned short statusCode;
++        std::optional<uint64_t> lineNumber;
++        std::optional<uint64_t> columnNumber;
++    };
++
++    struct DeprecationReportBody {
++        String id;
++        WallTime anticipatedRemoval;
++        String message;
++        String sourceFile;
++        std::optional<unsigned> lineNumber;
++        std::optional<unsigned> columnNumber;
++    };
++
++    struct IntegrityViolationReportBody {
++        String documentURL;
++        String blockedURL;
++        String destination;
++        bool reportOnly;
++    };
++
++    struct TestReportBody {
++        String message;
++    };
++
+     NODELETE WEBCORE_EXPORT static Ref<Report> create(const String& type, const String& url, RefPtr<ReportBody>&&);
+ 
+     WEBCORE_EXPORT ~Report();
+diff --git a/Source/WebCore/Modules/reporting/Report.idl b/Source/WebCore/Modules/reporting/Report.idl
+index a4d252763128f..37b8cc2c030ea 100644
+--- a/Source/WebCore/Modules/reporting/Report.idl
++++ b/Source/WebCore/Modules/reporting/Report.idl
+@@ -1,5 +1,5 @@
+ /*
+- * Copyright (C) 2022 Apple Inc. All rights reserved.
++ * Copyright (C) 2022-2026 Apple Inc. All rights reserved.
+  *
+  * Redistribution and use in source and binary forms, with or without
+  * modification, are permitted provided that the following conditions
+@@ -22,15 +22,81 @@
+  * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
+  * THE POSSIBILITY OF SUCH DAMAGE.
+  */
+- 
+-// https://w3c.github.io/reporting/#reportingobserver
++
++// https://w3c.github.io/reporting/#dom-report
++// The specification types body as ReportBody, which has no members. As a union of the dictionaries
++// that inherit from ReportBody, each body converts with its own dictionary instead.
++// The Report class holds reports and nests the body dictionaries below, hence ImplementedAs.
++[
++    JSGenerateToJSObject,
++    ImplementedAs=ReportDictionary
++] dictionary Report {
++    [ImplementationRequired] DOMString type;
++    [ImplementationRequired] DOMString url;
++    [ImplementationRequired] (COEPInheritenceViolationReportBody or CORPViolationReportBody or CSPViolationReportBody or DeprecationReportBody or IntegrityViolationReportBody or TestReportBody)? body;
++};
++
++// https://html.spec.whatwg.org/#queue-a-cross-origin-embedder-policy-inheritance-violation
++[
++    JSGenerateToJSObject
++] dictionary COEPInheritenceViolationReportBody {
++    [ImplementationRequired] DOMString type;
++    [ImplementationRequired] USVString blockedURL;
++    [ImplementationRequired] DOMString disposition;
++};
++
++// https://fetch.spec.whatwg.org/#queue-a-cross-origin-embedder-policy-corp-violation-report
++[
++    JSGenerateToJSObject
++] dictionary CORPViolationReportBody {
++    [ImplementationRequired] DOMString type;
++    [ImplementationRequired] USVString blockedURL;
++    [ImplementationRequired] FetchRequestDestination destination;
++    [ImplementationRequired] DOMString disposition;
++};
++
++// https://w3c.github.io/webappsec-csp/#dictdef-cspviolationreportbody
+ [
+-    Exposed=(Window,Worker)
+-] interface Report {
+-   [Default] object toJSON();
+-   readonly attribute [AtomString] DOMString type;
+-   readonly attribute DOMString url;
+-   readonly attribute ReportBody? body;
++    JSGenerateToJSObject
++] dictionary CSPViolationReportBody {
++    [ImplementationRequired] USVString documentURL;
++    [ImplementationRequired] USVString? referrer;
++    [ImplementationRequired] USVString? blockedURL;
++    [ImplementationRequired] DOMString effectiveDirective;
++    [ImplementationRequired] DOMString originalPolicy;
++    [ImplementationRequired] USVString? sourceFile;
++    [ImplementationRequired] DOMString? sample;
++    [ImplementationRequired] SecurityPolicyViolationEventDisposition disposition;
++    [ImplementationRequired] unsigned short statusCode;
++    [ImplementationRequired] unsigned long? lineNumber;
++    [ImplementationRequired] unsigned long? columnNumber;
+ };
+ 
+-typedef sequence<Report> ReportList;
++// https://wicg.github.io/deprecation-reporting/#dictdef-deprecationreportbody
++[
++    JSGenerateToJSObject
++] dictionary DeprecationReportBody {
++    [ImplementationRequired] DOMString id;
++    [ImplementationRequired] Date? anticipatedRemoval;
++    [ImplementationRequired] DOMString message;
++    [ImplementationRequired] DOMString? sourceFile;
++    [ImplementationRequired] unsigned long? lineNumber;
++    [ImplementationRequired] unsigned long? columnNumber;
++};
++
++// https://w3c.github.io/webappsec-subresource-integrity/#dictdef-integrityviolationreportbody
++[
++    JSGenerateToJSObject
++] dictionary IntegrityViolationReportBody {
++    [ImplementationRequired] USVString documentURL;
++    [ImplementationRequired] USVString blockedURL;
++    [ImplementationRequired] USVString destination;
++    [ImplementationRequired] boolean reportOnly;
++};
++
++// https://w3c.github.io/reporting/#generate-test-report-command
++[
++    JSGenerateToJSObject
++] dictionary TestReportBody {
++    [ImplementationRequired] DOMString message;
++};
+diff --git a/Source/WebCore/Modules/reporting/ReportBody.idl b/Source/WebCore/Modules/reporting/ReportBody.idl
+deleted file mode 100644
+index 06f7afe257bea..0000000000000
+--- a/Source/WebCore/Modules/reporting/ReportBody.idl
++++ /dev/null
+@@ -1,31 +0,0 @@
+-/*
+- * Copyright (C) 2022 Apple Inc. All rights reserved.
+- *
+- * Redistribution and use in source and binary forms, with or without
+- * modification, are permitted provided that the following conditions
+- * are met:
+- * 1. Redistributions of source code must retain the above copyright
+- *    notice, this list of conditions and the following disclaimer.
+- * 2. Redistributions in binary form must reproduce the above copyright
+- *    notice, this list of conditions and the following disclaimer in the
+- *    documentation and/or other materials provided with the distribution.
+- *
+- * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
+- * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+- * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+- * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
+- * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+- * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+- * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+- * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+- * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+- * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
+- * THE POSSIBILITY OF SUCH DAMAGE.
+- */
+- 
+-// https://w3c.github.io/reporting/#reportingobserver
+-[
+-    Exposed=(Window,Worker),
+-] interface ReportBody {
+-    [Custom] object toJSON();
+-};
+diff --git a/Source/WebCore/loader/COEPInheritenceViolationReportBody.idl b/Source/WebCore/Modules/reporting/ReportDictionary.h
+similarity index 74%
+rename from Source/WebCore/loader/COEPInheritenceViolationReportBody.idl
+rename to Source/WebCore/Modules/reporting/ReportDictionary.h
+index b6eb4e5e69254..ecdef8c7248c1 100644
+--- a/Source/WebCore/loader/COEPInheritenceViolationReportBody.idl
++++ b/Source/WebCore/Modules/reporting/ReportDictionary.h
+@@ -1,5 +1,5 @@
+ /*
+- * Copyright (C) 2022 Apple Inc. All rights reserved.
++ * Copyright (C) 2026 Apple Inc. All rights reserved.
+  *
+  * Redistribution and use in source and binary forms, with or without
+  * modification, are permitted provided that the following conditions
+@@ -23,12 +23,18 @@
+  * THE POSSIBILITY OF SUCH DAMAGE.
+  */
+ 
+-[
+-    LegacyNoInterfaceObject
+-] interface COEPInheritenceViolationReportBody : ReportBody {
+-    readonly attribute DOMString disposition;
+-    readonly attribute DOMString type;
+-    readonly attribute USVString blockedURL;
++#pragma once
+ 
+-    [Default] object toJSON();
++#include "Report.h"
++
++namespace WebCore {
++
++struct ReportDictionary {
++    using Body = Variant<Report::COEPInheritenceViolationReportBody, Report::CORPViolationReportBody, Report::CSPViolationReportBody, Report::DeprecationReportBody, Report::IntegrityViolationReportBody, Report::TestReportBody>;
++
++    String type;
++    String url;
++    std::optional<Body> body;
+ };
++
++} // namespace WebCore
+diff --git a/Source/WebCore/Modules/reporting/ReportingObserver.cpp b/Source/WebCore/Modules/reporting/ReportingObserver.cpp
+index ab18bf0938fdb..2df69be6d1e85 100644
+--- a/Source/WebCore/Modules/reporting/ReportingObserver.cpp
++++ b/Source/WebCore/Modules/reporting/ReportingObserver.cpp
+@@ -26,16 +26,23 @@
+ #include "config.h"
+ #include "ReportingObserver.h"
+ 
++#include "COEPInheritenceViolationReportBody.h"
++#include "CORPViolationReportBody.h"
++#include "CSPViolationReportBody.h"
+ #include "ContextDestructionObserverInlines.h"
++#include "DeprecationReportBody.h"
+ #include "DocumentInlines.h"
+ #include "EventLoop.h"
+ #include "InspectorInstrumentation.h"
++#include "IntegrityPolicyViolationReportBody.h"
+ #include "LocalDOMWindow.h"
+ #include "Report.h"
+ #include "ReportBody.h"
++#include "ReportDictionary.h"
+ #include "ReportingObserverCallback.h"
+ #include "ReportingScope.h"
+ #include "ScriptExecutionContext.h"
++#include "TestReportBody.h"
+ #include "WorkerGlobalScope.h"
+ #include <wtf/SortedArrayMap.h>
+ #include <wtf/TZoneMallocInlines.h>
+@@ -113,10 +120,84 @@ void ReportingObserver::observe()
+     reportingScope->appendQueuedReportsForRelevantType(*this);
+ }
+ 
+-auto ReportingObserver::takeRecords() -> Vector<Ref<Report>>
++static std::optional<ReportDictionary::Body> dictionaryForReportBody(const ReportBody* body)
+ {
+-    // https://www.w3.org/TR/reporting-1/#dom-reportingobserver-takerecords
+-    return WTF::move(m_queuedReports);
++    if (!body)
++        return std::nullopt;
++
++    if (auto* coepBody = dynamicDowncast<COEPInheritenceViolationReportBody>(*body)) {
++        return Report::COEPInheritenceViolationReportBody {
++            coepBody->type(),
++            coepBody->blockedURL(),
++            coepBody->disposition(),
++        };
++    }
++
++    if (auto* corpBody = dynamicDowncast<CORPViolationReportBody>(*body)) {
++        return Report::CORPViolationReportBody {
++            corpBody->type(),
++            corpBody->blockedURL(),
++            corpBody->destination(),
++            corpBody->disposition(),
++        };
++    }
++
++    if (auto* cspBody = dynamicDowncast<CSPViolationReportBody>(*body)) {
++        return Report::CSPViolationReportBody {
++            cspBody->documentURL(),
++            cspBody->referrer(),
++            cspBody->blockedURL(),
++            cspBody->effectiveDirective(),
++            cspBody->originalPolicy(),
++            cspBody->sourceFile(),
++            cspBody->sample(),
++            cspBody->disposition(),
++            cspBody->statusCode(),
++            cspBody->lineNumber(),
++            cspBody->columnNumber(),
++        };
++    }
++
++    if (auto* deprecationBody = dynamicDowncast<DeprecationReportBody>(*body)) {
++        return Report::DeprecationReportBody {
++            deprecationBody->id(),
++            deprecationBody->anticipatedRemoval(),
++            deprecationBody->message(),
++            deprecationBody->sourceFile(),
++            deprecationBody->lineNumber(),
++            deprecationBody->columnNumber(),
++        };
++    }
++
++    if (auto* integrityBody = dynamicDowncast<IntegrityPolicyViolationReportBody>(*body)) {
++        return Report::IntegrityViolationReportBody {
++            integrityBody->documentURL(),
++            integrityBody->blockedURL(),
++            integrityBody->destination(),
++            integrityBody->reportOnly(),
++        };
++    }
++
++    if (auto* testBody = dynamicDowncast<TestReportBody>(*body)) {
++        return Report::TestReportBody {
++            testBody->message(),
++        };
++    }
++
++    ASSERT_NOT_REACHED();
++    return std::nullopt;
++}
++
++Vector<ReportDictionary> ReportingObserver::takeRecords()
++{
++    // https://w3c.github.io/reporting/#dom-reportingobserver-takerecords
++    return std::exchange(m_queuedReports, { }).map([](auto& report) {
++        return ReportDictionary {
++            report->type(),
++            report->url(),
++            dictionaryForReportBody(report->body()),
++        };
++    });
+ }
+ 
+ void ReportingObserver::appendQueuedReportIfCorrectType(const Ref<Report>& report)
+diff --git a/Source/WebCore/Modules/reporting/ReportingObserver.h b/Source/WebCore/Modules/reporting/ReportingObserver.h
+index 9c18e9dd74a8e..cde5d9e373a9e 100644
+--- a/Source/WebCore/Modules/reporting/ReportingObserver.h
++++ b/Source/WebCore/Modules/reporting/ReportingObserver.h
+@@ -38,6 +38,7 @@ class Report;
+ class ReportingObserverCallback;
+ class ReportingScope;
+ class ScriptExecutionContext;
++struct ReportDictionary;
+ 
+ class ReportingObserver final : public RefCounted<ReportingObserver>, public ActiveDOMObject  {
+     WTF_MAKE_TZONE_ALLOCATED(ReportingObserver);
+@@ -56,7 +57,7 @@ class ReportingObserver final : public RefCounted<ReportingObserver>, public Act
+ 
+     void observe();
+     void disconnect();
+-    Vector<Ref<Report>> takeRecords();
++    Vector<ReportDictionary> takeRecords();
+ 
+     void appendQueuedReportIfCorrectType(const Ref<Report>&);
+ 
+diff --git a/Source/WebCore/Modules/reporting/ReportingObserverCallback.h b/Source/WebCore/Modules/reporting/ReportingObserverCallback.h
+index e7f7cba3282d8..0f1444a32f051 100644
+--- a/Source/WebCore/Modules/reporting/ReportingObserverCallback.h
++++ b/Source/WebCore/Modules/reporting/ReportingObserverCallback.h
+@@ -31,8 +31,8 @@
+ 
+ namespace WebCore {
+ 
+-class Report;
+ class ReportingObserver;
++struct ReportDictionary;
+ 
+ class ReportingObserverCallback : public RefCounted<ReportingObserverCallback>, public ActiveDOMCallback {
+     WTF_MAKE_TZONE_ALLOCATED(ReportingObserverCallback);
+@@ -43,8 +43,8 @@ class ReportingObserverCallback : public RefCounted<ReportingObserverCallback>,
+     void ref() const final { RefCounted::ref(); }
+     void deref() const final { RefCounted::deref(); }
+ 
+-    virtual CallbackResult<void> invoke(const Vector<Ref<Report>>&, ReportingObserver&) = 0;
+-    virtual CallbackResult<void> invokeRethrowingException(const Vector<Ref<Report>>&, ReportingObserver&) = 0;
++    virtual CallbackResult<void> invoke(const Vector<ReportDictionary>&, ReportingObserver&) = 0;
++    virtual CallbackResult<void> invokeRethrowingException(const Vector<ReportDictionary>&, ReportingObserver&) = 0;
+ 
+     virtual bool hasCallback() const = 0;
+     virtual bool isJSReportingObserverCallback() const { return false; }
+diff --git a/Source/WebCore/Modules/reporting/TestReportBody.idl b/Source/WebCore/Modules/reporting/TestReportBody.idl
+deleted file mode 100644
+index 4d84bb30b4795..0000000000000
+--- a/Source/WebCore/Modules/reporting/TestReportBody.idl
++++ /dev/null
+@@ -1,32 +0,0 @@
+-/*
+- * Copyright (C) 2022 Apple Inc. All rights reserved.
+- *
+- * Redistribution and use in source and binary forms, with or without
+- * modification, are permitted provided that the following conditions
+- * are met:
+- * 1. Redistributions of source code must retain the above copyright
+- *    notice, this list of conditions and the following disclaimer.
+- * 2. Redistributions in binary form must reproduce the above copyright
+- *    notice, this list of conditions and the following disclaimer in the
+- *    documentation and/or other materials provided with the distribution.
+- *
+- * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
+- * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+- * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+- * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
+- * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+- * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+- * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+- * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+- * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+- * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
+- * THE POSSIBILITY OF SUCH DAMAGE.
+- */
+- 
+-// https://w3c.github.io/reporting/#reportingobserver
+-[
+-    LegacyNoInterfaceObject
+-] interface TestReportBody : ReportBody {
+-    readonly attribute USVString message;
+-    [Default] object toJSON();
+-};
+diff --git a/Source/WebCore/Sources.txt b/Source/WebCore/Sources.txt
+index ab1757df5f118..22987c2975052 100644
+--- a/Source/WebCore/Sources.txt
++++ b/Source/WebCore/Sources.txt
+@@ -828,7 +828,6 @@ bindings/js/JSPopStateEventCustom.cpp
+ bindings/js/JSPromiseRejectionEventCustom.cpp
+ bindings/js/JSRangeCustom.cpp
+ bindings/js/JSReadableStreamSourceCustom.cpp
+-bindings/js/JSReportBodyCustom.cpp
+ bindings/js/JSReportingObserverCustom.cpp
+ bindings/js/JSResizeObserverCustom.cpp @cost:3
+ bindings/js/JSResizeObserverEntryCustom.cpp
+@@ -4019,9 +4018,6 @@ JSBufferedChangeEvent.cpp
+ JSByteLengthQueuingStrategy.cpp
+ JSCDATASection.cpp
+ JSCallToActionLabel.cpp
+-JSCOEPInheritenceViolationReportBody.cpp
+-JSCORPViolationReportBody.cpp
+-JSCSPViolationReportBody.cpp
+ JSCSSAnimation.cpp
+ JSCSSAnimationEvent.cpp
+ JSCSSConditionRule.cpp
+@@ -4265,7 +4261,6 @@ JSDeprecatedCSSOMRGBColor.cpp
+ JSDeprecatedCSSOMRect.cpp
+ JSDeprecatedCSSOMValue.cpp
+ JSDeprecatedCSSOMValueList.cpp
+-JSDeprecationReportBody.cpp
+ JSDetectedBarcode.cpp
+ JSDetectedFace.cpp
+ JSDetectedText.cpp
+@@ -4669,7 +4664,6 @@ JSInspectorAuditDOMObject.cpp
+ JSInspectorAuditResourcesObject.cpp
+ JSInspectorFrontendHost.cpp
+ JSInstallEvent.cpp
+-JSIntegrityPolicyViolationReportBody.cpp
+ JSIntersectionObserver.cpp
+ JSIntersectionObserverCallback.cpp
+ JSIntersectionObserverEntry.cpp
+@@ -5022,7 +5016,6 @@ JSRemotePlayback.cpp
+ JSRemotePlaybackAvailabilityCallback.cpp
+ JSRenderingMode.cpp
+ JSReport.cpp
+-JSReportBody.cpp
+ JSReportingObserver.cpp
+ JSReportingObserverCallback.cpp
+ JSRequestAnimationFrameCallback.cpp
+@@ -5227,7 +5220,6 @@ JSSubscriberCallback.cpp
+ JSSubscriptionObserver.cpp
+ JSSubscriptionObserverCallback.cpp
+ JSSubtleCrypto.cpp
+-JSTestReportBody.cpp
+ JSText.cpp
+ JSTextDecoder.cpp
+ JSTextDecoderStream.cpp
+diff --git a/Source/WebCore/WebCore.xcodeproj/project.pbxproj b/Source/WebCore/WebCore.xcodeproj/project.pbxproj
+index edea7799ba3a8..9c1b79429b9f3 100644
+--- a/Source/WebCore/WebCore.xcodeproj/project.pbxproj
++++ b/Source/WebCore/WebCore.xcodeproj/project.pbxproj
+@@ -12020,12 +12020,10 @@
+ 		46C0D8E428F1E6E900BDE218 /* LoadableScriptError.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = LoadableScriptError.h; sourceTree = "<group>"; };
+ 		46C13C792E9B6A990005A4C0 /* EditorClient.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = EditorClient.cpp; sourceTree = "<group>"; };
+ 		46C3A8D32548D4B700C8C53A /* JSAudioBufferCustom.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = JSAudioBufferCustom.cpp; sourceTree = "<group>"; };
+-		46C3C1F628CBCB9200C3DA78 /* COEPInheritenceViolationReportBody.idl */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text; path = COEPInheritenceViolationReportBody.idl; sourceTree = "<group>"; };
+ 		46C3C1F728CBCB9300C3DA78 /* COEPInheritenceViolationReportBody.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = COEPInheritenceViolationReportBody.h; sourceTree = "<group>"; };
+ 		46C3C1F828CBCB9300C3DA78 /* CORPViolationReportBody.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = CORPViolationReportBody.h; sourceTree = "<group>"; };
+ 		46C3C1F928CBCB9300C3DA78 /* COEPInheritenceViolationReportBody.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = COEPInheritenceViolationReportBody.cpp; sourceTree = "<group>"; };
+ 		46C3C1FA28CBCB9400C3DA78 /* CORPViolationReportBody.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = CORPViolationReportBody.cpp; sourceTree = "<group>"; };
+-		46C3C1FB28CBCB9400C3DA78 /* CORPViolationReportBody.idl */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text; path = CORPViolationReportBody.idl; sourceTree = "<group>"; };
+ 		46C43D7629C0375E005739B5 /* LocalDOMWindow.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = LocalDOMWindow.h; sourceTree = "<group>"; };
+ 		46C43D7729C0375E005739B5 /* LocalDOMWindow.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = LocalDOMWindow.cpp; sourceTree = "<group>"; };
+ 		46C696C91E7205E400597937 /* CPUMonitor.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = CPUMonitor.h; sourceTree = "<group>"; };
+@@ -14759,8 +14757,6 @@
+ 		7A0E771C10C00DB100A0276E /* JSInspectorFrontendHost.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = JSInspectorFrontendHost.cpp; sourceTree = "<group>"; };
+ 		7A0E771D10C00DB100A0276E /* JSInspectorFrontendHost.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = JSInspectorFrontendHost.h; sourceTree = "<group>"; };
+ 		7A10958928C7CEB20056F3BE /* ViolationReportType.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = ViolationReportType.h; sourceTree = "<group>"; };
+-		7A10959428C9456B0056F3BE /* JSCSPViolationReportBody.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = JSCSPViolationReportBody.h; sourceTree = "<group>"; };
+-		7A10959528C9456B0056F3BE /* JSCSPViolationReportBody.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = JSCSPViolationReportBody.cpp; sourceTree = "<group>"; };
+ 		7A1B2C0230A1000100AA0002 /* WebCodecsBufferTransfer.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = WebCodecsBufferTransfer.h; sourceTree = "<group>"; };
+ 		7A1B2C0330A1000100AA0003 /* WebCodecsBufferTransfer.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = WebCodecsBufferTransfer.cpp; sourceTree = "<group>"; };
+ 		7A22731E20C9F9D900DB1DEF /* WebKitNSImageExtras.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = WebKitNSImageExtras.mm; sourceTree = "<group>"; };
+@@ -14787,7 +14783,6 @@
+ 		7A56200828F04DAD0060BF91 /* ThreadedScrollingTreeScrollingNodeDelegate.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = ThreadedScrollingTreeScrollingNodeDelegate.cpp; sourceTree = "<group>"; };
+ 		7A56200928F04DC00060BF91 /* ThreadedScrollingTreeScrollingNodeDelegate.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = ThreadedScrollingTreeScrollingNodeDelegate.h; sourceTree = "<group>"; };
+ 		7A56996E2086C618000E0433 /* CookieRequestHeaderFieldProxy.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = CookieRequestHeaderFieldProxy.h; sourceTree = "<group>"; };
+-		7A5E238228D3A29400448042 /* DeprecationReportBody.idl */ = {isa = PBXFileReference; lastKnownFileType = text; path = DeprecationReportBody.idl; sourceTree = "<group>"; };
+ 		7A5E238328D3A3D000448042 /* DeprecationReportBody.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = DeprecationReportBody.cpp; sourceTree = "<group>"; };
+ 		7A5E238428D3A3D100448042 /* DeprecationReportBody.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = DeprecationReportBody.h; sourceTree = "<group>"; };
+ 		7A674BD90F9EBF4E006CF099 /* PageGroupLoadDeferrer.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = PageGroupLoadDeferrer.cpp; sourceTree = "<group>"; };
+@@ -14833,18 +14828,16 @@
+ 		7AB978AA28FD5EBC003E2202 /* ScrollingTreeFixedNodeCocoa.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = ScrollingTreeFixedNodeCocoa.mm; sourceTree = "<group>"; };
+ 		7AB978AC28FD5EFB003E2202 /* ScrollingTreeFixedNode.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = ScrollingTreeFixedNode.cpp; sourceTree = "<group>"; };
+ 		7AB978AD28FD5F0E003E2202 /* ScrollingTreeFixedNode.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = ScrollingTreeFixedNode.h; sourceTree = "<group>"; };
+-		7ABA24E128A5BFEA005D4F6D /* ReportBody.idl */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text; path = ReportBody.idl; sourceTree = "<group>"; };
+ 		7ABA24E228A5BFEA005D4F6D /* ReportingObserver.idl */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text; path = ReportingObserver.idl; sourceTree = "<group>"; };
+ 		7ABA24E328A5BFEB005D4F6D /* Report.idl */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text; path = Report.idl; sourceTree = "<group>"; };
+ 		7ABA24E428A5C1DC005D4F6D /* ReportingObserverCallback.idl */ = {isa = PBXFileReference; lastKnownFileType = text; path = ReportingObserverCallback.idl; sourceTree = "<group>"; };
+ 		7ABA24E528A5C8D1005D4F6D /* Report.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Report.h; sourceTree = "<group>"; };
+ 		7ABA24E628A5C8F8005D4F6D /* ReportingObserver.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ReportingObserver.h; sourceTree = "<group>"; };
+ 		7ABA24E728A5C90A005D4F6D /* ReportBody.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ReportBody.h; sourceTree = "<group>"; };
++		7ABA251F2FF3A1C200A1B2C3 /* ReportDictionary.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ReportDictionary.h; sourceTree = "<group>"; };
+ 		7ABA24E828A5C918005D4F6D /* ReportingObserverCallback.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ReportingObserverCallback.h; sourceTree = "<group>"; };
+ 		7ABA24EB28A6D3D7005D4F6D /* ReportingObserver.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ReportingObserver.cpp; sourceTree = "<group>"; };
+ 		7ABA24EF28A7078C005D4F6D /* Report.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Report.cpp; sourceTree = "<group>"; };
+-		7ABA24F028A71676005D4F6D /* JSReportBodyCustom.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = JSReportBodyCustom.cpp; sourceTree = "<group>"; };
+-		7ABA24FC28AAE143005D4F6D /* CSPViolationReportBody.idl */ = {isa = PBXFileReference; lastKnownFileType = text; name = CSPViolationReportBody.idl; path = csp/CSPViolationReportBody.idl; sourceTree = "<group>"; };
+ 		7ABA250128AAEE7B005D4F6D /* SecurityPolicyViolationEventDisposition.idl */ = {isa = PBXFileReference; lastKnownFileType = text; path = SecurityPolicyViolationEventDisposition.idl; sourceTree = "<group>"; };
+ 		7ABA250228AAF2D4005D4F6D /* CSPViolationReportBody.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = CSPViolationReportBody.h; path = csp/CSPViolationReportBody.h; sourceTree = "<group>"; };
+ 		7ABA250428AAF779005D4F6D /* SecurityPolicyViolationEventDisposition.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = SecurityPolicyViolationEventDisposition.h; sourceTree = "<group>"; };
+@@ -14856,8 +14849,6 @@
+ 		7ABB0F5D2CE7C170009A837F /* QuirkBehaviors.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = QuirkBehaviors.h; sourceTree = "<group>"; };
+ 		7ABB0F5F2CE7C170009A837D /* QuirksData.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = QuirksData.h; sourceTree = "<group>"; };
+ 		7ABF02D621D7EBA2AFFD021A /* UnifiedSource35-header-RenderStyleGetters.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = "UnifiedSource35-header-RenderStyleGetters.cpp"; sourceTree = "<group>"; };
+-		7AC09F3628BFD45B004568FC /* JSReportBody.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = JSReportBody.h; sourceTree = "<group>"; };
+-		7AC09F3728BFD45B004568FC /* JSReportBody.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = JSReportBody.cpp; sourceTree = "<group>"; };
+ 		7AC09F3828BFD45B004568FC /* JSReportingObserverCallback.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = JSReportingObserverCallback.h; sourceTree = "<group>"; };
+ 		7AC09F3928BFD45B004568FC /* JSReport.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = JSReport.h; sourceTree = "<group>"; };
+ 		7AC09F3A28BFD45C004568FC /* JSReport.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = JSReport.cpp; sourceTree = "<group>"; };
+@@ -14866,7 +14857,6 @@
+ 		7AC09F3D28BFD45D004568FC /* JSReportingObserver.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = JSReportingObserver.cpp; sourceTree = "<group>"; };
+ 		7AC09F4428C00E5D004568FC /* TestReportBody.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = TestReportBody.cpp; sourceTree = "<group>"; };
+ 		7AC09F4528C00E5D004568FC /* TestReportBody.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TestReportBody.h; sourceTree = "<group>"; };
+-		7AC09F4628C0120C004568FC /* TestReportBody.idl */ = {isa = PBXFileReference; lastKnownFileType = text; path = TestReportBody.idl; sourceTree = "<group>"; };
+ 		7AD41E7D2C7607AA00ED9467 /* ScrollingPlatformLayer.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = ScrollingPlatformLayer.h; sourceTree = "<group>"; };
+ 		7ADE722510CBBB9B006B3B3A /* ContextMenuProvider.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = ContextMenuProvider.h; sourceTree = "<group>"; };
+ 		7AE335EF1ACB09E200E401EF /* WheelEventTestMonitor.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = WheelEventTestMonitor.cpp; sourceTree = "<group>"; };
+@@ -19010,7 +19000,6 @@
+ 		BA56E3342E7A11C000D10C01 /* NavigateEventIdentifier.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = NavigateEventIdentifier.h; sourceTree = "<group>"; };
+ 		BA5AA8182DDF59100038722C /* IntegrityPolicyViolationReportBody.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = IntegrityPolicyViolationReportBody.h; sourceTree = "<group>"; };
+ 		BA5AA8192DDF59100038722C /* IntegrityPolicyViolationReportBody.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = IntegrityPolicyViolationReportBody.cpp; sourceTree = "<group>"; };
+-		BA5AA81A2DDF59100038722C /* IntegrityPolicyViolationReportBody.idl */ = {isa = PBXFileReference; lastKnownFileType = text; path = IntegrityPolicyViolationReportBody.idl; sourceTree = "<group>"; };
+ 		BA5EC0DE2C0000000000AA01 /* WebTransportWriter.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = WebTransportWriter.cpp; sourceTree = "<group>"; };
+ 		BA5EC0DE2C0000000000AA02 /* WebTransportWriter.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = WebTransportWriter.h; sourceTree = "<group>"; };
+ 		BA5EC0DE2C0000000000AA03 /* WebTransportWriter.idl */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text; path = WebTransportWriter.idl; sourceTree = "<group>"; };
+@@ -32389,16 +32378,14 @@
+ 			children = (
+ 				7A5E238328D3A3D000448042 /* DeprecationReportBody.cpp */,
+ 				7A5E238428D3A3D100448042 /* DeprecationReportBody.h */,
+-				7A5E238228D3A29400448042 /* DeprecationReportBody.idl */,
+ 				BA5AA8192DDF59100038722C /* IntegrityPolicyViolationReportBody.cpp */,
+ 				BA5AA8182DDF59100038722C /* IntegrityPolicyViolationReportBody.h */,
+-				BA5AA81A2DDF59100038722C /* IntegrityPolicyViolationReportBody.idl */,
+ 				7ABA24EF28A7078C005D4F6D /* Report.cpp */,
+ 				7ABA24E528A5C8D1005D4F6D /* Report.h */,
+ 				7ABA24E328A5BFEB005D4F6D /* Report.idl */,
+ 				7ABA250D28AEF4FC005D4F6D /* ReportBody.cpp */,
+ 				7ABA24E728A5C90A005D4F6D /* ReportBody.h */,
+-				7ABA24E128A5BFEA005D4F6D /* ReportBody.idl */,
++				7ABA251F2FF3A1C200A1B2C3 /* ReportDictionary.h */,
+ 				7ABA250E28B40370005D4F6D /* ReportingClient.h */,
+ 				7ABA24EB28A6D3D7005D4F6D /* ReportingObserver.cpp */,
+ 				7ABA24E628A5C8F8005D4F6D /* ReportingObserver.h */,
+@@ -32409,7 +32396,6 @@
+ 				7ABA250C28ADA68D005D4F6D /* ReportingScope.h */,
+ 				7AC09F4428C00E5D004568FC /* TestReportBody.cpp */,
+ 				7AC09F4528C00E5D004568FC /* TestReportBody.h */,
+-				7AC09F4628C0120C004568FC /* TestReportBody.idl */,
+ 				7A10958928C7CEB20056F3BE /* ViolationReportType.h */,
+ 			);
+ 			path = reporting;
+@@ -32418,12 +32404,8 @@
+ 		7AC09F3528BFD3AF004568FC /* Reporting */ = {
+ 			isa = PBXGroup;
+ 			children = (
+-				7A10959528C9456B0056F3BE /* JSCSPViolationReportBody.cpp */,
+-				7A10959428C9456B0056F3BE /* JSCSPViolationReportBody.h */,
+ 				7AC09F3A28BFD45C004568FC /* JSReport.cpp */,
+ 				7AC09F3928BFD45B004568FC /* JSReport.h */,
+-				7AC09F3728BFD45B004568FC /* JSReportBody.cpp */,
+-				7AC09F3628BFD45B004568FC /* JSReportBody.h */,
+ 				7AC09F3D28BFD45D004568FC /* JSReportingObserver.cpp */,
+ 				7AC09F3C28BFD45C004568FC /* JSReportingObserver.h */,
+ 				7AC09F3B28BFD45C004568FC /* JSReportingObserverCallback.cpp */,
+@@ -38138,7 +38120,6 @@
+ 				1A2B3C4D5E6F708192A3B4C5 /* JSMallocStatisticsCustom.cpp */,
+ 				4B6B5CBE216434FB00603817 /* JSPaintWorkletGlobalScopeCustom.cpp */,
+ 				418C395D1C8F0AAB0051C8A3 /* JSReadableStreamSourceCustom.cpp */,
+-				7ABA24F028A71676005D4F6D /* JSReportBodyCustom.cpp */,
+ 				7A3EBEAA21BF054C000D043D /* JSSVGViewSpecCustom.cpp */,
+ 				31EB3349271C937B00CBDBAA /* JSWebXRSessionCustom.cpp */,
+ 			);
+@@ -38865,7 +38846,6 @@
+ 				EFCC6C8D20FE914000A2321B /* CanvasActivityRecord.h */,
+ 				46C3C1F928CBCB9300C3DA78 /* COEPInheritenceViolationReportBody.cpp */,
+ 				46C3C1F728CBCB9300C3DA78 /* COEPInheritenceViolationReportBody.h */,
+-				46C3C1F628CBCB9200C3DA78 /* COEPInheritenceViolationReportBody.idl */,
+ 				A149786C1ABAF33800CEF7E4 /* ContentFilter.cpp */,
+ 				A149786D1ABAF33800CEF7E4 /* ContentFilter.h */,
+ 				5CDCDDBF23D7B7BE00BA34A1 /* ContentFilterClient.h */,
+@@ -38874,7 +38854,6 @@
+ 				E1424C92164B52C800F32D40 /* CookieJar.h */,
+ 				46C3C1FA28CBCB9400C3DA78 /* CORPViolationReportBody.cpp */,
+ 				46C3C1F828CBCB9300C3DA78 /* CORPViolationReportBody.h */,
+-				46C3C1FB28CBCB9400C3DA78 /* CORPViolationReportBody.idl */,
+ 				E1C416160F6563180092D2FB /* CrossOriginAccessControl.cpp */,
+ 				E1C416110F6562FD0092D2FB /* CrossOriginAccessControl.h */,
+ 				4672AA9526B0942000E6EC38 /* CrossOriginEmbedderPolicy.cpp */,
+@@ -40722,7 +40701,6 @@
+ 				A3B6E9D72B56D278008AB813 /* ContentSecurityPolicyTrustedTypesDirective.h */,
+ 				7ABA250628AB0A38005D4F6D /* CSPViolationReportBody.cpp */,
+ 				7ABA250228AAF2D4005D4F6D /* CSPViolationReportBody.h */,
+-				7ABA24FC28AAE143005D4F6D /* CSPViolationReportBody.idl */,
+ 			);
+ 			name = csp;
+ 			sourceTree = "<group>";
+diff --git a/Source/WebCore/bindings/js/JSReportBodyCustom.cpp b/Source/WebCore/bindings/js/JSReportBodyCustom.cpp
+deleted file mode 100644
+index 71664a07fa93c..0000000000000
+--- a/Source/WebCore/bindings/js/JSReportBodyCustom.cpp
++++ /dev/null
+@@ -1,56 +0,0 @@
+-/*
+- * Copyright (C) 2022 Apple Inc. All rights reserved.
+- *
+- * Redistribution and use in source and binary forms, with or without
+- * modification, are permitted provided that the following conditions
+- * are met:
+- * 1. Redistributions of source code must retain the above copyright
+- *    notice, this list of conditions and the following disclaimer.
+- * 2. Redistributions in binary form must reproduce the above copyright
+- *    notice, this list of conditions and the following disclaimer in the
+- *    documentation and/or other materials provided with the distribution.
+- *
+- * THIS SOFTWARE IS PROVIDED BY APPLE INC. ``AS IS'' AND ANY
+- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL APPLE INC. OR
+- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
+- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+- */
+-
+-#include "config.h"
+-#include "JSReportBody.h"
+-
+-#include "COEPInheritenceViolationReportBody.h"
+-#include "CORPViolationReportBody.h"
+-#include "CSPViolationReportBody.h"
+-#include "DeprecationReportBody.h"
+-#include "IntegrityPolicyViolationReportBody.h"
+-#include "JSCOEPInheritenceViolationReportBody.h"
+-#include "JSCORPViolationReportBody.h"
+-#include "JSCSPViolationReportBody.h"
+-#include "JSDOMBinding.h"
+-#include "JSDeprecationReportBody.h"
+-#include "JSIntegrityPolicyViolationReportBody.h"
+-#include "JSTestReportBody.h"
+-#include "ReportBody.h"
+-#include "TestReportBody.h"
+-#include "ViolationReportType.h"
+-
+-namespace WebCore {
+-using namespace JSC;
+-
+-NODELETE JSValue JSReportBody::toJSON(JSGlobalObject& lexicalGlobalObject, CallFrame& callFrame)
+-{
+-    UNUSED_PARAM(lexicalGlobalObject);
+-    UNUSED_PARAM(callFrame);
+-
+-    return jsUndefined();
+-}
+-
+-} // namepace WebCore
+diff --git a/Source/WebCore/bindings/js/WebCoreBuiltinNames.h b/Source/WebCore/bindings/js/WebCoreBuiltinNames.h
+index c4f22b7c50973..e02fe87aa13ac 100644
+--- a/Source/WebCore/bindings/js/WebCoreBuiltinNames.h
++++ b/Source/WebCore/bindings/js/WebCoreBuiltinNames.h
+@@ -111,7 +111,6 @@ namespace WebCore {
+     macro(Credential) \
+     macro(CredentialsContainer) \
+     macro(CryptoKey) \
+-    macro(CSPViolationReportBody) \
+     macro(CSSAnimation) \
+     macro(CSSCounterStyleRule) \
+     macro(CSSColor) \
+@@ -174,7 +173,6 @@ namespace WebCore {
+     macro(DecompressionStreamDecoder) \
+     macro(DecompressionStreamTransform) \
+     macro(DelayNode) \
+-    macro(DeprecationReportBody) \
+     macro(DeviceMotionEvent) \
+     macro(DeviceOrientationEvent) \
+     macro(DevicePosture) \
+@@ -381,8 +379,6 @@ namespace WebCore {
+     macro(PushSubscription) \
+     macro(PushSubscriptionChangeEvent) \
+     macro(PushSubscriptionOptions) \
+-    macro(Report) \
+-    macro(ReportBody) \
+     macro(ReportingObserver) \
+     macro(ResizeObserver) \
+     macro(ResizeObserverEntry) \
+@@ -453,7 +449,6 @@ namespace WebCore {
+     macro(StorageManagerFileSystem) \
+     macro(Subscriber) \
+     macro(SubtleCrypto) \
+-    macro(TestReportBody) \
+     macro(TextDecoderStream) \
+     macro(TextDecoderStreamDecoder) \
+     macro(TextDetector) \
+diff --git a/Source/WebCore/bindings/scripts/CodeGeneratorJS.pm b/Source/WebCore/bindings/scripts/CodeGeneratorJS.pm
+index b2493c66e5d9d..9b9f8ef49224a 100644
+--- a/Source/WebCore/bindings/scripts/CodeGeneratorJS.pm
++++ b/Source/WebCore/bindings/scripts/CodeGeneratorJS.pm
+@@ -59,7 +59,8 @@ my %auxImplIncludes = ();
+ # Used while emitting the split-out getter definitions so their header
+ # dependencies travel with the moved code rather than polluting the main file.
+ my $auxImplActive = 0;
+-my @depsContent = ();
++# Names of the IDL files, without .idl, whose definitions the generated code depends on.
++my %dependencies = ();
+ my $hasNonTrivialFinishCreation = 0;
+ my $hasNonDefaultFinishCreation = 0;
+ 
+@@ -620,6 +621,7 @@ sub AddToIncludesForIDLType
+     }
+ 
+     if ($codeGenerator->IsCallbackFunction($type) || $codeGenerator->IsCallbackInterface($type)) {
++        $dependencies{$type->name} = 1;
+         AddToIncludes("JS" . $type->name . ".h", $includesRef, $conditional);
+         AddToIncludes("JSDOMConvertCallbacks.h", $includesRef, $conditional);
+         return;
+@@ -631,12 +633,14 @@ sub AddToIncludesForIDLType
+     }
+ 
+     if ($codeGenerator->IsExternalDictionaryType($type)) {
++        $dependencies{$type->name} = 1;
+         AddToIncludes("JS" . $type->name . ".h", $includesRef, $conditional);
+         AddToIncludes("JSDOMConvertDictionary.h", $includesRef, $conditional);
+         return;
+     }
+ 
+     if ($codeGenerator->IsExternalEnumType($type)) {
++        $dependencies{$type->name} = 1;
+         AddToIncludes("JS" . $type->name . ".h", $includesRef, $conditional);
+         AddToIncludes("JSDOMConvertEnumeration.h", $includesRef, $conditional);
+         return;
+@@ -655,6 +659,7 @@ sub AddToIncludesForIDLType
+     }
+ 
+     if ($codeGenerator->IsInterfaceType($type)) {
++        $dependencies{$type->name} = 1;
+         AddToIncludes("JS" . $type->name . ".h", $includesRef, $conditional);
+         AddToIncludes("JSDOMConvertInterface.h", $includesRef, $conditional);
+         return;
+@@ -3788,22 +3793,19 @@ sub GenerateHeader
+ 
+     # - Generate dependencies.
+     if ($writeDependencies) {
+-        my @ancestors;
+         $codeGenerator->ForAllParents($interface, sub {
+             my $currentInterface = shift;
+-            push(@ancestors, $currentInterface->type->name);
++            $dependencies{$currentInterface->type->name} = 1;
+         }, 0);
+         for my $dictionary (@$dictionaries) {
+             my $parentType = $dictionary->parentType;
+             while (defined($parentType)) {
+-                push(@ancestors, $parentType->name) if $codeGenerator->IsExternalDictionaryType($parentType);
++                $dependencies{$parentType->name} = 1 if $codeGenerator->IsExternalDictionaryType($parentType);
+                 my $parentDictionary = $codeGenerator->GetDictionaryByType($parentType);
+                 assert("Unable to find definition for dictionary named '" . $parentType->name . "'!") unless defined($parentDictionary);
+                 $parentType = $parentDictionary->parentType;
+             }
+         }
+-        push(@depsContent, "$className.h : ", join(" ", map { "$_.idl" } @ancestors), "\n");
+-        push(@depsContent, map { "$_.idl :\n" } @ancestors);
+     }
+ }
+ 
+@@ -7224,16 +7226,13 @@ sub GenerateDictionaryHeader
+     
+     # - Generate dependencies.
+     if ($writeDependencies) {
+-        my @ancestors;
+         my $parentType = $dictionary->parentType;
+         while (defined($parentType)) {
+-            push(@ancestors, $parentType->name) if $codeGenerator->IsExternalDictionaryType($parentType);
++            $dependencies{$parentType->name} = 1 if $codeGenerator->IsExternalDictionaryType($parentType);
+             my $parentDictionary = $codeGenerator->GetDictionaryByType($parentType);
+             assert("Unable to find definition for dictionary named '" . $parentType->name . "'!") unless $parentDictionary;
+             $parentType = $parentDictionary->parentType;
+         }
+-        push(@depsContent, "$className.h : ", join(" ", map { "$_.idl" } @ancestors), "\n");
+-        push(@depsContent, map { "$_.idl :\n" } @ancestors);
+     }
+ }
+ 
+@@ -8873,13 +8872,12 @@ sub WriteData
+     %headerIncludes = ();
+     %headerTrailingIncludes = ();
+ 
+-    if (@depsContent) {
+-        # Update a .dep file if the contents are changed.
+-        $contents = join "", @depsContent;
+-        $codeGenerator->UpdateFile($depsFileName, $contents);
+-
+-        @depsContent = ();
++    if ($writeDependencies) {
++        delete $dependencies{$name};
++        my @dependencies = map { "$_.idl" } sort keys %dependencies;
++        $codeGenerator->UpdateFile($depsFileName, "JS$name.h : @dependencies\n" . join("", map { "$_ :\n" } @dependencies));
+     }
++    %dependencies = ();
+ }
+ 
+ sub GeneratePrototypeDeclaration
+diff --git a/Source/WebCore/loader/CORPViolationReportBody.idl b/Source/WebCore/loader/CORPViolationReportBody.idl
+deleted file mode 100644
+index 71ca329cf2ab2..0000000000000
+--- a/Source/WebCore/loader/CORPViolationReportBody.idl
++++ /dev/null
+@@ -1,35 +0,0 @@
+-/*
+- * Copyright (C) 2022 Apple Inc. All rights reserved.
+- *
+- * Redistribution and use in source and binary forms, with or without
+- * modification, are permitted provided that the following conditions
+- * are met:
+- * 1. Redistributions of source code must retain the above copyright
+- *    notice, this list of conditions and the following disclaimer.
+- * 2. Redistributions in binary form must reproduce the above copyright
+- *    notice, this list of conditions and the following disclaimer in the
+- *    documentation and/or other materials provided with the distribution.
+- *
+- * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
+- * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+- * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+- * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
+- * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+- * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+- * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+- * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+- * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+- * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
+- * THE POSSIBILITY OF SUCH DAMAGE.
+- */
+-
+-[
+-    LegacyNoInterfaceObject
+-] interface CORPViolationReportBody : ReportBody {
+-    readonly attribute DOMString disposition;
+-    readonly attribute DOMString type;
+-    readonly attribute USVString blockedURL;
+-    readonly attribute FetchRequestDestination destination;
+-
+-    [Default] object toJSON();
+-};
+diff --git a/Source/WebCore/page/csp/CSPViolationReportBody.idl b/Source/WebCore/page/csp/CSPViolationReportBody.idl
+deleted file mode 100644
+index 2c664689c8791..0000000000000
+--- a/Source/WebCore/page/csp/CSPViolationReportBody.idl
++++ /dev/null
+@@ -1,43 +0,0 @@
+-/*
+- * Copyright (C) 2022 Apple Inc. All rights reserved.
+- *
+- * Redistribution and use in source and binary forms, with or without
+- * modification, are permitted provided that the following conditions
+- * are met:
+- * 1. Redistributions of source code must retain the above copyright
+- *    notice, this list of conditions and the following disclaimer.
+- * 2. Redistributions in binary form must reproduce the above copyright
+- *    notice, this list of conditions and the following disclaimer in the
+- *    documentation and/or other materials provided with the distribution.
+- *
+- * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
+- * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+- * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+- * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
+- * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+- * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+- * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+- * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+- * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+- * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
+- * THE POSSIBILITY OF SUCH DAMAGE.
+- */
+- 
+-// https://www.w3.org/TR/CSP3/#reporting
+-
+-[
+-    Exposed=Window
+-] interface CSPViolationReportBody : ReportBody {
+-    readonly attribute USVString documentURL;
+-    readonly attribute USVString? referrer;
+-    readonly attribute USVString? blockedURL;
+-    readonly attribute DOMString effectiveDirective;
+-    readonly attribute DOMString originalPolicy;
+-    readonly attribute USVString? sourceFile;
+-    readonly attribute DOMString? sample;
+-    readonly attribute SecurityPolicyViolationEventDisposition disposition;
+-    readonly attribute unsigned short statusCode;
+-    readonly attribute unsigned long? lineNumber;
+-    readonly attribute unsigned long? columnNumber;
+-    [Default] object toJSON();
+-};

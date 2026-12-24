@@ -1,0 +1,1387 @@
+From b1913f6615d4becc73eba817d37004685721aa59 Mon Sep 17 00:00:00 2001
+From: Kiet Ho <kiet.ho@apple.com>
+Date: Tue, 6 Oct 2026 13:38:34 -0700
+Subject: [PATCH] Implement CSS module scripts rdar://80917329
+ https://bugs.webkit.org/show_bug.cgi?id=227967
+
+Reviewed by Ryosuke Niwa and Yusuke Suzuki.
+
+This patch implements importing CSS stylesheets as JavaScript modules, using the
+`import ... with { type: 'css' }` and `import(..., { with: { type: 'css' } })`
+syntax.
+
+On the JSC side, we add support for the `css` module type, and requests the host
+to fetch it. If the host supports CSS modules (like WebCore), it fetches the
+stylesheet, constructs a CSSStyleSheet object out of it, wraps it in a
+JSCSSStyleSheet, and returns it back to JSC as a JSValue. JSC uses this as the
+default export value of the CSS module. If the host doesn't support CSS modules
+(like `jsc` command line or workers/worklets), then the import simply fails.
+
+To implement this requires some changes in how script modules loading works. For
+JavaScript/WASM/JSON/text, JSC asks the host (e.g WebCore) to fetch the source code.
+The host fetches the source code and passes it back to JSC so it can turn it into
+modules. CSS is a WebCore construct however, so only WebCore can parse and create
+stylesheets out of it, not JSC. So to support CSS, the host now returns either source
+code or a JSValue. When it's a source code, JSC will parse and create modules like
+before. When it's a JSValue, JSC assumes the host has already created a module, and
+it uses that value as the default module export.
+
+This is gated by the CSSModuleScriptsEnabled feature flag, which is disabled by default.
+
+There is one failing test only on GTK, which is tracked at webkit.org/b/326330:
+- imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/credentials.sub.html
+
+Tests: imported/w3c/web-platform-tests/content-security-policy/style-src/import-style-allowed.sub.html
+       imported/w3c/web-platform-tests/content-security-policy/style-src/import-style-blocked.sub.html
+       imported/w3c/web-platform-tests/fetch/api/request/destination/fetch-destination.https.html
+       imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/
+
+* LayoutTests/TestExpectations:
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/import-style-allowed.sub-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/import-style-blocked.sub-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/fetch/api/request/destination/fetch-destination.https-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/semantics/document-metadata/the-style-element/tentative/style-element-basic-import-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/semantics/document-metadata/the-style-element/tentative/style-element-fixed-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/charset-2-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/charset-bom-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/charset-bom.html:
+* LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/charset-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/content-type-checking-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/content-type-checking.html:
+* LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/cors-crossorigin-requests-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/credentials.sub-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/css-module-parse-error-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/import-css-module-basic-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/import-css-module-dynamic-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/integrity-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/load-error-events-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/redirect-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/referrer-policies.sub-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/relative-urls-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/repeated-import-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/resources/should-not-be-loaded.js: Added.
+* LayoutTests/imported/w3c/web-platform-tests/shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-fetched-module-expected.txt:
+* LayoutTests/platform/glib/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/credentials.sub-expected.txt: Copied from LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/credentials.sub-expected.txt.
+* Source/JavaScriptCore/inspector/agents/InspectorDebuggerAgent.cpp:
+(Inspector::scriptTypeForScript):
+* Source/JavaScriptCore/jsc.cpp:
+(GlobalObject::moduleLoaderFetch):
+* Source/JavaScriptCore/parser/NodesAnalyzeModule.cpp:
+(JSC::tryCreateAttributes):
+* Source/JavaScriptCore/parser/SourceProvider.h:
+(JSC::SourceProvider::isModuleType const):
+* Source/JavaScriptCore/runtime/AbstractModuleRecord.cpp:
+(JSC::AbstractModuleRecord::moduleType const):
+* Source/JavaScriptCore/runtime/Completion.cpp:
+(JSC::getSourceType):
+(JSC::retrieveTypeImportAttribute):
+* Source/JavaScriptCore/runtime/JSMicrotask.cpp:
+(JSC::moduleRegistryFetchSettled):
+(JSC::moduleLoadTopSettled):
+* Source/JavaScriptCore/runtime/JSModuleLoader.cpp:
+(JSC::JSModuleLoader::provideFetch):
+(JSC::JSModuleLoader::hostLoadImportedModule):
+(JSC::JSModuleLoader::makeModule):
+* Source/JavaScriptCore/runtime/JSModuleLoader.h:
+* Source/JavaScriptCore/runtime/ModuleRegistryEntry.cpp:
+(JSC::ModuleRegistryEntry::provideFetch):
+* Source/JavaScriptCore/runtime/ModuleRegistryEntry.h:
+* Source/JavaScriptCore/runtime/ScriptFetchParameters.h:
+(JSC::ScriptFetchParameters::parseType):
+* Source/JavaScriptCore/runtime/SyntheticModuleRecord.h:
+* Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml:
+* Source/WebCore/bindings/js/CachedModuleScriptLoader.cpp:
+(WebCore::CachedModuleScriptLoader::load):
+(WebCore::CachedModuleScriptLoader::notifyFinished):
+(WebCore::CachedModuleScriptLoader::setCSSStyleSheet):
+(WebCore::CachedModuleScriptLoader::notifyFinishedInternal):
+* Source/WebCore/bindings/js/CachedModuleScriptLoader.h:
+* Source/WebCore/bindings/js/CachedScriptFetcher.cpp:
+(WebCore::CachedScriptFetcher::requestResourceWithCache const):
+* Source/WebCore/bindings/js/JSDOMGlobalObject.cpp:
+(WebCore::JSDOMGlobalObject::moduleTypeIsAllowed):
+* Source/WebCore/bindings/js/JSDOMGlobalObject.h:
+* Source/WebCore/bindings/js/JSDOMWindowBase.cpp:
+(WebCore::JSDOMWindowBase::globalObjectMethodTable):
+* Source/WebCore/bindings/js/ScriptModuleLoader.cpp:
+(WebCore::ScriptModuleLoader::importModule):
+(WebCore::createCSSModuleScript):
+(WebCore::ScriptModuleLoader::notifyFinished):
+* Source/WebCore/bindings/js/ScriptModuleLoader.h:
+* Source/WebCore/bindings/js/WorkerModuleScriptLoader.cpp:
+(WebCore::WorkerModuleScriptLoader::load):
+* Source/WebCore/css/CSSStyleSheet.cpp:
+(WebCore::CSSStyleSheet::replaceSync):
+* Source/WebCore/loader/cache/CachedCSSStyleSheet.cpp:
+(WebCore::CachedCSSStyleSheet::sheetText const):
+* Source/WebCore/loader/cache/CachedCSSStyleSheet.h:
+* Tools/Scripts/webkitpy/style/checkers/cpp.py:
+
+Canonical link: https://commits.webkit.org/322887@main
+---
+ LayoutTests/TestExpectations                  |  16 ---
+ .../import-style-allowed.sub-expected.txt     |   2 +-
+ .../import-style-blocked.sub-expected.txt     |   4 +-
+ .../fetch-destination.https-expected.txt      |   2 +-
+ .../style-element-basic-import-expected.txt   |   2 +-
+ .../style-element-fixed-expected.txt          |   2 +-
+ .../css-module/charset-2-expected.txt         |   3 +-
+ .../css-module/charset-bom-expected.txt       |   5 +-
+ .../css-module/charset-bom.html               |   2 +-
+ .../css-module/charset-expected.txt           |   7 +-
+ .../content-type-checking-expected.txt        |  21 +---
+ .../css-module/content-type-checking.html     |  17 ++-
+ .../cors-crossorigin-requests-expected.txt    |   6 +-
+ .../css-module/credentials.sub-expected.txt   |   2 +-
+ .../css-module-parse-error-expected.txt       |   6 +-
+ .../import-css-module-basic-expected.txt      |   6 +-
+ .../import-css-module-dynamic-expected.txt    |   2 +-
+ .../css-module/integrity-expected.txt         |   4 +-
+ .../css-module/load-error-events-expected.txt |  29 ++---
+ .../css-module/redirect-expected.txt          |   6 +-
+ .../referrer-policies.sub-expected.txt        |  10 +-
+ .../css-module/relative-urls-expected.txt     |   3 +-
+ .../css-module/repeated-import-expected.txt   |   6 +-
+ .../resources/should-not-be-loaded.js         |   1 +
+ ...tedstylesheets-fetched-module-expected.txt |   3 +-
+ .../css-module/credentials.sub-expected.txt   |   4 +
+ .../agents/InspectorDebuggerAgent.cpp         |   2 +
+ Source/JavaScriptCore/jsc.cpp                 |   4 +
+ .../parser/NodesAnalyzeModule.cpp             |   4 +
+ Source/JavaScriptCore/parser/SourceProvider.h |   2 +
+ .../runtime/AbstractModuleRecord.cpp          |   2 +
+ Source/JavaScriptCore/runtime/Completion.cpp  |   6 +
+ Source/JavaScriptCore/runtime/JSMicrotask.cpp |  12 +-
+ .../JavaScriptCore/runtime/JSModuleLoader.cpp |  20 +++-
+ .../JavaScriptCore/runtime/JSModuleLoader.h   |   7 +-
+ .../runtime/ModuleRegistryEntry.cpp           |   4 +-
+ .../runtime/ModuleRegistryEntry.h             |   2 +-
+ .../runtime/ScriptFetchParameters.h           |   3 +
+ .../runtime/SyntheticModuleRecord.h           |   3 +-
+ .../Preferences/UnifiedWebPreferences.yaml    |  11 ++
+ .../bindings/js/CachedModuleScriptLoader.cpp  |  16 ++-
+ .../bindings/js/CachedModuleScriptLoader.h    |   6 +-
+ .../bindings/js/CachedScriptFetcher.cpp       |   6 +
+ .../WebCore/bindings/js/JSDOMGlobalObject.cpp |   5 +
+ .../WebCore/bindings/js/JSDOMGlobalObject.h   |   3 +-
+ .../WebCore/bindings/js/JSDOMWindowBase.cpp   |   2 +-
+ .../bindings/js/ScriptModuleLoader.cpp        | 113 +++++++++++++++++-
+ .../WebCore/bindings/js/ScriptModuleLoader.h  |   2 +-
+ .../bindings/js/WorkerModuleScriptLoader.cpp  |   6 +-
+ Source/WebCore/css/CSSStyleSheet.cpp          |   3 +
+ .../loader/cache/CachedCSSStyleSheet.cpp      |  18 ++-
+ .../loader/cache/CachedCSSStyleSheet.h        |   5 +-
+ Tools/Scripts/webkitpy/style/checkers/cpp.py  |   2 +-
+ 53 files changed, 312 insertions(+), 128 deletions(-)
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/resources/should-not-be-loaded.js
+ create mode 100644 LayoutTests/platform/glib/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/credentials.sub-expected.txt
+
+diff --git a/LayoutTests/TestExpectations b/LayoutTests/TestExpectations
+index d07bb4a19bde9..110135458afbf 100644
+--- a/LayoutTests/TestExpectations
++++ b/LayoutTests/TestExpectations
+@@ -903,10 +903,6 @@ imported/w3c/web-platform-tests/html/semantics/forms/the-button-element/button-s
+ webkit.org/b/250171 imported/w3c/web-platform-tests/html/semantics/popovers/popover-anchor-nested-display.tentative.html [ ImageOnlyFailure ]
+ imported/w3c/web-platform-tests/inert/inert-with-fullscreen-element.html [ Pass Failure ]
+ imported/w3c/web-platform-tests/screen-orientation/active-lock.html [ Pass Failure ]
+-imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/charset-2.html [ Skip ]
+-imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/charset-bom.html [ Skip ]
+-imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/referrer-policies.sub.html [ Skip ]
+-imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/relative-urls.html [ Skip ]
+ imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/module/referrer-no-referrer.sub.html [ Skip ]
+ imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/module/referrer-origin-when-cross-origin.sub.html [ Skip ]
+ imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/module/referrer-origin.sub.html [ Skip ]
+@@ -1124,8 +1120,6 @@ imported/w3c/web-platform-tests/user-timing/mark.html [ Failure Pass ]
+ imported/w3c/web-platform-tests/user-timing/measure_associated_with_navigation_timing.html [ Failure Pass ]
+ imported/w3c/web-platform-tests/service-workers/service-worker/navigation-timing-extended.https.html [ Failure Pass ]
+ 
+-webkit.org/b/222750 imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/css-module-worker-test.html [ Pass Failure Crash ]
+-
+ [ Debug ] imported/w3c/web-platform-tests/service-workers/service-worker/clients-matchall-order.https.html [ Slow Pass Failure ]
+ webkit.org/b/217617 [ Release ] imported/w3c/web-platform-tests/service-workers/service-worker/clients-matchall-order.https.html [ Pass Failure ]
+ webkit.org/b/217617 imported/w3c/web-platform-tests/service-workers/service-worker/navigate-window.https.html [ Pass Failure ]
+@@ -6315,10 +6309,6 @@ imported/mozilla/svg/blend-color-burn.svg [ Pass ImageOnlyFailure ]
+ 
+ webkit.org/b/233267 imported/w3c/web-platform-tests/html/semantics/embedded-content/the-iframe-element/iframe_sandbox_window_open_download_block_downloads.tentative.html [ Pass Failure ]
+ 
+-# Flaky because of network ordering
+-imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/charset.html [ Pass Failure ]
+-imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/cors-crossorigin-requests.html [ Pass Failure ]
+-
+ # modulepreload is not supported
+ imported/w3c/web-platform-tests/import-maps/acquiring/modulepreload.html [ Skip ]
+ imported/w3c/web-platform-tests/import-maps/acquiring/modulepreload-link-header.html [ Skip ]
+@@ -6514,12 +6504,6 @@ js/dom/Promise-reject-large-string.html [ DumpJSConsoleLogInStdErr ]
+ 
+ webkit.org/b/251624 fast/images/animated-heics-verify.html [ Skip ]
+ 
+-# Import-assertion gets reverted to stage-2.
+-imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/content-type-checking.html [ Skip ]
+-imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/import-css-module-basic.html [ Skip ]
+-imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/integrity.html [ Skip ]
+-imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/load-error-events.html [ Skip ]
+-
+ # Early hints require network callbacks that are only present in macOS 12 / iOS 15 or greater.
+ http/wpt/loading/early-hints [ Skip ]
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/import-style-allowed.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/import-style-allowed.sub-expected.txt
+index 1e5901acb10eb..a45dbf43fffc2 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/import-style-allowed.sub-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/import-style-allowed.sub-expected.txt
+@@ -1,3 +1,3 @@
+ 
+-FAIL import should be allowed promise_test: Unhandled rejection with value: object "TypeError: Import attribute type "css" is not valid"
++PASS import should be allowed
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/import-style-blocked.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/import-style-blocked.sub-expected.txt
+index 47fc3af28433a..70f2f1b77d127 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/import-style-blocked.sub-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/import-style-blocked.sub-expected.txt
+@@ -1,5 +1,3 @@
+ 
+-Harness Error (TIMEOUT), message = null
+-
+-TIMEOUT import-style-blocked Test timed out
++PASS import-style-blocked
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/fetch/api/request/destination/fetch-destination.https-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/fetch/api/request/destination/fetch-destination.https-expected.txt
+index ddf6c6424d473..6f41bd973c60e 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/fetch/api/request/destination/fetch-destination.https-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/fetch/api/request/destination/fetch-destination.https-expected.txt
+@@ -12,7 +12,7 @@ PASS HTMLVideoElement fetches with a "video" Request.destination
+ PASS HTMLScriptElement fetches with a "script" Request.destination
+ FAIL AudioWorklet module fetches with a "audioworklet" Request.destination promise_test: Unhandled rejection with value: object "TypeError: 'application/octet-stream' is not a valid JavaScript MIME type for module script 'https://web-platform.test:9443/fetch/api/request/destination/resources/dummy?dest=audioworklet'."
+ PASS HTMLLinkElement with rel=stylesheet fetches with a "style" Request.destination
+-FAIL Import declaration with `type: "css"` fetches with a "style" Request.destination promise_test: Unhandled rejection with value: "TypeError: Import attribute type \"css\" is not valid"
++PASS Import declaration with `type: "css"` fetches with a "style" Request.destination
+ PASS Import declaration with `type: "json"` fetches with a "json" Request.destination
+ PASS Import declaration with `type: "text"` fetches with a "text" Request.destination
+ PASS HTMLLinkElement with rel=preload and as=fetch fetches with an empty string Request.destination
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/document-metadata/the-style-element/tentative/style-element-basic-import-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/document-metadata/the-style-element/tentative/style-element-basic-import-expected.txt
+index 7b3f9cffece15..2334543e15009 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/document-metadata/the-style-element/tentative/style-element-basic-import-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/document-metadata/the-style-element/tentative/style-element-basic-import-expected.txt
+@@ -1,5 +1,5 @@
+ Test content
+ 
+-Harness Error (FAIL), message = TypeError: Import attribute type "css" is not valid
++Harness Error (FAIL), message = TypeError: Module name, 'foo' does not resolve to a valid URL.
+ 
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/document-metadata/the-style-element/tentative/style-element-fixed-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/document-metadata/the-style-element/tentative/style-element-fixed-expected.txt
+index 7b3f9cffece15..2334543e15009 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/document-metadata/the-style-element/tentative/style-element-fixed-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/document-metadata/the-style-element/tentative/style-element-fixed-expected.txt
+@@ -1,5 +1,5 @@
+ Test content
+ 
+-Harness Error (FAIL), message = TypeError: Import attribute type "css" is not valid
++Harness Error (FAIL), message = TypeError: Module name, 'foo' does not resolve to a valid URL.
+ 
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/charset-2-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/charset-2-expected.txt
+index fde39d624cb92..4190d38de099e 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/charset-2-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/charset-2-expected.txt
+@@ -1,4 +1,3 @@
+ 
+-Harness Error (FAIL), message = TypeError: Import attribute type "css" is not valid
+-
++PASS CSS module should be loaded as utf-8 even if it is encoded in windows-1250 and served with a windows-1250 charset response header, and this document's encoding is windows-1250
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/charset-bom-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/charset-bom-expected.txt
+index fde39d624cb92..5f7dabb3d3212 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/charset-bom-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/charset-bom-expected.txt
+@@ -1,4 +1,5 @@
+ 
+-Harness Error (FAIL), message = TypeError: Import attribute type "css" is not valid
+-
++PASS UTF-8 BOM should be stripped when decoding CSS module script
++PASS UTF-16BE BOM should be ignored, so CSS module should be UTF-8 decoded
++PASS UTF-16LE BOM should be ignored, so CSS module should be UTF-8 decoded
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/charset-bom.html b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/charset-bom.html
+index 113ae63ea4764..a6c78a88a5025 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/charset-bom.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/charset-bom.html
+@@ -6,7 +6,7 @@
+     import utf8BOMSheet from './resources/bom-utf-8.css' with { type: 'css' };
+     test(function() {
+         assert_equals(utf8BOMSheet.rules[0].selectorText, 'div', 'No UTF-8 BOM expected in selector');
+-    }, 'UTF-8 BOM should be stripped when decoding JSON module script');
++    }, 'UTF-8 BOM should be stripped when decoding CSS module script');
+ 
+     import utf16BEBOMSheet from './resources/bom-utf-16be.css' with { type: 'css' };
+     test(function() {
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/charset-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/charset-expected.txt
+index fde39d624cb92..5beab3a45c58b 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/charset-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/charset-expected.txt
+@@ -1,4 +1,7 @@
+ 
+-Harness Error (FAIL), message = TypeError: Import attribute type "css" is not valid
+-
++PASS CSS module should be loaded as utf-8 when charset=utf8 is specified
++PASS CSS module should be loaded as utf-8 when charset=shift-jis is specified
++PASS CSS module should be loaded as utf-8 when charset=windows-1252 is specified
++PASS CSS module should be loaded as utf-8 when charset=utf-7 is specified
++PASS CSS module should be loaded as utf-8 even if it is encoded in windows-1250 and served with a windows-1250 charset response header
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/content-type-checking-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/content-type-checking-expected.txt
+index aa5c5cc61dbf8..ad35b87c946bf 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/content-type-checking-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/content-type-checking-expected.txt
+@@ -1,17 +1,8 @@
+ 
+-Harness Error (FAIL), message = TypeError: Import attribute type "css" is not valid
+-
+-NOTRUN text/css
+-NOTRUN application/css
+-NOTRUN text/html+css
+-NOTRUN text/css;boundary=something
+-NOTRUN text/css;foo=bar
+-
+-Harness Error (FAIL), message = TypeError: Import attribute type "css" is not valid
+-
+-NOTRUN text/css
+-NOTRUN application/css
+-NOTRUN text/html+css
+-NOTRUN text/css;boundary=something
+-NOTRUN text/css;foo=bar
++PASS text/css
++PASS application/css
++PASS text/html+css
++PASS text/css;boundary=something
++PASS text/css;foo=bar
++PASS application/javascript
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/content-type-checking.html b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/content-type-checking.html
+index 5be0d50c3835c..afb585bd52fa4 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/content-type-checking.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/content-type-checking.html
+@@ -16,24 +16,35 @@
+ const t3 = async_test("text/html+css");
+ const t4 = async_test("text/css;boundary=something");
+ const t5 = async_test("text/css;foo=bar");
++const t6 = async_test("application/javascript");
+ </script>
++
+ <script type="module" onerror="t1.unreached_func()()">
+   import styleSheet from "../serve-with-content-type.py?fn=css-module/resources/basic.css&ct=text/css" with { type: "css"};
+   check(t1, styleSheet);
+ </script>
++
+ <script type="module" onerror="t2.step_func_done()()">
+   import styleSheet from "../serve-with-content-type.py?fn=css-module/resources/basic.css&ct=application/css" with { type: "css"};
+   t2.unreached_func("Should not have loaded with MIME type application/css")();
+ </script>
++
+ <script type="module" onerror="t3.step_func_done()()">
+   import styleSheet from "../serve-with-content-type.py?fn=css-module/resources/basic.css&ct=text/html+css" with { type: "css"};
+   t3.unreached_func("Should not have loaded with MIME type text/html+css")();
+ </script>
++
+ <script type="module" onerror="t4.unreached_func()()">
+   import styleSheet from "../serve-with-content-type.py?fn=css-module/resources/basic.css&ct=text/css;boundary=something" with { type: "css"};
+   check(t4, styleSheet);
+ </script>
++
+ <script type="module" onerror="t5.unreached_func()()">
+-import styleSheet from "../serve-with-content-type.py?fn=css-module/resources/basic.css&ct=text/css;foo=bar" with { type: "css"};
+-check(t5, styleSheet);
+-</script>
+\ No newline at end of file
++  import styleSheet from "../serve-with-content-type.py?fn=css-module/resources/basic.css&ct=text/css;foo=bar" with { type: "css"};
++  check(t5, styleSheet);
++</script>
++
++<script type="module" onerror="t6.step_func_done()()">
++  import module from "../serve-with-content-type.py?fn=css-module/resources/should-not-be-loaded.js&ct=application/javascript" with { type: "css"};
++  t6.unreached_func("Should not have loaded with MIME type application/javascript")();
++</script>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/cors-crossorigin-requests-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/cors-crossorigin-requests-expected.txt
+index 7e93b30ea6caa..9bc16acfc259d 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/cors-crossorigin-requests-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/cors-crossorigin-requests-expected.txt
+@@ -2,7 +2,7 @@ css-module-crossorigin
+ 
+ 
+ 
+-FAIL Imported CSS module, cross-origin with CORS assert_equals: Unexpected _log value expected "imported CSS: #test { background-color: rgb(255, 0, 0); }" but got "TypeError"
+-FAIL Imported CSS module, cross-origin, missing CORS ACAO header assert_equals: Unexpected _log value expected "error" but got "TypeError"
+-FAIL Imported CSS module with parse error, cross-origin, with CORS assert_equals: Unexpected _log value expected "imported CSS rules count: 0" but got "TypeError"
++PASS Imported CSS module, cross-origin with CORS
++PASS Imported CSS module, cross-origin, missing CORS ACAO header
++PASS Imported CSS module with parse error, cross-origin, with CORS
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/credentials.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/credentials.sub-expected.txt
+index 23bb5729a141a..208bc2653b002 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/credentials.sub-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/credentials.sub-expected.txt
+@@ -1,4 +1,4 @@
+ 
+ 
+-FAIL CSS Modules should be loaded with or without the credentials based on the same-origin-ness and the crossOrigin attribute assert_equals: Descendant CSS modules should be loaded with the credentials when the crossOrigin attribute is not specified and the target is same-origin expected (boolean) true but got (undefined) undefined
++PASS CSS Modules should be loaded with or without the credentials based on the same-origin-ness and the crossOrigin attribute
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/css-module-parse-error-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/css-module-parse-error-expected.txt
+index 8e79e1cfd7c3e..f650379533970 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/css-module-parse-error-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/css-module-parse-error-expected.txt
+@@ -1,5 +1,5 @@
+ 
+-FAIL CSS module with parse errors imports successfully with empty rules. promise_test: Unhandled rejection with value: object "TypeError: Import attribute type "css" is not valid"
+-FAIL Repeated import of parse-error CSS module returns same sheet. promise_test: Unhandled rejection with value: object "TypeError: Import attribute type "css" is not valid"
+-FAIL CSS module with partially malformed CSS imports with valid rules. promise_test: Unhandled rejection with value: object "TypeError: Import attribute type "css" is not valid"
++PASS CSS module with parse errors imports successfully with empty rules.
++PASS Repeated import of parse-error CSS module returns same sheet.
++PASS CSS module with partially malformed CSS imports with valid rules.
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/import-css-module-basic-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/import-css-module-basic-expected.txt
+index 29528c7e9193d..566eb3e359d94 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/import-css-module-basic-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/import-css-module-basic-expected.txt
+@@ -5,6 +5,10 @@ I am a test div.
+ I am a test div.
+ I am a test div.
+ 
+-Harness Error (FAIL), message = TypeError: Import attribute type "css" is not valid
+ 
++PASS A CSS Module should load
++PASS A large CSS Module should load
++PASS An @import CSS Module should not load, but should not throw an exception
++PASS A parse error should not prevent subsequent rules from being included in a CSS module
++PASS CSS module without type attribute should result in a fetch error
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/import-css-module-dynamic-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/import-css-module-dynamic-expected.txt
+index 95a37976a72ee..058c95137810c 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/import-css-module-dynamic-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/import-css-module-dynamic-expected.txt
+@@ -1,4 +1,4 @@
+ 
+-FAIL Load a CSS module with dynamic import() promise_test: Unhandled rejection with value: object "TypeError: Import attribute type "css" is not valid"
++PASS Load a CSS module with dynamic import()
+ PASS Ensure that loading a CSS module with dymnamic import() fails without a type attribute
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/integrity-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/integrity-expected.txt
+index fde39d624cb92..ae0eb67e9cab1 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/integrity-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/integrity-expected.txt
+@@ -1,4 +1,4 @@
+ 
+-Harness Error (FAIL), message = TypeError: Import attribute type "css" is not valid
+-
++PASS The integrity attribute must be verified on the top-level of a module loading a CSS module and allow it to execute when it matches
++PASS The integrity attribute must be verified on the top-level of a module loading a CSS module and not allow it to execute when there's a mismatch
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/load-error-events-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/load-error-events-expected.txt
+index 7246f88bb25d4..244dbe05496a0 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/load-error-events-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/load-error-events-expected.txt
+@@ -1,23 +1,10 @@
+ 
+-Harness Error (FAIL), message = TypeError: Import attribute type "css" is not valid
+-
+-NOTRUN inline, 200, parser-inserted
+-NOTRUN inline, 404, parser-inserted
+-NOTRUN src, 200, parser-inserted
+-NOTRUN src, 404, parser-inserted
+-NOTRUN src, 200, not parser-inserted
+-NOTRUN src, 404, not parser-inserted
+-NOTRUN inline, 200, not parser-inserted
+-NOTRUN inline, 404, not parser-inserted
+-
+-Harness Error (FAIL), message = TypeError: Import attribute type "css" is not valid
+-
+-NOTRUN inline, 200, parser-inserted
+-NOTRUN inline, 404, parser-inserted
+-NOTRUN src, 200, parser-inserted
+-NOTRUN src, 404, parser-inserted
+-NOTRUN src, 200, not parser-inserted
+-NOTRUN src, 404, not parser-inserted
+-NOTRUN inline, 200, not parser-inserted
+-NOTRUN inline, 404, not parser-inserted
++PASS inline, 200, parser-inserted
++PASS inline, 404, parser-inserted
++PASS src, 200, parser-inserted
++PASS src, 404, parser-inserted
++PASS src, 200, not parser-inserted
++PASS src, 404, not parser-inserted
++PASS inline, 200, not parser-inserted
++PASS inline, 404, not parser-inserted
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/redirect-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/redirect-expected.txt
+index 0398e5889da70..7cc7724bcf373 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/redirect-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/redirect-expected.txt
+@@ -1,5 +1,5 @@
+ 
+-FAIL A CSS module fetched through a redirect loads and applies promise_test: Unhandled rejection with value: object "TypeError: Import attribute type "css" is not valid"
+-FAIL Repeated import of a redirecting URL returns the same CSSStyleSheet promise_test: Unhandled rejection with value: object "TypeError: Import attribute type "css" is not valid"
+-FAIL A redirecting URL and its target are distinct module map entries promise_test: Unhandled rejection with value: object "TypeError: Import attribute type "css" is not valid"
++PASS A CSS module fetched through a redirect loads and applies
++PASS Repeated import of a redirecting URL returns the same CSSStyleSheet
++PASS A redirecting URL and its target are distinct module map entries
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/referrer-policies.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/referrer-policies.sub-expected.txt
+index fde39d624cb92..4cf863697a0ed 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/referrer-policies.sub-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/referrer-policies.sub-expected.txt
+@@ -1,4 +1,10 @@
+ 
+-Harness Error (FAIL), message = TypeError: Import attribute type "css" is not valid
+-
++PASS Importing a same-origin top-level script with the default referrer policy.
++PASS Importing a remote-origin top-level script with the default referrer policy.
++PASS Importing a same-origin top-level script with the origin policy.
++PASS Importing a remote-origin top-level script with the origin policy.
++PASS Importing a same-origin top-level script with the no-referrer policy.
++PASS Importing a remote-origin top-level script with the no-referrer policy.
++PASS Importing a same-origin top-level script with the unsafe-url referrer policy.
++PASS Importing a remote-origin top-level script with the unsafe-url referrer policy.
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/relative-urls-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/relative-urls-expected.txt
+index fde39d624cb92..f25860a4b9ced 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/relative-urls-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/relative-urls-expected.txt
+@@ -1,4 +1,3 @@
+ 
+-Harness Error (FAIL), message = TypeError: Import attribute type "css" is not valid
+-
++PASS A relative URL in a CSS module should be resolved relative to the CSS file's URL, not the importing document's URL
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/repeated-import-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/repeated-import-expected.txt
+index 0b67d2da447c8..2901a52071c58 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/repeated-import-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/repeated-import-expected.txt
+@@ -1,5 +1,5 @@
+ 
+-FAIL CSS Module repeated imports assert_not_equals: Import should have attempted to fetch got disallowed value "0"
+-FAIL CSS Module repeated serial imports assert_unreached: CSS module should load successfully on multiple imports Reached unreachable code
+-FAIL CSS Module repeated parallel imports assert_unreached: CSS module should load successfully on parallel imports Reached unreachable code
++PASS CSS Module repeated imports
++PASS CSS Module repeated serial imports
++PASS CSS Module repeated parallel imports
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/resources/should-not-be-loaded.js b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/resources/should-not-be-loaded.js
+new file mode 100644
+index 0000000000000..ae3e2979ac757
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/resources/should-not-be-loaded.js
+@@ -0,0 +1 @@
++export default "SHOULD NOT BE LOADED";
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-fetched-module-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-fetched-module-expected.txt
+index 4ee630bd8fdc4..02e41ca8a8a57 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-fetched-module-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-fetched-module-expected.txt
+@@ -1,4 +1,3 @@
+ 
+-Harness Error (FAIL), message = Unhandled rejection: Import attribute type "css" is not valid
+-
++FAIL Already-fetched module populates adoptedStyleSheets synchronously and applies styles. assert_equals: adoptedStyleSheets should have one entry. expected 1 but got 0
+ 
+diff --git a/LayoutTests/platform/glib/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/credentials.sub-expected.txt b/LayoutTests/platform/glib/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/credentials.sub-expected.txt
+new file mode 100644
+index 0000000000000..02edb0f3160bd
+--- /dev/null
++++ b/LayoutTests/platform/glib/imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/css-module/credentials.sub-expected.txt
+@@ -0,0 +1,4 @@
++
++
++FAIL CSS Modules should be loaded with or without the credentials based on the same-origin-ness and the crossOrigin attribute assert_equals: Descendant CSS modules should be loaded with the credentials when the crossOrigin attribute is specified with "use-credentials" as its value and the target is cross-origin expected true but got false
++
+diff --git a/Source/JavaScriptCore/inspector/agents/InspectorDebuggerAgent.cpp b/Source/JavaScriptCore/inspector/agents/InspectorDebuggerAgent.cpp
+index 431718b39440f..dcdd5b97b7dcd 100644
+--- a/Source/JavaScriptCore/inspector/agents/InspectorDebuggerAgent.cpp
++++ b/Source/JavaScriptCore/inspector/agents/InspectorDebuggerAgent.cpp
+@@ -105,6 +105,8 @@ static Protocol::Debugger::ScriptType scriptTypeForScript(const JSC::Debugger::S
+     case JSC::SourceProviderSourceType::JSON:
+     case JSC::SourceProviderSourceType::Text:
+     case JSC::SourceProviderSourceType::ImportMap:
++    // FIXME: Maybe it should be treated as a separate CSS type and not just Program?
++    case JSC::SourceProviderSourceType::CSS:
+         return Protocol::Debugger::ScriptType::Program;
+     }
+ 
+diff --git a/Source/JavaScriptCore/jsc.cpp b/Source/JavaScriptCore/jsc.cpp
+index 7dc7bd145cc0c..309f3f7837ee9 100644
+--- a/Source/JavaScriptCore/jsc.cpp
++++ b/Source/JavaScriptCore/jsc.cpp
+@@ -1614,6 +1614,10 @@ JSPromise* GlobalObject::moduleLoaderFetch(JSGlobalObject* globalObject, JSModul
+             promise->resolve(globalObject, vm, sourceCode);
+             return promise;
+         }
++        case ScriptFetchParameters::Type::CSS:
++            // Previous steps in the module loading process would've prevented
++            // this environment from loading CSS module scripts.
++            RELEASE_ASSERT_NOT_REACHED();
+         default:
+             break;
+         }
+diff --git a/Source/JavaScriptCore/parser/NodesAnalyzeModule.cpp b/Source/JavaScriptCore/parser/NodesAnalyzeModule.cpp
+index d0e917b6dd1bd..2f2fb990ac821 100644
+--- a/Source/JavaScriptCore/parser/NodesAnalyzeModule.cpp
++++ b/Source/JavaScriptCore/parser/NodesAnalyzeModule.cpp
+@@ -51,8 +51,12 @@ static std::expected<RefPtr<ScriptFetchParameters>, std::tuple<ErrorType, String
+     for (auto& [key, value] : attributesList->attributes()) {
+         if (*key == vm.propertyNames->type) {
+             type = ScriptFetchParameters::parseType(value->impl());
++
+             if (type == ScriptFetchParameters::Type::Text && !Options::useImportText())
+                 type = std::nullopt;
++            else if (type == ScriptFetchParameters::Type::CSS && !Options::useCSSModuleScripts())
++                type = std::nullopt;
++
+             if (!type)
+                 return makeUnexpected(std::tuple { ErrorType::TypeError, makeString("Import attribute type \""_s, StringView(value->impl()), "\" is not valid"_s) });
+         }
+diff --git a/Source/JavaScriptCore/parser/SourceProvider.h b/Source/JavaScriptCore/parser/SourceProvider.h
+index 620be1fc03407..965fff8924a9a 100644
+--- a/Source/JavaScriptCore/parser/SourceProvider.h
++++ b/Source/JavaScriptCore/parser/SourceProvider.h
+@@ -65,6 +65,7 @@ enum class SourceProviderSourceType : uint8_t {
+     JSON,
+     Text,
+     ImportMap,
++    CSS,
+ };
+ 
+ using BytecodeCacheGenerator = Function<RefPtr<CachedBytecode>()>;
+@@ -141,6 +142,7 @@ class SourceProvider : public ThreadSafeRefCounted<SourceProvider> {
+         case SourceProviderSourceType::Module:
+         case SourceProviderSourceType::JSON:
+         case SourceProviderSourceType::Text:
++        case SourceProviderSourceType::CSS:
+             return true;
+         default:
+             return false;
+diff --git a/Source/JavaScriptCore/runtime/AbstractModuleRecord.cpp b/Source/JavaScriptCore/runtime/AbstractModuleRecord.cpp
+index 172f9dd5e45a7..dc44a3f995a8d 100644
+--- a/Source/JavaScriptCore/runtime/AbstractModuleRecord.cpp
++++ b/Source/JavaScriptCore/runtime/AbstractModuleRecord.cpp
+@@ -1422,6 +1422,8 @@ ScriptFetchParameters::Type AbstractModuleRecord::moduleType() const
+         return ScriptFetchParameters::Type::JavaScript;
+     case SourceProviderSourceType::WebAssembly:
+         return ScriptFetchParameters::Type::WebAssembly;
++    case SourceProviderSourceType::CSS:
++        return ScriptFetchParameters::Type::CSS;
+     case SourceProviderSourceType::ImportMap:
+         RELEASE_ASSERT_NOT_REACHED();
+         return ScriptFetchParameters::Type::None;
+diff --git a/Source/JavaScriptCore/runtime/Completion.cpp b/Source/JavaScriptCore/runtime/Completion.cpp
+index 952c0be5b8ff6..159b97b47345a 100644
+--- a/Source/JavaScriptCore/runtime/Completion.cpp
++++ b/Source/JavaScriptCore/runtime/Completion.cpp
+@@ -206,6 +206,8 @@ static ScriptFetchParameters::Type getSourceType(const SourceCode& source)
+         return ScriptFetchParameters::Type::JSON;
+     case SourceProviderSourceType::Text:
+         return ScriptFetchParameters::Type::Text;
++    case SourceProviderSourceType::CSS:
++        return ScriptFetchParameters::Type::CSS;
+     case SourceProviderSourceType::WebAssembly:
+         return ScriptFetchParameters::Type::WebAssembly;
+     case SourceProviderSourceType::Module:
+@@ -365,8 +367,12 @@ std::optional<ScriptFetchParameters::Type> retrieveTypeImportAttribute(JSGlobalO
+ 
+     String value = iterator->value;
+     auto result = ScriptFetchParameters::parseType(value);
++
+     if (result == ScriptFetchParameters::Type::Text && !Options::useImportText())
+         result = std::nullopt;
++    else if (result == ScriptFetchParameters::Type::CSS && !Options::useCSSModuleScripts())
++        result = std::nullopt;
++
+     if (result)
+         return result;
+ 
+diff --git a/Source/JavaScriptCore/runtime/JSMicrotask.cpp b/Source/JavaScriptCore/runtime/JSMicrotask.cpp
+index d1ce7910b5df9..17ebb787eac0a 100644
+--- a/Source/JavaScriptCore/runtime/JSMicrotask.cpp
++++ b/Source/JavaScriptCore/runtime/JSMicrotask.cpp
+@@ -979,14 +979,14 @@ static void asyncModuleExecutionResume(JSGlobalObject* globalObject, VM& vm, JSM
+ static void moduleRegistryFetchSettled(JSGlobalObject* globalObject, VM& vm, ThrowScope& scope, std::span<const JSValue, maxMicrotaskArguments> arguments, uint8_t payload)
+ {
+     // arguments[0] = pre-created modulePromise
+-    // arguments[1] = resolution (JSSourceCode*) or rejection (error)
++    // arguments[1] = resolution (JSSourceCode* for JS/WASM/JSON/text, JSValue for anything else) or rejection (error)
+     // arguments[2] = ModuleRegistryEntry*
+     auto* entry = uncheckedDowncast<ModuleRegistryEntry>(arguments[2]);
+     auto* modulePromise = uncheckedDowncast<JSPromise>(arguments[0]);
+     auto status = static_cast<JSPromise::Status>(payload);
+     if (status == JSPromise::Status::Fulfilled) {
+-        auto* jsSourceCode = downcast<JSSourceCode>(arguments[1]);
+-        JSPromise* makeModulePromise = JSModuleLoader::makeModule(globalObject, entry->key(), jsSourceCode);
++        auto moduleData = arguments[1];
++        JSPromise* makeModulePromise = JSModuleLoader::makeModule(globalObject, entry->key(), moduleData);
+         if (scope.exception()) {
+             modulePromise->rejectWithCaughtException(vm, scope);
+             return;
+@@ -1119,19 +1119,19 @@ static void moduleLoadTopSettled(JSGlobalObject* globalObject, VM& vm, ThrowScop
+ {
+     // loadModule first overload: fetch promise settled
+     // arguments[0] = pre-created intermediatePromise
+-    // arguments[1] = resolution (JSSourceCode*) or error
++    // arguments[1] = resolution (JSSourceCode* for JS/WASM/JSON/text, JSValue for anything else) or error
+     // arguments[2] = ModuleLoadingContext*
+     auto* context = uncheckedDowncast<ModuleLoadingContext>(arguments[2]);
+     auto* intermediatePromise = uncheckedDowncast<JSPromise>(arguments[0]);
+     auto status = static_cast<JSPromise::Status>(payload);
+     if (status == JSPromise::Status::Fulfilled) {
+-        auto* jsSourceCode = downcast<JSSourceCode>(arguments[1]);
++        auto moduleData = arguments[1];
+ 
+         const Identifier& specifier = context->moduleRequest().m_specifier;
+         auto type = context->moduleRequest().type();
+         ScriptFetcher* scriptFetcher = context->scriptFetcher();
+ 
+-        globalObject->moduleLoader()->provideFetch(globalObject, specifier, type, jsSourceCode);
++        globalObject->moduleLoader()->provideFetch(globalObject, specifier, type, moduleData);
+         if (scope.exception()) {
+             intermediatePromise->rejectWithCaughtException(vm, scope);
+             return;
+diff --git a/Source/JavaScriptCore/runtime/JSModuleLoader.cpp b/Source/JavaScriptCore/runtime/JSModuleLoader.cpp
+index 367308746a500..d28d762587ad6 100644
+--- a/Source/JavaScriptCore/runtime/JSModuleLoader.cpp
++++ b/Source/JavaScriptCore/runtime/JSModuleLoader.cpp
+@@ -338,11 +338,11 @@ void JSModuleLoader::provideFetch(JSGlobalObject* globalObject, const Identifier
+         entry->provideFetch(globalObject, WTF::move(sourceCode)); // can throw
+ }
+ 
+-void JSModuleLoader::provideFetch(JSGlobalObject* globalObject, const Identifier& key, ScriptFetchParameters::Type type, JSSourceCode* jsSourceCode)
++void JSModuleLoader::provideFetch(JSGlobalObject* globalObject, const Identifier& key, ScriptFetchParameters::Type type, JSValue moduleData)
+ {
+     ModuleRegistryEntry* entry = ensureRegistered(globalObject, key, type);
+     if (entry->status() == ModuleRegistryEntry::Status::New)
+-        entry->provideFetch(globalObject, jsSourceCode); // can throw
++        entry->provideFetch(globalObject, moduleData); // can throw
+ }
+ 
+ JSPromise* JSModuleLoader::loadModule(JSGlobalObject* globalObject, const Identifier& specifier, RefPtr<ScriptFetchParameters> parameters, RefPtr<ScriptFetcher> scriptFetcher, OptionSet<ModuleLoadFlag> flags, const String& referrer)
+@@ -648,10 +648,10 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject,
+         auto error = createTypeError(globalObject, "Module type not supported by environment"_s);
+         promise->reject(vm, error);
+ 
++        scope.release();
+         auto exception = Exception::create(vm, error);
+         finishLoadingImportedModule(globalObject, referrer, moduleRequest, payload, exception, scriptFetcher);
+-
+-        RELEASE_AND_RETURN(scope, promise);
++        return promise;
+     }
+ 
+     ModuleMapKey moduleMapKey { specifier.impl(), type };
+@@ -1105,11 +1105,21 @@ JSValue JSModuleLoader::ModuleReferrer::toJSValue() const
+     return std::get<JSGlobalObject*>(*this);
+ }
+ 
+-JSPromise* JSModuleLoader::makeModule(JSGlobalObject* globalObject, const Identifier& moduleKey, JSSourceCode* jsSourceCode)
++JSPromise* JSModuleLoader::makeModule(JSGlobalObject* globalObject, const Identifier& moduleKey, JSValue moduleData)
+ {
+     VM& vm = globalObject->vm();
+     auto scope = DECLARE_THROW_SCOPE(vm);
+ 
++    JSSourceCode* jsSourceCode = dynamicDowncast<JSSourceCode>(moduleData);
++    if (!jsSourceCode) {
++        JSPromise* promise = JSPromise::create(vm, globalObject->promiseStructure());
++        promise->markAsHandled();
++        auto* moduleRecord = SyntheticModuleRecord::tryCreateDefaultExportSyntheticModule(globalObject, moduleKey, moduleData, SourceProviderSourceType::CSS);
++        RETURN_IF_EXCEPTION(scope, promise->rejectWithCaughtException(vm, scope));
++        promise->fulfill(vm, moduleRecord);
++        RELEASE_AND_RETURN(scope, promise);
++    }
++
+     const SourceCode& sourceCode = jsSourceCode->sourceCode();
+ 
+     JSPromise* promise = JSPromise::create(vm, globalObject->promiseStructure());
+diff --git a/Source/JavaScriptCore/runtime/JSModuleLoader.h b/Source/JavaScriptCore/runtime/JSModuleLoader.h
+index b1817ca1aa367..98d27fd30d256 100644
+--- a/Source/JavaScriptCore/runtime/JSModuleLoader.h
++++ b/Source/JavaScriptCore/runtime/JSModuleLoader.h
+@@ -91,7 +91,7 @@ class JSModuleLoader final : public JSCell {
+ 
+     // APIs to control the module loader.
+     void provideFetch(JSGlobalObject*, const Identifier& key, ScriptFetchParameters::Type, SourceCode&&);
+-    void provideFetch(JSGlobalObject*, const Identifier& key, ScriptFetchParameters::Type, JSSourceCode*);
++    void provideFetch(JSGlobalObject*, const Identifier& key, ScriptFetchParameters::Type, JSValue);
+     JSPromise* loadModule(JSGlobalObject*, const Identifier& moduleName, RefPtr<ScriptFetchParameters>, RefPtr<ScriptFetcher>, OptionSet<ModuleLoadFlag>, const String& referrer = { });
+     JSPromise* linkAndEvaluateModule(JSGlobalObject*, const Identifier& moduleKey, RefPtr<ScriptFetchParameters>, RefPtr<ScriptFetcher>);
+     JSPromise* requestImportModule(JSGlobalObject*, const Identifier& moduleName, const Identifier& referrer, RefPtr<ScriptFetchParameters>, RefPtr<ScriptFetcher>, bool deferred = false);
+@@ -161,7 +161,10 @@ class JSModuleLoader final : public JSCell {
+     void continueDynamicImport(JSGlobalObject*, JSPromise*, ModuleCompletion, RefPtr<ScriptFetcher>, bool deferred);
+     JSPromise* loadRequestedModules(JSGlobalObject*, AbstractModuleRecord*, RefPtr<ScriptFetcher>);
+ 
+-    static JSPromise* makeModule(JSGlobalObject*, const Identifier& moduleKey, JSSourceCode*);
++    // If moduleData is a JSSourceCode, then it's a JavaScript/WebAssembly/JSON/text source code,
++    // and JSC is responsible for turning it into a usable module. Otherwise, the host has already
++    // turned it into a module, and JSC should take that as the module's default export value.
++    static JSPromise* makeModule(JSGlobalObject*, const Identifier& moduleKey, JSValue moduleData);
+ 
+     static ErrorInstance* duplicateTypeError(JSGlobalObject*, ErrorInstance*);
+     static ErrorInstance* duplicateError(JSGlobalObject*, ErrorInstance*);
+diff --git a/Source/JavaScriptCore/runtime/ModuleRegistryEntry.cpp b/Source/JavaScriptCore/runtime/ModuleRegistryEntry.cpp
+index 9cdf88a96178b..a451d06fa33a5 100644
+--- a/Source/JavaScriptCore/runtime/ModuleRegistryEntry.cpp
++++ b/Source/JavaScriptCore/runtime/ModuleRegistryEntry.cpp
+@@ -219,7 +219,7 @@ void ModuleRegistryEntry::provideFetch(JSGlobalObject* globalObject, SourceCode&
+     provideFetch(globalObject, JSSourceCode::create(globalObject->vm(), WTF::move(sourceCode)));
+ }
+ 
+-void ModuleRegistryEntry::provideFetch(JSGlobalObject* globalObject, JSSourceCode* jsSourceCode)
++void ModuleRegistryEntry::provideFetch(JSGlobalObject* globalObject, JSValue moduleData)
+ {
+     VM& vm = globalObject->vm();
+     auto scope = DECLARE_THROW_SCOPE(vm);
+@@ -231,7 +231,7 @@ void ModuleRegistryEntry::provideFetch(JSGlobalObject* globalObject, JSSourceCod
+ 
+     scope.release();
+     m_status = Status::Fetching;
+-    m_fetchPromise->fulfill(vm, jsSourceCode);
++    m_fetchPromise->fulfill(vm, moduleData);
+ }
+ 
+ void ModuleRegistryEntry::fetchComplete(JSGlobalObject* globalObject, AbstractModuleRecord* record)
+diff --git a/Source/JavaScriptCore/runtime/ModuleRegistryEntry.h b/Source/JavaScriptCore/runtime/ModuleRegistryEntry.h
+index 05c78dddebde7..7453c12a99059 100644
+--- a/Source/JavaScriptCore/runtime/ModuleRegistryEntry.h
++++ b/Source/JavaScriptCore/runtime/ModuleRegistryEntry.h
+@@ -85,7 +85,7 @@ class ModuleRegistryEntry final : public JSCell {
+     void setStatus(Status);
+ 
+     void provideFetch(JSGlobalObject*, SourceCode&&);
+-    void provideFetch(JSGlobalObject*, JSSourceCode*);
++    void provideFetch(JSGlobalObject*, JSValue);
+     void fetchComplete(JSGlobalObject*, AbstractModuleRecord*);
+ 
+ private:
+diff --git a/Source/JavaScriptCore/runtime/ScriptFetchParameters.h b/Source/JavaScriptCore/runtime/ScriptFetchParameters.h
+index 1a21d5041a7f6..7b47721e49077 100644
+--- a/Source/JavaScriptCore/runtime/ScriptFetchParameters.h
++++ b/Source/JavaScriptCore/runtime/ScriptFetchParameters.h
+@@ -39,6 +39,7 @@ class ScriptFetchParameters : public RefCounted<ScriptFetchParameters> {
+         WebAssembly,
+         JSON,
+         Text,
++        CSS,
+     };
+ 
+     ScriptFetchParameters(Type type)
+@@ -64,6 +65,8 @@ class ScriptFetchParameters : public RefCounted<ScriptFetchParameters> {
+             return Type::JSON;
+         if (string == "text"_s)
+             return Type::Text;
++        if (string == "css"_s)
++            return Type::CSS;
+         if (string == "webassembly"_s)
+             return Type::WebAssembly;
+         return std::nullopt;
+diff --git a/Source/JavaScriptCore/runtime/SyntheticModuleRecord.h b/Source/JavaScriptCore/runtime/SyntheticModuleRecord.h
+index 047bff2480128..251e6d43a1bea 100644
+--- a/Source/JavaScriptCore/runtime/SyntheticModuleRecord.h
++++ b/Source/JavaScriptCore/runtime/SyntheticModuleRecord.h
+@@ -55,6 +55,8 @@ class SyntheticModuleRecord final : public AbstractModuleRecord {
+     static Structure* createStructure(VM&, JSGlobalObject*, JSValue);
+     static SyntheticModuleRecord* create(JSGlobalObject*, VM&, Structure*, const Identifier& moduleKey, SourceProviderSourceType);
+ 
++    static SyntheticModuleRecord* tryCreateDefaultExportSyntheticModule(JSGlobalObject*, const Identifier& moduleKey, JSValue, SourceProviderSourceType);
++
+     static SyntheticModuleRecord* parseJSONModule(JSGlobalObject*, const Identifier& moduleKey, SourceCode&&);
+     static SyntheticModuleRecord* createTextModule(JSGlobalObject*, const Identifier& moduleKey, SourceCode&&);
+ 
+@@ -64,7 +66,6 @@ class SyntheticModuleRecord final : public AbstractModuleRecord {
+ private:
+     SyntheticModuleRecord(VM&, Structure*, const Identifier& moduleKey, SourceProviderSourceType);
+ 
+-    static SyntheticModuleRecord* tryCreateDefaultExportSyntheticModule(JSGlobalObject*, const Identifier& moduleKey, JSValue, SourceProviderSourceType);
+     static SyntheticModuleRecord* tryCreateWithExportNamesAndValues(JSGlobalObject*, const Identifier& moduleKey, const Vector<Identifier, 4>& exportNames, ArgList exportValues, SourceProviderSourceType);
+ 
+     void finishCreation(JSGlobalObject*, VM&);
+diff --git a/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml b/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml
+index 9223e9afa7882..b6d135a128284 100644
+--- a/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml
++++ b/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml
+@@ -1053,6 +1053,17 @@ CSSMathDepthEnabled:
+   humanReadableName: "CSS math-depth"
+   humanReadableDescription: "Enable support for math-depth from MathML Core."
+   defaultValue: true
++
++CSSModuleScriptsEnabled:
++  type: bool
++  status: testable
++  category: css
++  humanReadableName: "CSS Module Scripts"
++  humanReadableDescription: "Enable importing CSS into JavaScript using 'import'"
++  jscOptionName: useCSSModuleScripts
++  sharedPreferenceForWebProcess: true
++  defaultValue: false
++
+ CSSObjectViewBoxEnabled:
+   type: bool
+   status: stable
+diff --git a/Source/WebCore/bindings/js/CachedModuleScriptLoader.cpp b/Source/WebCore/bindings/js/CachedModuleScriptLoader.cpp
+index 8f9b7ccbaec0d..f9cf2c42c64e8 100644
+--- a/Source/WebCore/bindings/js/CachedModuleScriptLoader.cpp
++++ b/Source/WebCore/bindings/js/CachedModuleScriptLoader.cpp
+@@ -26,6 +26,7 @@
+ #include "config.h"
+ #include "CachedModuleScriptLoader.h"
+ 
++#include "CachedCSSStyleSheet.h"
+ #include "CachedScript.h"
+ #include "CachedScriptFetcher.h"
+ #include "DOMWrapperWorld.h"
+@@ -72,6 +73,9 @@ bool CachedModuleScriptLoader::load(Document& document, URL&& sourceURL, std::op
+         case JSC::ScriptFetchParameters::Type::Text:
+             destination = FetchOptionsDestination::Text;
+             break;
++        case JSC::ScriptFetchParameters::Type::CSS:
++            destination = FetchOptionsDestination::Style;
++            break;
+         default:
+             break;
+         }
+@@ -89,7 +93,17 @@ bool CachedModuleScriptLoader::load(Document& document, URL&& sourceURL, std::op
+ 
+ void CachedModuleScriptLoader::notifyFinished(CachedResource& resource, const NetworkLoadMetrics&, LoadWillContinueInAnotherProcess)
+ {
+-    ASSERT_UNUSED(resource, &resource == m_cachedResource);
++    notifyFinishedInternal(resource);
++}
++
++void CachedModuleScriptLoader::setCSSStyleSheet(const String&, const URL&, ASCIILiteral, const CachedCSSStyleSheet& resource)
++{
++    notifyFinishedInternal(resource);
++}
++
++void CachedModuleScriptLoader::notifyFinishedInternal(const CachedResource& resource)
++{
++    ASSERT_UNUSED(resource, &resource == m_cachedResource.get());
+     ASSERT(m_cachedResource);
+     ASSERT(m_promise);
+ 
+diff --git a/Source/WebCore/bindings/js/CachedModuleScriptLoader.h b/Source/WebCore/bindings/js/CachedModuleScriptLoader.h
+index 174410ec80682..dcb7a5da72e6e 100644
+--- a/Source/WebCore/bindings/js/CachedModuleScriptLoader.h
++++ b/Source/WebCore/bindings/js/CachedModuleScriptLoader.h
+@@ -28,6 +28,7 @@
+ #include <WebCore/CachedResourceClient.h>
+ #include <WebCore/CachedResourceHandle.h>
+ #include <WebCore/CachedScriptFetcher.h>
++#include <WebCore/CachedStyleSheetClient.h>
+ #include <WebCore/ModuleScriptLoader.h>
+ #include <wtf/Ref.h>
+ #include <wtf/RefCounted.h>
+@@ -45,7 +46,7 @@ class DeferredPromise;
+ class Document;
+ class JSDOMGlobalObject;
+ 
+-class CachedModuleScriptLoader final : public ModuleScriptLoader, private CachedResourceClient {
++class CachedModuleScriptLoader final : public ModuleScriptLoader, private CachedStyleSheetClient {
+ public:
+     static Ref<CachedModuleScriptLoader> create(ModuleScriptLoaderClient&, DeferredPromise&, CachedScriptFetcher&, RefPtr<JSC::ScriptFetchParameters>&&);
+ 
+@@ -66,6 +67,9 @@ class CachedModuleScriptLoader final : public ModuleScriptLoader, private Cached
+     bool isCachedModuleScriptLoader() const final { return true; }
+ 
+     void notifyFinished(CachedResource&, const NetworkLoadMetrics&, LoadWillContinueInAnotherProcess) final;
++    // CachedStyleSheetClient clients uses setCSSStyleSheet instead of notifyFinished.
++    void setCSSStyleSheet(const String&, const URL&, ASCIILiteral, const CachedCSSStyleSheet&) final;
++    void notifyFinishedInternal(const CachedResource&);
+ 
+     CachedResourceHandle<CachedResource> m_cachedResource;
+     URL m_sourceURL;
+diff --git a/Source/WebCore/bindings/js/CachedScriptFetcher.cpp b/Source/WebCore/bindings/js/CachedScriptFetcher.cpp
+index 2755067c2ae46..2c5123cbfb5f9 100644
+--- a/Source/WebCore/bindings/js/CachedScriptFetcher.cpp
++++ b/Source/WebCore/bindings/js/CachedScriptFetcher.cpp
+@@ -27,6 +27,7 @@
+ #include "config.h"
+ #include "CachedScriptFetcher.h"
+ 
++#include "CachedCSSStyleSheet.h"
+ #include "CachedScript.h"
+ #include "ContentSecurityPolicy.h"
+ #include "CrossOriginAccessControl.h"
+@@ -83,6 +84,11 @@ RefPtr<CachedResource> CachedScriptFetcher::requestResourceWithCache(Document& d
+         return result ? RefPtr { WTF::move(result.value()) } : nullptr;
+     }
+ 
++    case FetchOptionsDestination::Style: {
++        auto result = protect(document.cachedResourceLoader())->requestCSSStyleSheet(WTF::move(request));
++        return result ? RefPtr { WTF::move(result.value()) } : nullptr;
++    }
++
+     default:
+         break;
+     }
+diff --git a/Source/WebCore/bindings/js/JSDOMGlobalObject.cpp b/Source/WebCore/bindings/js/JSDOMGlobalObject.cpp
+index 0e2fa98b64851..4ac9a1a389106 100644
+--- a/Source/WebCore/bindings/js/JSDOMGlobalObject.cpp
++++ b/Source/WebCore/bindings/js/JSDOMGlobalObject.cpp
+@@ -779,6 +779,11 @@ JSC::JSObject* JSDOMGlobalObject::moduleLoaderCreateImportMetaProperties(JSC::JS
+     return JSC::constructEmptyObject(globalObject->vm(), globalObject->nullPrototypeObjectStructure());
+ }
+ 
++bool JSDOMGlobalObject::moduleTypeIsAllowed(JSC::ScriptFetchParameters::Type type)
++{
++    return type == JSC::ScriptFetchParameters::CSS;
++}
++
+ JSC::JSGlobalObject* JSDOMGlobalObject::deriveShadowRealmGlobalObject(JSC::JSGlobalObject* globalObject)
+ {
+     auto& vm = globalObject->vm();
+diff --git a/Source/WebCore/bindings/js/JSDOMGlobalObject.h b/Source/WebCore/bindings/js/JSDOMGlobalObject.h
+index 55215402f45b4..97a4217d3fceb 100644
+--- a/Source/WebCore/bindings/js/JSDOMGlobalObject.h
++++ b/Source/WebCore/bindings/js/JSDOMGlobalObject.h
+@@ -27,6 +27,7 @@
+ #pragma once
+ 
+ #include <JavaScriptCore/JSGlobalObject.h>
++#include <JavaScriptCore/ScriptFetchParameters.h>
+ #include <JavaScriptCore/WeakGCMap.h>
+ #include <WebCore/ProcessQualified.h>
+ #include <wtf/Compiler.h>
+@@ -36,7 +37,6 @@
+ 
+ namespace JSC {
+ 
+-class ScriptFetchParameters;
+ class ScriptFetcher;
+ class WebAssemblyCompileOptions;
+ enum class JSPromiseRejectionOperation : unsigned;
+@@ -152,6 +152,7 @@ class WEBCORE_EXPORT JSDOMGlobalObject : public JSC::JSGlobalObject {
+     static JSC::JSValue moduleLoaderEvaluate(JSC::JSGlobalObject*, JSC::JSModuleLoader*, JSC::JSValue, JSC::JSValue, RefPtr<JSC::ScriptFetcher>, JSC::JSValue, JSC::JSValue);
+     static JSC::JSPromise* moduleLoaderImportModule(JSC::JSGlobalObject*, JSC::JSModuleLoader*, JSC::JSString*, RefPtr<JSC::ScriptFetchParameters>, const JSC::SourceOrigin&, bool deferred);
+     static JSC::JSObject* moduleLoaderCreateImportMetaProperties(JSC::JSGlobalObject*, JSC::JSModuleLoader*, JSC::JSValue, JSC::JSModuleRecord*, RefPtr<JSC::ScriptFetcher>);
++    static bool moduleTypeIsAllowed(JSC::ScriptFetchParameters::Type);
+ 
+     JSDOMStructureMap m_structures WTF_GUARDED_BY_LOCK(m_gcLock);
+     DOMGuardedObjectSet m_guardedObjects WTF_GUARDED_BY_LOCK(m_gcLock);
+diff --git a/Source/WebCore/bindings/js/JSDOMWindowBase.cpp b/Source/WebCore/bindings/js/JSDOMWindowBase.cpp
+index 5c68e547d226c..9987003944d7a 100644
+--- a/Source/WebCore/bindings/js/JSDOMWindowBase.cpp
++++ b/Source/WebCore/bindings/js/JSDOMWindowBase.cpp
+@@ -95,7 +95,7 @@ const GlobalObjectMethodTable* JSDOMWindowBase::globalObjectMethodTable()
+         shouldInterruptScript,
+         javaScriptRuntimeFlags,
+         shouldInterruptScriptBeforeTimeout,
+-        nullptr, // moduleTypeIsAllowed
++        moduleTypeIsAllowed,
+         moduleLoaderImportModule,
+         moduleLoaderResolve,
+         moduleLoaderFetch,
+diff --git a/Source/WebCore/bindings/js/ScriptModuleLoader.cpp b/Source/WebCore/bindings/js/ScriptModuleLoader.cpp
+index 801ed10611c48..c4227c5e6920c 100644
+--- a/Source/WebCore/bindings/js/ScriptModuleLoader.cpp
++++ b/Source/WebCore/bindings/js/ScriptModuleLoader.cpp
+@@ -26,14 +26,18 @@
+ #include "config.h"
+ #include "ScriptModuleLoader.h"
+ 
++#include "CSSStyleSheet.h"
++#include "CachedCSSStyleSheet.h"
+ #include "CachedModuleScriptLoader.h"
+ #include "CachedScript.h"
+ #include "CachedScriptFetcher.h"
+ #include "DocumentInlines.h"
+ #include "EventLoop.h"
+ #include "FrameDestructionObserverInlines.h"
++#include "JSCSSStyleSheet.h"
+ #include "JSDOMBinding.h"
+ #include "JSDOMPromiseDeferred.h"
++#include "JSDOMWindowBase.h"
+ #include "LoadableModuleScript.h"
+ #include "LocalFrame.h"
+ #include "MIMETypeRegistry.h"
+@@ -387,6 +391,12 @@ JSC::JSPromise* ScriptModuleLoader::importModule(JSC::JSGlobalObject* jsGlobalOb
+     case JSC::ScriptFetchParameters::Type::Text:
+         destination = FetchOptions::Destination::Text;
+         break;
++    case JSC::ScriptFetchParameters::Type::CSS:
++        // Previous steps in the module loading process would've prevented
++        // workers/workets from loading CSS module scripts.
++        ASSERT(m_ownerType == OwnerType::Document);
++        destination = FetchOptions::Destination::Style;
++        break;
+     default:
+         break;
+     }
+@@ -486,6 +496,66 @@ JSC::JSObject* ScriptModuleLoader::createImportMetaProperties(JSC::JSGlobalObjec
+     return metaProperties;
+ }
+ 
++// Create a CSS Module Script object from a CSS source, as outlined in
++// https://html.spec.whatwg.org/multipage/webappapis.html#creating-a-css-module-script
++static JSC::JSValue createCSSModuleScript(JSC::JSGlobalObject& object, String&& source, URL&& baseURL)
++{
++    auto& vm = object.vm();
++    auto throwScope = DECLARE_THROW_SCOPE(vm);
++
++    auto& thisObject = uncheckedDowncast<JSDOMWindowBase>(object);
++
++    RefPtr localWindow = thisObject.wrapped();
++    if (!localWindow) {
++        ASSERT_NOT_REACHED();
++        return JSC::jsUndefined();
++    }
++
++    RefPtr document = localWindow->documentIfLocal();
++    if (!document) {
++        ASSERT_NOT_REACHED();
++        return JSC::jsUndefined();
++    }
++
++    ASSERT(document->settings().cssModuleScriptsEnabled());
++
++    // 5. Let `sheet` be the result of running the steps to create a constructed
++    // CSSStyleSheet with an empty dictionary as the argument.
++    CSSStyleSheet::Init sheetInit {
++        .baseURL = WTF::move(baseURL).string(),
++        .media = emptyString(),
++        .disabled = false
++    };
++
++    auto sheetOrException = CSSStyleSheet::create(*document, WTF::move(sheetInit));
++    if (sheetOrException.hasException()) [[unlikely]] {
++        propagateException(object, throwScope, sheetOrException.releaseException());
++        return { };
++    }
++
++    auto sheet = sheetOrException.releaseReturnValue();
++
++    // 6. Run the steps to synchronously replace the rules of a CSSStyleSheet on sheet given source.
++    // If this throws an exception, catch it, and set script's parse error to that exception, and return script.
++    // FIXME: how to set the script's parse error?
++
++    if (auto maybeException = sheet->replaceSync(WTF::move(source)); maybeException.hasException()) [[unlikely]] {
++        propagateException(object, throwScope, WTF::move(maybeException));
++        return { };
++    }
++
++    auto jsValue = toJSNewlyCreated<IDLInterface<CSSStyleSheet>>(object, thisObject, WTF::move(sheet));
++    RETURN_IF_EXCEPTION(throwScope, JSC::jsUndefined());
++
++    RELEASE_AND_RETURN(throwScope, jsValue);
++}
++
++// Stores information to turn CSS source code into a CSS Module Scripts.
++struct CSSSourceCode {
++    String sourceCode;
++    URL baseURL;
++};
++
+ void ScriptModuleLoader::notifyFinished(ModuleScriptLoader& moduleScriptLoader, URL&& sourceURL, Ref<DeferredPromise> promise)
+ {
+     // https://html.spec.whatwg.org/multipage/webappapis.html#fetch-a-single-module-script
+@@ -510,7 +580,7 @@ void ScriptModuleLoader::notifyFinished(ModuleScriptLoader& moduleScriptLoader,
+         return responseURL;
+     };
+ 
+-    JSC::SourceCode sourceCode;
++    Variant<JSC::SourceCode, CSSSourceCode> sourceCode;
+     if (m_ownerType == OwnerType::Document) {
+         auto& loader = downcast<CachedModuleScriptLoader>(moduleScriptLoader);
+         Ref cachedResource = *loader.cachedResource();
+@@ -537,7 +607,14 @@ void ScriptModuleLoader::notifyFinished(ModuleScriptLoader& moduleScriptLoader,
+         // so it has to be decided before the JavaScript MIME type is considered.
+         if (requestedType == JSC::ScriptFetchParameters::Type::Text)
+             type = ModuleType::Text;
+-        else if (MIMETypeRegistry::isSupportedJavaScriptMIMEType(mimeType))
++        else if (requestedType == JSC::ScriptFetchParameters::Type::CSS) {
++            if (MIMETypeRegistry::isSupportedStyleSheetMIMEType(mimeType))
++                type = ModuleType::CSS;
++            else {
++                rejectWithFetchError(*context, WTF::move(promise), ExceptionCode::TypeError, makeString('\'', cachedResource->response().mimeType(), "' is not a valid CSS MIME type for module script '"_s, sourceURL.string(), "'."_s));
++                return;
++            }
++        } else if (MIMETypeRegistry::isSupportedJavaScriptMIMEType(mimeType))
+             type = ModuleType::JavaScript;
+ #if ENABLE(WEBASSEMBLY)
+         else if (context->settingsValues().webAssemblyESMIntegrationEnabled && MIMETypeRegistry::isSupportedWebAssemblyMIMEType(mimeType))
+@@ -594,6 +671,15 @@ void ScriptModuleLoader::notifyFinished(ModuleScriptLoader& moduleScriptLoader,
+             sourceCode = JSC::SourceCode { ScriptSourceCode { cachedScript.ptr(), JSC::SourceProviderSourceType::Text, loader.scriptFetcher() }.jsSourceCode() };
+             break;
+         }
++        case ModuleType::CSS: {
++            Ref cachedStyleSheet = downcast<CachedCSSStyleSheet>(cachedResource);
++
++            auto cssSourceCode = cachedStyleSheet->sheetText(CachedCSSStyleSheet::MIMETypeCheckHint::Strict, CachedCSSStyleSheet::ForceUTF8Encoding::Yes);
++            // We already checked MIME above, so it must not be an error.
++
++            sourceCode = CSSSourceCode { WTF::move(*cssSourceCode), sourceURL };
++            break;
++        }
+         case ModuleType::Invalid:
+             RELEASE_ASSERT_NOT_REACHED();
+         }
+@@ -625,7 +711,10 @@ void ScriptModuleLoader::notifyFinished(ModuleScriptLoader& moduleScriptLoader,
+         // so it has to be decided before the JavaScript MIME type is considered.
+         if (requestedType == JSC::ScriptFetchParameters::Type::Text)
+             type = ModuleType::Text;
+-        else if (MIMETypeRegistry::isSupportedJavaScriptMIMEType(mimeType))
++        else if (requestedType == JSC::ScriptFetchParameters::Type::CSS) {
++            // Workers aren't allowed to fetch CSS Module Scripts, so we shouldn't reach this point
++            RELEASE_ASSERT_NOT_REACHED();
++        } else if (MIMETypeRegistry::isSupportedJavaScriptMIMEType(mimeType))
+             type = ModuleType::JavaScript;
+ #if ENABLE(WEBASSEMBLY)
+         else if (context->settingsValues().webAssemblyESMIntegrationEnabled && MIMETypeRegistry::isSupportedWebAssemblyMIMEType(mimeType))
+@@ -659,10 +748,12 @@ void ScriptModuleLoader::notifyFinished(ModuleScriptLoader& moduleScriptLoader,
+         case ModuleType::JavaScript:
+             sourceCode = JSC::SourceCode { ScriptSourceCode { loader.script(), WTF::move(responseURL), WTF::move(sourceURL), { }, JSC::SourceProviderSourceType::Module, loader.scriptFetcher() }.jsSourceCode() };
+             break;
+-#if ENABLE(WEBASSEMBLY)
+         case ModuleType::WebAssembly:
++#if ENABLE(WEBASSEMBLY)
+             sourceCode = JSC::SourceCode { WebAssemblyScriptSourceCode { loader.script(), WTF::move(responseURL), loader.scriptFetcher() }.jsSourceCode() };
+             break;
++#else
++            RELEASE_ASSERT_NOT_REACHED();
+ #endif
+         case ModuleType::JSON:
+             sourceCode = JSC::SourceCode { ScriptSourceCode { loader.script(), WTF::move(responseURL), WTF::move(sourceURL), { }, JSC::SourceProviderSourceType::JSON, loader.scriptFetcher() }.jsSourceCode() };
+@@ -670,14 +761,24 @@ void ScriptModuleLoader::notifyFinished(ModuleScriptLoader& moduleScriptLoader,
+         case ModuleType::Text:
+             sourceCode = JSC::SourceCode { ScriptSourceCode { loader.script(), WTF::move(responseURL), WTF::move(sourceURL), { }, JSC::SourceProviderSourceType::Text, loader.scriptFetcher() }.jsSourceCode() };
+             break;
+-        default:
++        // Workers aren't allowed to fetch CSS Module Scripts, so we shouldn't reach this point.
++        case ModuleType::CSS:
++        case ModuleType::Invalid:
+             RELEASE_ASSERT_NOT_REACHED();
+         }
+     }
+ 
+     protect(context->eventLoop())->queueTask(TaskSource::Networking, [promise = WTF::move(promise), sourceCode = WTF::move(sourceCode)] mutable {
+         promise->fulfillWithCallback([&, sourceCode = WTF::move(sourceCode)](JSDOMGlobalObject& jsGlobalObject) mutable {
+-            return JSC::JSSourceCode::create(jsGlobalObject.vm(), WTF::move(sourceCode));
++            return WTF::switchOn(sourceCode,
++                [&](JSC::SourceCode& jsSourceCode) -> JSC::JSValue {
++                    return JSC::JSSourceCode::create(jsGlobalObject.vm(), WTF::move(jsSourceCode));
++                },
++                [&](CSSSourceCode& cssSourceCode) -> JSC::JSValue {
++                    // Can only be done here, not in notifyFinished before the callback is fired,
++                    // because we need the JS global object.
++                    return createCSSModuleScript(jsGlobalObject, WTF::move(cssSourceCode.sourceCode), WTF::move(cssSourceCode.baseURL));
++                });
+         });
+     });
+ }
+diff --git a/Source/WebCore/bindings/js/ScriptModuleLoader.h b/Source/WebCore/bindings/js/ScriptModuleLoader.h
+index 4d5e89fb39f7b..971e17f7e94b1 100644
+--- a/Source/WebCore/bindings/js/ScriptModuleLoader.h
++++ b/Source/WebCore/bindings/js/ScriptModuleLoader.h
+@@ -59,7 +59,7 @@ class ScriptModuleLoader final : private ModuleScriptLoaderClient {
+     WTF_MAKE_NONCOPYABLE(ScriptModuleLoader);
+ public:
+     enum class OwnerType : uint8_t { Document, WorkerOrWorklet };
+-    enum class ModuleType : uint8_t { Invalid, JavaScript, WebAssembly, JSON, Text };
++    enum class ModuleType : uint8_t { Invalid, JavaScript, WebAssembly, JSON, Text, CSS };
+     explicit ScriptModuleLoader(ScriptExecutionContext*, OwnerType);
+     ~ScriptModuleLoader();
+ 
+diff --git a/Source/WebCore/bindings/js/WorkerModuleScriptLoader.cpp b/Source/WebCore/bindings/js/WorkerModuleScriptLoader.cpp
+index a005f94e7aed7..2178d65a4ed6a 100644
+--- a/Source/WebCore/bindings/js/WorkerModuleScriptLoader.cpp
++++ b/Source/WebCore/bindings/js/WorkerModuleScriptLoader.cpp
+@@ -85,6 +85,10 @@ void WorkerModuleScriptLoader::load(ScriptExecutionContext& context, URL&& sourc
+     fetchOptions.destination = static_cast<WorkerScriptFetcher&>(scriptFetcher()).destination();
+     fetchOptions.referrerPolicy = static_cast<WorkerScriptFetcher&>(scriptFetcher()).referrerPolicy();
+ 
++    // CSS modules aren't allowed in workers/worklets.
++    // It should've been blocked elsewhere before reaching here.
++    RELEASE_ASSERT(fetchOptions.destination != FetchOptions::Destination::Style);
++
+     bool cspCheckFailed = false;
+     ContentSecurityPolicyEnforcement contentSecurityPolicyEnforcement = ContentSecurityPolicyEnforcement::DoNotEnforce;
+     if (!context.shouldBypassMainWorldContentSecurityPolicy()) {
+@@ -93,7 +97,7 @@ void WorkerModuleScriptLoader::load(ScriptExecutionContext& context, URL&& sourc
+             sourcePosition = document->currentParserSourcePosition();
+ 
+         CheckedPtr contentSecurityPolicy = context.contentSecurityPolicy();
+-        // Worklets and scripts are governed by script-src; JSON and text modules by connect-src; workers by worker-src.
++        // Worklets and scripts are governed by script-src; Text modules by connect-src; workers by worker-src.
+         bool shouldEnforceScriptSrc = fetchOptions.destination == FetchOptions::Destination::Script
+             || isWorkletDestination(fetchOptions.destination);
+         if (shouldEnforceScriptSrc) {
+diff --git a/Source/WebCore/css/CSSStyleSheet.cpp b/Source/WebCore/css/CSSStyleSheet.cpp
+index ff73e23b1b73e..dd3c8bcbe66c8 100644
+--- a/Source/WebCore/css/CSSStyleSheet.cpp
++++ b/Source/WebCore/css/CSSStyleSheet.cpp
+@@ -564,6 +564,9 @@ ExceptionOr<void> CSSStyleSheet::replaceSync(String&& text)
+     if (!m_wasConstructedByJS)
+         return Exception { ExceptionCode::NotAllowedError, "This CSSStyleSheet object was not constructed by JavaScript"_s };
+ 
++    if (text.isNull())
++        return { };
++
+     // Try to use the cache in the case where contents is replaced before the stylesheet is attached to the document.
+     if (isDetached() && m_childRuleCSSOMWrappers.isEmpty()) {
+         auto key = Style::StyleSheetContentsCache::Key { text, m_contents->parserContext() };
+diff --git a/Source/WebCore/loader/cache/CachedCSSStyleSheet.cpp b/Source/WebCore/loader/cache/CachedCSSStyleSheet.cpp
+index fe0679e4813d6..65c846cfd76b9 100644
+--- a/Source/WebCore/loader/cache/CachedCSSStyleSheet.cpp
++++ b/Source/WebCore/loader/cache/CachedCSSStyleSheet.cpp
+@@ -77,7 +77,7 @@ ASCIILiteral CachedCSSStyleSheet::encoding() const
+     return m_decoder->encoding().name();
+ }
+ 
+-std::expected<String, CachedCSSStyleSheet::Error> CachedCSSStyleSheet::sheetText(MIMETypeCheckHint mimeTypeCheckHint) const
++std::expected<String, CachedCSSStyleSheet::Error> CachedCSSStyleSheet::sheetText(MIMETypeCheckHint mimeTypeCheckHint, ForceUTF8Encoding forceUTF8Encoding) const
+ {
+     // Ensure hasValidMIMEType and hasHTTPStatusOK always get set (even if m_data is null or empty) — which in turn
+     // ensures that if the MIME type isn't text/css or the HTTP status isn't an OK status, we never load the resource.
+@@ -89,11 +89,19 @@ std::expected<String, CachedCSSStyleSheet::Error> CachedCSSStyleSheet::sheetText
+     if (!data || data->isEmpty())
+         return String();
+ 
+-    if (!m_decodedSheetText.isNull())
+-        return m_decodedSheetText;
++    switch (forceUTF8Encoding) {
++    case ForceUTF8Encoding::No:
++        if (!m_decodedSheetText.isNull())
++            return m_decodedSheetText;
+ 
+-    // Don't cache the decoded text, regenerating is cheap and it can use quite a bit of memory.
+-    return protect(m_decoder)->decodeAndFlush(data->makeContiguous()->span());
++        // Don't cache the decoded text, regenerating is cheap and it can use quite a bit of memory.
++        return protect(m_decoder)->decodeAndFlush(data->makeContiguous()->span());
++
++    case ForceUTF8Encoding::Yes:
++        auto utf8Decoder = TextResourceDecoder::create(cssContentTypeAtom(), PAL::UTF8Encoding());
++        utf8Decoder->setAlwaysUseUTF8();
++        return utf8Decoder->decodeAndFlush(data->makeContiguous()->span());
++    }
+ }
+ 
+ void CachedCSSStyleSheet::setBodyDataFrom(const CachedResource& resource)
+diff --git a/Source/WebCore/loader/cache/CachedCSSStyleSheet.h b/Source/WebCore/loader/cache/CachedCSSStyleSheet.h
+index 258f49d87c53b..d3b478cc1c63f 100644
+--- a/Source/WebCore/loader/cache/CachedCSSStyleSheet.h
++++ b/Source/WebCore/loader/cache/CachedCSSStyleSheet.h
+@@ -40,7 +40,10 @@ class CachedCSSStyleSheet final : public CachedResource {
+ 
+     enum class MIMETypeCheckHint { Strict, Lax };
+     enum class Error : bool { UnsuccessfulRequest, InvalidMIMEType };
+-    std::expected<String, Error> sheetText(MIMETypeCheckHint = MIMETypeCheckHint::Strict) const;
++    // Per spec, CSS stylesheets loaded as JavaScript modules are treated as
++    // UTF-8 encoded, regardless of any encoding hints.
++    enum class ForceUTF8Encoding : bool { No, Yes };
++    std::expected<String, Error> sheetText(MIMETypeCheckHint = MIMETypeCheckHint::Strict, ForceUTF8Encoding = ForceUTF8Encoding::No) const;
+ 
+     RefPtr<StyleSheetContents> restoreParsedStyleSheet(const CSSParserContext&, CachePolicy, FrameLoader&);
+     void saveParsedStyleSheet(Ref<StyleSheetContents>&&);
+diff --git a/Tools/Scripts/webkitpy/style/checkers/cpp.py b/Tools/Scripts/webkitpy/style/checkers/cpp.py
+index 64a3144a7506c..617154262781b 100644
+--- a/Tools/Scripts/webkitpy/style/checkers/cpp.py
++++ b/Tools/Scripts/webkitpy/style/checkers/cpp.py
+@@ -2705,7 +2705,7 @@ def check_namespace_indentation(clean_lines, line_number, file_extension, file_s
+ _ALLOW_ALL_UPPERCASE_ENUM = ['JSTokenType']
+ 
+ # Enum value allowlist
+-_ALLOW_ABBREVIATION_ENUM_VALUES = ['AM', 'CF', 'COOP', 'GPU', 'JSON', 'LTR', 'PM', 'RTL', 'URL', 'XHR']
++_ALLOW_ABBREVIATION_ENUM_VALUES = ['AM', 'CF', 'COOP', 'CSS', 'GPU', 'JSON', 'LTR', 'PM', 'RTL', 'URL', 'XHR']
+ 
+ 
+ def check_enum_members(clean_lines, line_number, enum_state, error):

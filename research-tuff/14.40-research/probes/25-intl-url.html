@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>14.40 Intl / URL output oracle</title>
+<style>
+  body{background:#0e1014;color:#d6dae2;font:14px/1.55 ui-monospace,Consolas,monospace;margin:0;padding:20px;max-width:960px}
+  h1{font-size:16px;color:#7fd1ae;margin:0 0 4px}
+  p.sub{color:#6c7686;margin:0 0 12px;font-size:12px}
+  button{background:#1a2230;color:#cfe4dc;border:1px solid #2c3a4c;padding:8px 14px;border-radius:4px;font:inherit;cursor:pointer}
+  #out{white-space:pre-wrap;font-size:12px;color:#9aa4b2;border-top:1px solid #232833;padding-top:12px;margin-top:14px}
+  .bad{color:#d98a8a}.good{color:#7fd1ae}
+</style>
+</head>
+<body>
+<h1>Intl / URL output oracle</h1>
+<p class="sub">
+  Everything here produces a string, so a corruption shows as a broken invariant rather than a
+  crash. formatToParts must reconstruct format(); Segmenter indices must be monotonic, inside
+  the string, and s.slice(index,end) must equal the segment; URL must survive href re-parse and
+  URLSearchParams must round-trip. Auto-runs.
+</p>
+<button id="run">run</button>
+<div id="out"></div>
+
+<script src="lib/probe.js"></script>
+<script>
+(function () {
+  R.init("intl-oracle");
+  var out = document.getElementById("out");
+
+  function log(k, v, cls) {
+    var d = document.createElement("div");
+    d.className = cls || "";
+    d.textContent = k + "  " + v;
+    out.appendChild(d);
+  }
+
+  var stats = { cases: 0, fails: 0 };
+  var first = [];
+  function fail(r) { stats.fails++; if (first.length < 6) first.push(r); }
+
+  var seed = 0x51ed270b;
+  function rnd(n) {
+    seed ^= seed << 13; seed >>>= 0;
+    seed ^= seed >>> 17;
+    seed ^= seed << 5; seed >>>= 0;
+    return seed % n;
+  }
+  function pick(a) { return a[rnd(a.length)]; }
+
+  function normws(s) { return String(s).replace(/[\u00A0\u2007\u2009\u200A\u202F]/g, " "); }
+  function partsJoin(parts) {
+    var s = "";
+    for (var i = 0; i < parts.length; i++) s += parts[i].value;
+    return s;
+  }
+
+  /* ---------- URL ---------- */
+  var safe = "abcdefghijklmnopqrstuvwxyz0123456789-._~";
+  function rstr(n, alphabet) {
+    var s = "";
+    for (var i = 0; i < n; i++) s += alphabet.charAt(rnd(alphabet.length));
+    return s;
+  }
+
+  function phaseUrl() {
+    var base = "https://manuals.playstation.net/document/pb/ps5/x";
+    for (var t = 0; t < 200; t++) {
+      stats.cases++;
+      var path = "/" + rstr(1 + rnd(24), safe);
+      var k = rstr(1 + rnd(12), safe), v = rstr(1 + rnd(24), safe);
+      var u;
+      try { u = new URL(path + "?a=" + v + "&" + k + "=" + v, base); }
+      catch (e) { fail({ ph: "url-parse", p: path, e: String(e) }); return; }
+      if (u.href !== new URL(u.href).href) { fail({ ph: "url-reparse", href: u.href }); return; }
+      if (u.pathname.charAt(0) !== "/") { fail({ ph: "url-path", p: u.pathname }); return; }
+      var p = u.searchParams;
+      if (p.get("a") !== v) { fail({ ph: "url-get", got: p.get("a"), want: v }); return; }
+      if (p.get(k) !== v) { fail({ ph: "url-get2", got: p.get(k), want: v }); return; }
+      var sp = new URLSearchParams(p.toString());
+      if (sp.get("a") !== v || sp.get(k) !== v) { fail({ ph: "usp-round", got: sp.toString() }); return; }
+    }
+    /* percent round-trip through the encoder itself */
+    for (var q = 0; q < 100; q++) {
+      stats.cases++;
+      var s = "", n = rnd(60);
+      for (var i = 0; i < n; i++) s += String.fromCharCode(0x20 + rnd(0x7F - 0x20));
+      var enc = encodeURIComponent(s);
+      if (decodeURIComponent(enc) !== s) { fail({ ph: "pct", s: s }); return; }
+    }
+  }
+
+  /* ---------- Intl ---------- */
+  var locales = ["en-US", "de-DE", "ar-EG", "ja-JP", "hi-IN", "fr-FR"];
+  var nums = [0, 1, -1, 0.5, 1e6, -1234.567, 1.7976931348623157e308, 5e-324, 123456789012345];
+
+  function phaseNumbers() {
+    if (typeof Intl === "undefined" || !Intl.NumberFormat) { return; }
+    for (var t = 0; t < 240; t++) {
+      stats.cases++;
+      var loc = pick(locales);
+      var opt = {};
+      var style = pick(["decimal", "percent", "currency", "unit", "scientific", "compact"]);
+      try {
+        if (style === "currency") { opt.style = "currency"; opt.currency = pick(["USD", "EUR", "JPY", "BHD"]); }
+        else if (style === "unit") { opt.style = "unit"; opt.unit = pick(["meter", "byte", "kilogram"]); }
+        else if (style === "scientific" || style === "compact") { opt.notation = style; }
+        else { opt.style = style; }
+        opt.minimumFractionDigits = rnd(6);
+        opt.maximumFractionDigits = opt.minimumFractionDigits + rnd(4);
+        opt.useGrouping = rnd(2) === 1;
+        var nf = new Intl.NumberFormat(loc, opt);
+        var n = pick(nums);
+        var f = nf.format(n);
+        if (normws(nf.formatToParts(n).map(function (p) { return p.value; }).join("")) !== normws(f)) {
+          fail({ ph: "nf-parts", loc: loc, style: style }); return;
+        }
+        var ro = nf.resolvedOptions();
+        if (ro.maximumFractionDigits < 0 || ro.maximumFractionDigits > 20) {
+          fail({ ph: "nf-ro", v: ro.maximumFractionDigits }); return;
+        }
+      } catch (e) {
+        /* unsupported option on this engine is not a finding */
+      }
+    }
+  }
+
+  function phaseDates() {
+    if (typeof Intl === "undefined" || !Intl.DateTimeFormat) { return; }
+    var times = [0, 1e12, -1e12, 8.64e15, -8.64e15, 1.7e12, 253402300799999];
+    var opts = [
+      { dateStyle: "full" }, { timeStyle: "long" }, { year: "numeric", month: "long", day: "2-digit" },
+      { hour: "2-digit", minute: "2-digit", second: "2-digit", timeZoneName: "short" },
+      { weekday: "long", era: "short" }
+    ];
+    for (var t = 0; t < 120; t++) {
+      stats.cases++;
+      var loc = pick(locales), o = pick(opts), d = new Date(pick(times));
+      try {
+        var df = new Intl.DateTimeFormat(loc, o);
+        var f = df.format(d);
+        if (normws(df.formatToParts(d).map(function (p) { return p.value; }).join("")) !== normws(f)) {
+          fail({ ph: "df-parts", loc: loc }); return;
+        }
+      } catch (e) { }
+    }
+  }
+
+  function phaseCollator() {
+    if (typeof Intl === "undefined" || !Intl.Collator) { return; }
+    var words = ["a", "A", "ä", "z", "Z", "ss", "ß", "1", "10", "2", " ", "\u00e9", "e\u0301", "\u4e00", "\u{1F600}"];
+    for (var t = 0; t < 200; t++) {
+      stats.cases++;
+      var loc = pick(["en-US", "de-DE", "sv-SE", "ja-JP"]);
+      var c;
+      try { c = new Intl.Collator(loc, { sensitivity: pick(["base", "accent", "case", "variant"]) }); }
+      catch (e) { continue; }
+      var a = pick(words), b = pick(words);
+      var ab = c.compare(a, b), ba = c.compare(b, a);
+      if (Math.sign(ab) !== -Math.sign(ba)) { fail({ ph: "coll-antisym", a: a, b: b, ab: ab, ba: ba }); return; }
+      if (c.compare(a, a) !== 0) { fail({ ph: "coll-self", a: a }); return; }
+    }
+  }
+
+  function phaseSegmenter() {
+    if (typeof Intl === "undefined" || !Intl.Segmenter) return;
+    var alphabet = "aab b\u0301\u0308\u200D\u{1F600}\u0E01\u0E33\u0627\u0644\u4E00. ,";
+    var grams = ["grapheme", "word", "sentence"];
+    for (var t = 0; t < 120; t++) {
+      stats.cases++;
+      var s = "";
+      var n = 1 + rnd(40);
+      for (var i = 0; i < n; i++) s += Array.from(alphabet)[rnd(Array.from(alphabet).length)];
+      var g = pick(grams);
+      var seg;
+      try { seg = new Intl.Segmenter(pick(locales), { granularity: g }); }
+      catch (e) { continue; }
+      var arr = Array.from(seg.segment(s));
+      var pos = 0, joined = "";
+      for (var j = 0; j < arr.length; j++) {
+        var it = arr[j];
+        if (it.index !== pos) { fail({ ph: "seg-index", g: g, got: it.index, want: pos }); return; }
+        if (it.segment.length === 0) { fail({ ph: "seg-empty", g: g, at: it.index }); return; }
+        if (it.index + it.segment.length > s.length) { fail({ ph: "seg-range", g: g, at: it.index }); return; }
+        if (s.slice(it.index, it.index + it.segment.length) !== it.segment) {
+          fail({ ph: "seg-slice", g: g, at: it.index }); return;
+        }
+        pos = it.index + it.segment.length;
+        joined += it.segment;
+      }
+      if (joined !== s) { fail({ ph: "seg-join", g: g, got: joined.length, want: s.length }); return; }
+      if (pos !== s.length) { fail({ ph: "seg-tail", g: g, pos: pos, len: s.length }); return; }
+    }
+  }
+
+  function phaseList() {
+    if (typeof Intl === "undefined" || !Intl.ListFormat) return;
+    for (var t = 0; t < 100; t++) {
+      stats.cases++;
+      var n = rnd(6), items = [];
+      for (var i = 0; i < n; i++) items.push(rstr(1 + rnd(6), safe));
+      var lf;
+      try { lf = new Intl.ListFormat(pick(locales), { type: pick(["conjunction", "disjunction", "unit"]), style: pick(["long", "short", "narrow"]) }); }
+      catch (e) { continue; }
+      var f = lf.format(items);
+      if (lf.formatToParts) {
+        var pj = lf.formatToParts(items).map(function (p) { return p.value; }).join("");
+        if (normws(pj) !== normws(f)) { fail({ ph: "lf-parts", got: pj, want: f }); return; }
+      }
+    }
+  }
+
+  function run() {
+    out.textContent = "";
+    seed = 0x51ed270b;
+    stats = { cases: 0, fails: 0 };
+    first = [];
+    R.event("start", { fw: R.firmware, intl: typeof Intl, seg: typeof Intl !== "undefined" && !!Intl.Segmenter });
+    R.flushNow();
+
+    var phases = [["url", phaseUrl], ["number", phaseNumbers], ["date", phaseDates],
+                  ["collator", phaseCollator], ["segmenter", phaseSegmenter], ["list", phaseList]];
+    for (var i = 0; i < phases.length; i++) {
+      phases[i][1]();
+      R.event("phase", { name: phases[i][0], cases: stats.cases, fails: stats.fails,
+                         first: stats.fails ? first[0] : null });
+      R.flushNow();
+      log(phases[i][0], stats.cases + " cases, " + stats.fails + " fails", stats.fails ? "bad" : "good");
+      if (stats.fails) return finish();
+    }
+    finish();
+  }
+
+  function finish() {
+    R.event("summary", { cases: stats.cases, fails: stats.fails, first: first });
+    log("summary", stats.cases + " cases, " + stats.fails + " fails", stats.fails ? "bad" : "good");
+    R.event("done", { fw: R.firmware });
+    R.flushNow();
+  }
+
+  document.getElementById("run").addEventListener("click", run);
+  setTimeout(run, 150);
+})();
+</script>
+</body>
+</html>

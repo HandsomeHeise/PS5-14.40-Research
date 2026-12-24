@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>14.40 JSC surface sweep</title>
+<style>
+  body{background:#0e1014;color:#d6dae2;font:14px/1.55 ui-monospace,Consolas,monospace;margin:0;padding:24px;max-width:900px}
+  h1{font-size:16px;color:#7fd1ae;margin:0 0 4px}
+  p.sub{color:#6c7686;margin:0 0 14px;font-size:12px}
+  button{background:#1a2230;color:#cfe4dc;border:1px solid #2c3a4c;padding:8px 14px;border-radius:4px;font:inherit;cursor:pointer}
+  #out{white-space:pre-wrap;font-size:12px;color:#9aa4b2;border-top:1px solid #232833;padding-top:12px;margin-top:16px}
+  .bad{color:#d98a8a}.good{color:#7fd1ae}
+</style>
+</head>
+<body>
+<h1>JavaScriptCore surface sweep</h1>
+<p class="sub">
+  Looks for a length / contents mismatch: a string or typed array that reports a length
+  larger than its backing store, or an operation that copies more than it should.
+  Every step reports independently. No exploit payload.
+</p>
+<button id="run">run sweep</button>
+<div id="out"></div>
+
+<script src="../lib/probe.js"></script>
+<script>
+(function () {
+  R.init("jsc-surface");
+  var out = document.getElementById("out");
+
+  function log(k, v, cls) {
+    var d = document.createElement("div");
+    d.className = cls || "";
+    d.textContent = k + "  " + v;
+    out.appendChild(d);
+  }
+
+  function step(name, fn) {
+    var t0 = performance.now();
+    try {
+      var v = fn();
+      R.event(name, { ok: true, value: String(v).slice(0, 200),
+                      ms: +(performance.now() - t0).toFixed(2) });
+      log(name, String(v).slice(0, 120), "good");
+    } catch (e) {
+      R.event(name, { ok: false, err: (e && e.name) + ": " + String(e && e.message).slice(0, 160) });
+      log(name, String(e).slice(0, 120), "bad");
+    }
+    R.flushNow();
+  }
+
+  /* --- string length vs contents ------------------------------------- */
+
+  step("repeat-max", function () {
+    var s = "a".repeat(65536);
+    return s.length + "/" + s.charCodeAt(s.length - 1);
+  });
+
+  step("repeat-overflow", function () {
+    /* 0x7fffffff was a mistake in the first run: it is exactly JSString::MaxLength,
+       so the engine tries a 2 GiB allocation and the panel dies. Use one past MaxLength
+       so the guard throws before allocating. */
+    try { return "a".repeat(0x80000000).length; }
+    catch (e) { return "threw:" + e.name; }
+  });
+
+  step("repeat-1mb", function () {
+    var s = "ab".repeat(1 << 19);           /* 1 MiB, bounded */
+    return s.length + "/" + s.charCodeAt(s.length - 1);
+  });
+
+  step("concat-rope", function () {
+    var s = "";
+    for (var i = 0; i < 5; i++) s += "abcdefghijklmnop" + i;
+    return s.length + "/" + s.charCodeAt(s.length - 1);
+  });
+
+  step("slice-boundary", function () {
+    var s = "0123456789";
+    var a = s.slice(-3), b = s.substring(7, 3), c = s.substr(2, 100);
+    return a + "|" + b + "|" + c;
+  });
+
+  step("split-regex", function () {
+    var parts = "a1b22c333d".split(/\d+/);
+    return parts.length + ":" + parts.join(",");
+  });
+
+  step("replace-backref", function () {
+    return "aXbXc".replace(/X/g, function (m, i) { return "[" + i + "]"; });
+  });
+
+  step("join-large", function () {
+    var a = new Array(10000);
+    for (var i = 0; i < a.length; i++) a[i] = i % 10;
+    var s = a.join("");
+    return s.length + "/" + s.charCodeAt(s.length - 1);
+  });
+
+  step("join-recursive", function () {
+    var a = ["x", ["y", ["z"]]];
+    return a.join("-");
+  });
+
+  /* --- symbol / descriptor paths --------------------------------------- */
+
+  step("symbol-tostring", function () {
+    var s = Symbol("padpadpad");
+    return Symbol.prototype.toString.call(s).length;
+  });
+
+  step("symbol-description", function () {
+    return String(Symbol("desc").description);
+  });
+
+  step("object-tostring", function () {
+    return Object.prototype.toString.call(new Uint8Array(4));
+  });
+
+  /* --- structured clone / transfer ------------------------------------- */
+
+  step("clone-typedarray", function () {
+    var u = new Uint8Array([1, 2, 3, 4]);
+    var c = structuredClone(u);
+    return c.constructor.name + ":" + c.length + ":" + c[3];
+  });
+
+  step("clone-dataview", function () {
+    var b = new ArrayBuffer(16);
+    var dv = new DataView(b, 4, 8);
+    var c = structuredClone(dv);
+    return c.byteOffset + "/" + c.byteLength;
+  });
+
+  step("clone-error", function () {
+    var e = new Error("boom");
+    e.extra = 7;
+    var c = structuredClone(e);
+    return c.message + "/" + c.extra;
+  });
+
+  step("message-transfer", function () {
+    return "skip"; /* async, covered by 06 */
+  });
+
+  /* --- sort / splice edge ---------------------------------------------- */
+
+  step("sort-comparator", function () {
+    var a = [5, 3, 9, 1, 7];
+    a.sort(function (x, y) { return (x & 1) - (y & 1) || x - y; });
+    return a.join(",");
+  });
+
+  step("sort-sparse", function () {
+    var a = [3, , 1, , 2];
+    a.sort();
+    return a.length + ":" + a.join(",");
+  });
+
+  step("splice-grow", function () {
+    var a = [1, 2, 3];
+    a.splice(1, 0, 8, 9, 10);
+    return a.length + ":" + a.join(",");
+  });
+
+  step("array-from-length", function () {
+    return Array.from({ length: 5 }, function (_, i) { return i * i; }).join(",");
+  });
+
+  R.event("done", { fw: R.firmware });
+})();
+</script>
+</body>
+</html>

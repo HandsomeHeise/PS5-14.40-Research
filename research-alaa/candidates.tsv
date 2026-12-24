@@ -1,0 +1,202 @@
+2026-07-02	4aaa3c1477e2	UAF in WebContent due to Cross-thread destruction race of worker DeferredPromise via Permissions::query() + wo
+2026-07-02	8912cf5b00c4	[WebCore] Store WaveShaperProcessor curve as Vector<float> to avoid cross-thread RefCounted race
+2026-07-02	97e8c4b43c17	[WebGPU] PipelineLayout::makeInvalid leaves m_bindGroupLayouts engaged, causing GPU OOB
+2026-07-02	f53d1f284bc2	Assert RunLoop::Timer is stopped and destroyed on its own run loop's thread
+2026-07-03	766b2065d561	Web Inspector: [SI] implement DOMStorage storage commands on FrameDOMStorageAgent
+2026-07-05	2833205e84d5	Web Inspector: No stack trace for mime type errors, very difficult to debug
+2026-07-06	b88fdb90af4d	Suppress duplicate CSP reports for speculative preloads
+2026-07-08	8ffb76a85294	[css-values-5] Implement if() arbitrary substitution function
+2026-07-08	9e9396548430	[Site Isolation] [intersection-observer] In Site Isolation mode, scroll margin can get applied to cross-origin
+2026-07-08	bb48b7c44ce6	[WebDriver BiDi] Implement browsingContext.locateNodes with CSS selector support
+2026-07-10	733936bdb21a	[css-values-5] Propagate attr()-taint through if() conditions
+2026-07-12	94ff9f23ee9c	Off-by-one out-of-bounds read in KanjiCode::judge()
+2026-07-13	e4059d5d496e	Turn debug threading assertions added in 316457@main into release assertions
+2026-07-17	46c234678e15	CSP matches a script's content hash even for external scripts under strict-dynamic
+2026-07-17	e9850528706f	[Site Isolation] cross-origin tests in http/tests/security/webaudio-render-remote-audio-* are failing
+2026-07-18	2353515764da	Enhanced Security: Move HAVE_ENHANCED_SECURITY_LINKS to WebKit
+2026-07-18	ad77bdfcc670	[xslt] Add deprecation console warning upon usage of XSLT APIs
+2026-07-19	46b1da1ae789	[Text Extraction] Interactions with both text & uid should work as long as the text matches accessibility labe
+2026-07-19	a703efa383be	NEW TEST(316388@main): [macOS iOS debug]: http/tests/ipc/createnewpage-file-body-sandbox-extension.html is con
+2026-07-19	c81ca28ecaec	Web Inspector: Sources: `file://` URLs have nameless ancestor folders when "Group by Path"
+2026-07-20	63dc09435158	Update Skia to 2026-05-12 (a6d4d199301da96b1d0c85968446d27222597be0)
+2026-07-23	832fafdf3777	Implement WebTransport.exportKeyingMaterial
+2026-07-23	bf937fc6f209	Support external and data: URL clip-path references on HTML elements
+2026-07-23	c2562ee99406	REGRESSION(317709@main): http/tests/site-isolation/history/back-iframe-cross-site-no-bf-cache.html crashes inv
+2026-07-27	690ab3f55222	Support external and data: URL filter references on HTML elements
+2026-07-29	2077a44a217b	Re-import content-security-policy/connect-src
+2026-07-29	fb3d4a5ec40a	Update Skia to 2026-07-28 (bb33c115454b273613c515245ec3d4ae0a305b0b)
+2026-07-31	a8702395701d	Re-import content-security-policy/inheritance
+2026-07-31	ff933d97cec7	Track the latest navigation action when considering Enhanced Security state changes
+2026-08-04	4a3b30232a55	CSP host-source *:*/path does not work
+2026-08-04	8764cb879c75	Re-import content-security-policy/script-src
+2026-08-04	ab134eb6921f	Sync WPT tests for content-security-policy/
+2026-08-04	d6d09268899b	[JSC][Wasm] Force BoundsChecking for Memory64 accesses in BBQ
+2026-08-06	2118488d1899	Global object attribute getters/setters throw when called as bare functions from global scope
+2026-08-06	44bab332e0f1	Unreviewed, build fix for JSCOnly
+2026-08-07	35cfc0baa7e7	Plug-in byte-range requests are blocked by connect-src instead of being governed by object-src
+2026-08-10	49246d261276	[JSC] Implement import-text
+2026-08-12	84ea03ded8bb	about:blank inherits cross-origin policy container due to empty document URL
+2026-08-13	ff58822738d0	[iOS 27] Update SDKDB baseline
+2026-08-15	6627b0ce039f	CSP source-expression *. is not treated as invalid
+2026-08-18	76b474b3225c	[JSC][Wasm] Split type definitions out of TypeKind
+2026-08-19	39b67e68ebc2	REGRESSION(319079@main): TestWebKitAPI.WKNavigation.PreferredHTTPSPolicyAutomaticHTTPFallbackAfterTerminatePro
+2026-08-19	722d0b38a97c	[SecurityFlags] Introduce SecurityFlags and propagate them to the privileged child processes
+2026-08-20	9a2bcc01a9a8	[SecurityFlags] Allow disabling security flags locally through a user default
+2026-08-24	602545c636e6	[Text Extraction] Add more text context before or after a targeted element that's missing meaningful text cont
+2026-08-26	aa0d4270f211	[WebAuthn] Smart card is inaccessible to other clients during ceremony
+2026-08-26	e88c8b010e7f	BroadcastChannel cross-origin spoof
+2026-08-28	9dcbd254af21	[Wasm] Argument and Result block types should always widen
+2026-08-30	c7b47814a727	[css-values-5] Re-import tests
+2026-08-31	ff01005e0c01	[Site Isolation] http/tests/navigation/page-cache-xhr-in-loading-iframe.html fails
+2026-09-01	62a36ef359de	[CSP] Nonce-based CSP is bypassed by dangling markup placed before a nonced <link>
+2026-09-01	644fa28b6001	[Site Isolation] Web Inspector: Cross-origin cookies are missing in Storage until reloading with inspector ope
+2026-09-02	bb4fbe652ab8	[iOS] NetworkSessionCocoa::removeNetworkWebsiteData calls its CompletionHandler off the main run loop
+2026-09-03	69afdfb845ab	CloneDeserializer should assert it is only used in the WebContent process
+2026-09-09	258b6e614b2a	Fix assertion and enable enhanced security with site isolation enabled
+2026-09-10	00130dc2f37d	Make String::utf8(), StringImpl::utf8() and StringView::utf8() return a UTF8CString
+2026-09-11	944f82d72ae7	Add the Local Network Access check algorithm
+2026-09-12	560f0ec35828	CertificateInfo::containsNonRootSHA1SignedCertificate() bounds the certificate chain loop with a count from a 
+2026-09-15	63846dd9cddb	Back/forward cache restore reports the outgoing document's identity in didCommitLoadForFrame
+2026-09-16	1b1d1e50831f	imported/w3c/web-platform-tests/content-security-policy/inheritance/history.sub.html is a flaky failure
+2026-09-16	c6c32eb84a8d	[Site Isolation] TestWebKitAPI.EnhancedSecurityPolicies.IframeKeepsSiteOutOfEnhancedSecurityProcessWithSiteIso
+2026-09-16	d07436ebd417	Update signature of SecQWACTLSBindingVerify
+2026-09-18	aca2b09062fa	[GLib] Use UTF8CString for the strings the GLib API caches for its C interface
+2026-09-20	3607298361ab	Guard setPrf: on the security key registration request
+2026-09-21	ad42f0d441a2	[Site Isolation] http/tests/security/frameNavigation/not-opener.html fails
+2026-09-22	8d3c0a9c276d	[Site Isolation] http/tests/dom/cross-origin-detached-window-properties.html fails
+2026-09-23	acdd0f6e8924	[Site Isolation] Web Inspector: Cross-origin resources don't show up in Network unless the page is reloaded wi
+2026-09-24	4b76c46dfef5	[GLib][GTK] Allow pasting in-memory image data from clipboard
+2026-09-25	bf83909d56bd	Share element intersection computation code between various clients, and prepare it for further reuse
+2026-09-28	2077ff8b9089	REGRESSION(316344@main): [iOS] Wallet pass delivered via data: URL navigation no longer opens Wallet
+2026-09-28	2cedf37da2fa	Fire securitypolicyviolation events in workers
+2026-10-01	0234ea9857fd	CSP keyword source expressions must match the whole token
+2026-10-01	62614d87c068	CSP style-src-attr does not block a style attribute parsed in a document with no browsing context
+2026-10-01	6456b7a8d82c	HTTP family iframes loaded inside a Web Extension main frame have incorrect CSP
+2026-10-01	7983f7f0e4be	Remove unused bitfields from LegacyInlineFlowBox and pack the remaining flags into InlineBoxBitfields
+2026-10-04	3dd58311bef7	Potential null dereference of frame document in UserGestureToken::forEachImpactedDocument
+2026-10-06	9cb1ea00cb5f	[Site Isolation] Multiple security tests are no longer crashing
+2026-10-06	b1913f6615d4	Implement CSS module scripts
+2026-10-07	101c40800998	[Site Isolation] Web Inspector: Network responses are missing certificate information
+2026-10-07	12c9964c288d	Address Safer C++ static analysis warnings in WebCore bindings code
+2026-10-07	4424ae9f33de	Web Inspector: [SI] emit DOMStorage events for cross-origin iframes
+2026-10-07	df034aab4454	[Site Isolation] http/tests/security/strip-referrer-to-origin-for-third-party-redirects-in-private-mode.html t
+2026-10-08	34a7e288d2da	[GARDENING]REGRESSION(319559@main):[macOS Debug] http/tests/security/registerBlobURL.html is a constant timeou
+2026-10-08	5955a87e9205	External scripts blocked by 'strict-dynamic' do not fire an error event
+2026-10-08	96ae2ea8bfbe	[GARDENING]REGRESSION(319559@main):[macOS Debug] http/tests/security/registerBlobURL.html is a constant timeou
+2026-10-08	e22a34489f20	REGRESSION(321717@main): [ iOS ] http/tests/security/cross-origin-iframe-fetch-after-crash.html is a constant 
+2026-10-09	64611e1e3f2b	[Site Isolation] Web Inspector: support cross-origin iframes in the IndexedDB domain
+2026-10-10	c0c4a966de16	[GLib] Remove baselines for tests that no longer exist
+2026-10-10	db89016bcf99	Separate same-origin documents with a different Document-Isolation-Policy into different agent clusters
+2026-10-10	ef2c0c95908c	REGRESSION(322953@main): [Site Isolation] UI process crashes when a cross-site iframe is served with Content-S
+2026-10-12	55def1256bcb	Add ProofOfPossessionCoordinator
+2026-10-12	6c70588041c3	[cmake] iPhone com.apple.WebKit.WebContent.EnhancedSecurity crashes on startup
+2026-10-13	0323161975c9	[GLib] Share the platform baselines that match the GTK and WPE output
+2026-10-13	91d0fff37e95	[GARDENING][macOS DEBUG arm64] imported/w3c/web-platform-tests/content-security-policy/frame-ancestors/frame-a
+2026-10-13	b827cfa97496	[GARDENING][macOS DEBUG arm64] imported/w3c/web-platform-tests/content-security-policy/frame-ancestors/frame-a
+2026-10-13	c7358da332ac	[GLib] Remove platform baselines that are identical to the generic ones
+2026-10-13	c952a5450f0d	[GLib] Add port-specific baselines for tests that fail on one port only
+2026-10-14	c4c1a152a30e	[Site Isolation] Check in site-isolation specific results which differ in URL logging
+2026-10-16	3a082bfd8095	A response-time process swap aborts the page's Navigation API navigation
+2026-10-16	5d40ca419607	Response-time process swaps should say what happens to a load they don't move
+2026-10-18	19f6c4908b23	Only top-level data: documents should be non-secure contexts
+2026-10-18	6209e1864572	Web processes can overwrite the frame tree sync data that the UI process computes
+2026-10-19	e3c069787722	[xml] Add deprecation console warning upon usage of XML external entities
+2026-10-20	2b4cd37f9d48	Add a preference to enable EnhancedSecurity by default for system apps
+2026-10-20	695b89b307d0	[webkitbugspy] Add type annotations and a mypy test
+2026-10-21	202ef7bf8853	Serializing a SharedArrayBuffer only requires a cross-origin isolated process
+2026-10-21	a292a046f8a2	<link rel=modulepreload> lets a module script bypass strict-dynamic CSP
+2026-10-23	649bd1607736	A navigated-to about:blank loses its history entry to the next navigation
+2026-10-23	ac53330cbdfa	[Remote Snapshotting] Add a dedicated print process for remote snapshots
+2026-10-23	d878117d5b77	[Site Isolation] http/tests/security/mixedContent/secure-page-navigates-to-basic-auth-secure-page-via-insecure
+2026-10-26	a3d0ca424213	Content-Security-Policy-Report-Only mistakenly blocks Safari extension scripts.
+2026-10-27	09aa7c577a4f	[iOS 27.2] Update SDKDB baseline
+2026-10-27	101fc0dd54cf	Fix Enhanced Security layout tests
+2026-10-27	5d27f95223c9	[LBSE] Skip identity reference filters on SVG elements
+2026-10-27	ed29bc141774	Queue the CORP violation reports of a worker's loads on the worker
+2026-10-28	36bd036b119f	git webkit install-hooks renders a minor-version Python shebang that breaks when Python is upgraded
+2026-10-28	611bc9a5e0ed	JavaScript `import ... with { type: "json" }` can inadvertently load the JSON as JavaScript
+2026-10-29	0c2dfc359d94	[SecurityFlags] Read the disabled security flag list from webprivacyd
+2026-10-29	502ae040957a	Use-after-free in SQLiteIDBBackingStore::unregisterCursor in the Networking process
+2026-10-29	d0710f78fcf3	[SecurityFlags] Read a flag through SecurityFlags::radarxxxx(), so Swift can read one too
+2026-10-30	0e1e9be41815	Fix cross-site info leak via CSP blockedURI for object and embed navigations with redirects
+2026-10-30	9d52066007c3	[layout box merge] Text renderers should own their style
+2026-10-31	0e47567708cc	[Site Isolation] Preserve about:blank inherited origin on history back/forward
+2026-10-31	66101287c6e0	When captive portal mode is enabled,  system-wide settings should also be applied to Captive Network Assistant
+2026-10-31	f357411e8e1b	[Site Isolation] postMessage during a user gesture gives a cross-site iframe user activation
+2026-11-02	901be4d30e07	[Gardening]: [ macOS arm64 Debug ] http/tests/security/xss-DENIED-xsl-document-securityOrigin.xml is a flaky T
+2026-11-03	a71f759a2c3a	[macOS DEBUG]REGRESSION(311201@main): accessibility/mac/input-replacevalue-userinfo.html is a constant timeout
+2026-11-04	8959b074f639	Do not swap Enhanced Security states for same-document navigations
+2026-11-04	d81663f50d51	[Site Isolation] [visionOS] Rendering a <model> in an OOP iframe crashes
+2026-11-05	4a8d60fabf79	CoreIPCSecTrust drops the SecTrust when a policy option dictionary value is an array
+2026-11-05	4c54bb31e84b	Import WPT /css/css-ui/
+2026-11-05	cc2d7f1dc81a	Clean up JavaScriptCore's process-entitlements.sh.
+2026-11-06	064aa09311e7	[webkitscmpy] Separate cache by remote
+2026-11-06	d27cec7a701e	[Site Isolation] An about:blank loaded from another process is treated as the frame's initial about:blank
+2026-11-06	d7b569a0c205	Implement Report and ReportBody as dictionaries
+2026-11-07	12458c95cf5b	[Site Isolation] [visionOS] StageMode/portal-action orbit doesn't work in an OOP iframe
+2026-11-07	48f39971088e	Enhanced Security has incorrect precedence over Lockdown Mode
+2026-11-09	bf820aa57d04	SharedWorker process placement potential spoofing
+2026-11-09	f64e1f19164d	[Site Isolation] Subframe process crash wipes the main frame's FrameTreeSyncData
+2026-11-09	f9cc60d48178	Enhanced Security should support SharedArrayBuffer usage
+2026-11-10	4c38f4c9f508	REGRESSION(322609@main): Going back or forward across cross-origin isolation misses the back/forward cache
+2026-11-10	9c7031680125	[Gardening]: [Site Isolation] [ macOS Debug ] imported/w3c/web-platform-tests/content-security-policy/inherita
+2026-11-11	2e7d5a704ddc	[WebDriver BiDi] browsingContext.navigate should default to wait "none", accept child frames and return the re
+2026-11-11	39a4b3b39726	Crash in DataTransfer::updateFileList() because the dragstart DataTransfer stays writable after dispatch
+2026-11-11	64fab9f8afe2	REGRESSION(326484@main): Heap allocate the UI process's ContentSecurityPolicy
+2026-11-11	7701c83eb1ef	Disallow cookie use with firstPartyForCookies without a non-empty checked domain
+2026-11-12	31fdaeb27daf	Convert security-relevant debug assertions to ASSERT_WITH_SECURITY_IMPLICATION
+2026-11-12	5046cab87c87	Make Enhanced Security a property of the browsing context group
+2026-11-12	dbac6580d916	[Gardening]: (New Test(314996@main): [ macOS iOS ] http/tests/security/contentSecurityPolicy/blob-url-inherits
+2026-11-15	2ea5b33be7f0	Give documents their context document, origin, and agent cluster at creation
+2026-11-15	886a8af2e2f2	Make Lockdown Mode a property of the browsing context group
+2026-11-15	b92123deec07	Add a flag to use Enhanced Security for the Site Isolation shared process
+2026-11-16	c8c1ea2d4b17	protocol source matches for CSP of extensions.
+2026-11-17	054f990bedaa	Settle a frame's document's origin and CSP before it becomes current
+2026-11-17	707a5e22ab69	Share the checks of whether a browsing context group can use a process
+2026-11-18	06fac9b933a1	Encode strings as UTF-8 at their exact size
+2026-11-18	24cbbc2e31f9	Make the browsing context group own its pages' website data store
+2026-11-18	3dd73bf9b530	Web Inspector: fix some incorrect `MessageSource`
+2026-11-18	7052f264f37e	Remove dead RC_REMOVE_SEC_ACCEL_3 guards from WebGPU
+2026-11-19	00dfce8d46f1	[Soup] Set a first party for requests whose first party for cookies is not HTTP
+2026-11-19	744da4928582	Fix mya and testLibJSCTools entitlements.
+2026-11-19	dc8296c8b828	Synchronize WPT referrer-policy
+2026-11-19	ecd969cbe7e7	Support API tests for Enhanced Security on iOS
+2026-11-20	5f4d858d049a	Promote ASSERT_WITH_SECURITY_IMPLICATION to RELEASE_ASSERT outside of hot code paths
+2026-11-20	6e27008789b1	Reset TextDecoder when decode() throws
+2026-11-21	f4d12a5ac378	Move tests out of LayoutTests/sar3 and drop stale SAR3 test gating
+2026-11-23	27c89b10741e	Make WPT referrer-policy tests more reliable
+2026-11-24	d495a43fe617	Settle the rest of a document's security context before it becomes current
+2026-11-25	16bbbba978cd	upgrade-insecure-requests carried over to later documents in the same frame
+2026-11-25	3af9d9c4158f	IDL preprocessor ignores #ifdef, #ifndef, and RC_REMOVE_SEC_ACCEL_*
+2026-11-26	67c4aca1e507	Move UTF-8 and ASCII conversions of spans out of StringImpl
+2026-11-26	f0825291e285	Synchronize WPT html/canvas
+2026-11-27	cb5b4217eaf2	Re-import css/css-values WPT
+2026-11-28	a667599b1626	[Fetch] More closely map loader option fields to their Fetch request names
+2026-11-29	84a5fb8f4815	[Swift] Import WTF::StringView as a non-escapable view
+2026-12-01	ce6491a144c1	[SVG] Changing -webkit-text-security on SVG text leaves stale text metrics
+2026-12-01	e950a351733b	Async XMLHttpRequest should not clear the send flag when ThreadableLoader calls back sync
+2026-12-02	23b1e9fdd236	Update ANGLE to 2026-11-16 (44892ec14631e36b99a6604a4ce7ddd9e0793d71)
+2026-12-04	02ac68b28449	Synchronize WPT html/browsers
+2026-12-04	e456ec06fea3	2 http/tests/security/model-element tests are a constant CRASH in WTR::UIScriptController::liftUpAtPoint
+2026-12-05	146faa31c8d2	[WebCore] Use SecCertificateCopyNotValidBeforeDate and SecCertificateCopyNotValidAfterDate https://bugs.webkit
+2026-12-07	11bd12dd232a	[Site Isolation] Associate or swap processes for alternate HTML loads
+2026-12-07	3e20accd2f64	[HTML-in-Canvas] Cross origin images should not draw
+2026-12-07	8b139406ff1a	StabilityTracer: Received invalid IPC message: NetworkConnectionToWebProcess_ScheduleResourceLoad
+2026-12-07	90afb9b2b2be	Data race in ResizeObserver::isReachableFromOpaqueRoots results in use-after-free of a Node
+2026-12-08	272cf4f6d706	[Site Isolation] Add tests for going back to a cached page with Lockdown Mode, Enhanced Security, or data stor
+2026-12-08	33a65851ea88	Reclassify IOKit, IOSurfaceAccelerator and NearField SPI from legacy to not-web-essential
+2026-12-08	afb587707f7d	[WebAuthn] Forward pubKeyCredParams to passkey providers when AuthenticationServices supports it
+2026-12-08	d67339895a90	[Site Isolation] COEP require-corp check is skipped for cache-served cross-site iframe navigations
+2026-12-08	e08b58071d63	[WebAuthn] Do not let a requested ES256 pre-empt an algorithm the authenticator supports
+2026-12-08	ff4dea1e5efd	[Site Isolation] frame-ancestors violation reports in WebContent process omit the HTTP Referer header on provi
+2026-12-09	7209f5a7ff71	Add support to IDL preprocessor for evaluating RELEASE_SECURITY_UPDATE(n)
+2026-12-09	f99475025a28	Support temporary overrides to Web Preferences
+2026-12-10	182c292c0aa3	[Site Isolation] Add tests to check CSP frame-ancestors is enforced for a service worker response in a cross-s
+2026-12-10	32277370c935	[HTML-in-Canvas] Cross origin iframes should not draw
+2026-12-10	3d2d1b611547	[Site Isolation] Web Extension content scripts don't match frames whose parent is a cross-site iframe.
+2026-12-10	594e5a2c4704	[WebAuthn] CcidConnection can end a smart card session twice
+2026-12-10	89e52c951041	Enable Enhanced Security by default for system apps
+2026-12-10	9796a3ebe69b	[WebAuthn] Don't use a USB security key over both USB HID and USB CCID
+2026-12-10	b0b8fabab454	Prewarm an Enhanced Security process for the Site Isolation shared process
+2026-12-10	ca52864a40c4	REGRESSION(329435@main): iOS builds fail with unrecognized class "SecurityOverridesManager"
+2026-12-10	ddfd4a4c5562	[HTML-in-Canvas] Cross origin CSS images should not draw

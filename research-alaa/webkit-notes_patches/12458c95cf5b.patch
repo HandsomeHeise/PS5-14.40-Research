@@ -1,0 +1,1361 @@
+From 12458c95cf5b21a18a70a2c41bf604f5212ec166 Mon Sep 17 00:00:00 2001
+From: Etienne Segonzac <sgz@apple.com>
+Date: Sat, 7 Nov 2026 06:33:08 -0800
+Subject: [PATCH] [Site Isolation] [visionOS] StageMode/portal-action orbit
+ doesn't work in an OOP iframe https://bugs.webkit.org/show_bug.cgi?id=330462
+ <rdar://184115479>
+
+Reviewed by Mike Wyrzykowski.
+
+Update the "has model element" tracking to take into account Remote
+Frames and make sure the hit-testing and stage-mode messages are routed
+to the correct frame ID.
+
+Tests: http/tests/security/model-element/model-element-determines-if-scroll-gesture-updates-position-information-cross-site-frames.html
+       http/tests/security/model-element/model-element-stage-mode-in-iframes.html
+
+* LayoutTests/http/tests/security/model-element/model-element-determines-if-scroll-gesture-updates-position-information-cross-site-frames-expected.txt: Added.
+* LayoutTests/http/tests/security/model-element/model-element-determines-if-scroll-gesture-updates-position-information-cross-site-frames.html: Added.
+* LayoutTests/http/tests/security/model-element/model-element-stage-mode-in-iframes-expected.txt: Added.
+* LayoutTests/http/tests/security/model-element/model-element-stage-mode-in-iframes.html: Added.
+Add coverage for model element tracking (position information update on
+scroll) and stage-mode gestures in a Site Isolation context.
+
+* LayoutTests/http/tests/security/model-element/resources/model-in-iframe.html:
+* LayoutTests/model-element/model-process/model-element-determines-if-scroll-gesture-updates-position-information-frames.html:
+* LayoutTests/model-element/model-process/model-element-determines-if-scroll-gesture-updates-position-information.html:
+* LayoutTests/model-element/resources/model-utils.js:
+(async waitFor):
+* LayoutTests/model-element/resources/position-information-test-utils.js: Added.
+(async scroll):
+(async scrollAndCheckIfPositionInformationUpdated):
+(sendMessageToFrame):
+(async addModelsToFrame):
+(async removeModelsFromFrame):
+(async clearModelsInFrame):
+(async navigateFrameToEmpty):
+* LayoutTests/spatial-css/resources/spatial-portal-utils.js:
+(async waitFor): Deleted.
+* LayoutTests/spatial-css/spatial-portal-determines-if-scroll-gesture-updates-position-information.html:
+Consolidate some of the test helpers to avoid duplicating too much as we
+introduce Site Isolation specific tests.
+
+* Source/WebCore/page/EventHandler.h:
+* Source/WebCore/page/ios/EventHandlerIOS.mm:
+(WebCore::EventHandler::requestInteractiveModelElementAtPoint):
+Wire the request through remote sub frames.
+
+* Source/WebKit/UIProcess/Model/PortalPresentationManagerProxy.mm:
+(WebKit::PortalPresentationManagerProxy::showVolumetricScene):
+Volumetric Scenes are main-frame only for now.
+
+* Source/WebKit/UIProcess/Model/StageModeInteractionState.h:
+Add a frame identifier to the stage mode session.
+
+* Source/WebKit/UIProcess/PageClient.h:
+Scope the model interaction method by frame identifier.
+
+* Source/WebKit/UIProcess/RemotePageProxy.cpp:
+(WebKit::RemotePageProxy::didReceiveMessage):
+* Source/WebKit/UIProcess/RemotePageProxy.h:
+(WebKit::RemotePageProxy::hasModelElement const):
+(WebKit::RemotePageProxy::setHasModelElement):
+Add model tracking to RemotePage.
+
+* Source/WebKit/UIProcess/WebPageProxy.cpp:
+(WebKit::WebPageProxy::requestInteractiveModelElementAtPoint):
+(WebKit::WebPageProxy::requestInteractiveModelElementAtPointInFrame):
+(WebKit::WebPageProxy::stageModeSessionDidBegin):
+(WebKit::WebPageProxy::stageModeSessionDidUpdate):
+(WebKit::WebPageProxy::stageModeSessionDidEnd):
+Switch to the message with async reply scoped by frame identifier.
+(WebKit::WebPageProxy::hasModelElement const):
+Check for model presence in remote pages.
+(WebKit::WebPageProxy::setHasModelElement):
+(WebKit::WebPageProxy::resetStateAfterProcessExited):
+(WebKit::WebPageProxy::isValidStageModeFrame const):
+
+* Source/WebKit/UIProcess/WebPageProxy.h:
+* Source/WebKit/UIProcess/WebPageProxy.messages.in:
+Remove the DidReceiveInteractiveModelElement message (now signaled
+through the async reply to RequestInteractiveModelElementAtPoint).
+
+* Source/WebKit/UIProcess/ios/PageClientImplIOS.h:
+* Source/WebKit/UIProcess/ios/PageClientImplIOS.mm:
+(WebKit::PageClientImpl::didReceiveInteractiveModelElement):
+* Source/WebKit/UIProcess/ios/WKContentViewInteraction.h:
+* Source/WebKit/UIProcess/ios/WKContentViewInteraction.mm:
+(-[WKContentView modelInteractionPanGestureDidUpdateWithPoint:]):
+(-[WKContentView modelInteractionPanGestureDidEnd]):
+(-[WKContentView didReceiveInteractiveModelElement:frameID:]):
+(-[WKContentView didReceiveInteractiveModelElement:]): Deleted.
+* Source/WebKit/UIProcess/ios/WebPageProxyIOS.mm:
+(WebKit::WebPageProxy::didReceiveInteractiveModelElement):
+Plumbing to pass around the frame identifier.
+
+* Source/WebKit/WebProcess/WebPage/WebPage.cpp:
+(WebKit::WebPage::requestInteractiveModelElementAtPoint):
+(WebKit::WebPage::stageModeSessionDidBegin):
+(WebKit::WebPage::stageModeSessionDidUpdate):
+(WebKit::WebPage::stageModeSessionDidEnd):
+Find the local root from the frame identifier instead of assuming main
+frame in the handlers.
+* Source/WebKit/WebProcess/WebPage/WebPage.h:
+* Source/WebKit/WebProcess/WebPage/WebPage.messages.in:
+Update messages to take a frame identifier, and update the initial
+request message with a completion handler.
+
+* Source/WebCore/Headers.cmake:
+* Source/WebCore/WebCore.xcodeproj/project.pbxproj:
+* Source/WebCore/page/InteractiveModelElementHitTestResult.h: Added.
+* Source/WebKit/Scripts/webkit/messages.py:
+(types_that_cannot_be_forward_declared):
+(headers_for_type):
+Type declaration for for the Model hit test result (modeled after
+DragEventTargetData).
+
+* LayoutTests/platform/visionos/TestExpectations:
+Skip the internal-only test.
+
+Canonical link: https://commits.webkit.org/326040@main
+---
+ ...information-cross-site-frames-expected.txt | 19 ++++
+ ...osition-information-cross-site-frames.html | 94 +++++++++++++++++++
+ ...element-stage-mode-in-iframes-expected.txt |  7 ++
+ .../model-element-stage-mode-in-iframes.html  | 79 ++++++++++++++++
+ .../resources/model-in-iframe.html            | 12 ++-
+ ...e-updates-position-information-frames.html | 59 +-----------
+ ...-gesture-updates-position-information.html | 21 +----
+ .../model-element/resources/model-utils.js    | 11 +++
+ .../position-information-test-utils.js        | 57 +++++++++++
+ .../platform/visionos/TestExpectations        |  2 +
+ .../resources/spatial-portal-utils.js         | 11 ---
+ ...-gesture-updates-position-information.html | 21 +----
+ Source/WebCore/Headers.cmake                  |  1 +
+ .../WebCore/WebCore.xcodeproj/project.pbxproj |  4 +
+ Source/WebCore/page/EventHandler.h            |  3 +-
+ .../InteractiveModelElementHitTestResult.h    | 36 +++++++
+ Source/WebCore/page/ios/EventHandlerIOS.mm    | 17 ++--
+ Source/WebKit/Scripts/webkit/messages.py      |  2 +
+ .../Model/PortalPresentationManagerProxy.mm   | 18 ++--
+ .../Model/StageModeInteractionState.h         |  3 +
+ Source/WebKit/UIProcess/PageClient.h          |  2 +-
+ Source/WebKit/UIProcess/RemotePageProxy.cpp   |  6 ++
+ Source/WebKit/UIProcess/RemotePageProxy.h     |  9 ++
+ Source/WebKit/UIProcess/WebPageProxy.cpp      | 64 +++++++++++--
+ Source/WebKit/UIProcess/WebPageProxy.h        | 17 ++--
+ .../WebKit/UIProcess/WebPageProxy.messages.in |  4 -
+ .../WebKit/UIProcess/ios/PageClientImplIOS.h  |  2 +-
+ .../WebKit/UIProcess/ios/PageClientImplIOS.mm |  4 +-
+ .../UIProcess/ios/WKContentViewInteraction.h  |  2 +-
+ .../UIProcess/ios/WKContentViewInteraction.mm |  7 +-
+ .../WebKit/UIProcess/ios/WebPageProxyIOS.mm   |  4 +-
+ Source/WebKit/WebProcess/WebPage/WebPage.cpp  | 31 +++---
+ Source/WebKit/WebProcess/WebPage/WebPage.h    |  9 +-
+ .../WebProcess/WebPage/WebPage.messages.in    |  8 +-
+ 34 files changed, 467 insertions(+), 179 deletions(-)
+ create mode 100644 LayoutTests/http/tests/security/model-element/model-element-determines-if-scroll-gesture-updates-position-information-cross-site-frames-expected.txt
+ create mode 100644 LayoutTests/http/tests/security/model-element/model-element-determines-if-scroll-gesture-updates-position-information-cross-site-frames.html
+ create mode 100644 LayoutTests/http/tests/security/model-element/model-element-stage-mode-in-iframes-expected.txt
+ create mode 100644 LayoutTests/http/tests/security/model-element/model-element-stage-mode-in-iframes.html
+ create mode 100644 LayoutTests/model-element/resources/position-information-test-utils.js
+ create mode 100644 Source/WebCore/page/InteractiveModelElementHitTestResult.h
+
+diff --git a/LayoutTests/http/tests/security/model-element/model-element-determines-if-scroll-gesture-updates-position-information-cross-site-frames-expected.txt b/LayoutTests/http/tests/security/model-element/model-element-determines-if-scroll-gesture-updates-position-information-cross-site-frames-expected.txt
+new file mode 100644
+index 0000000000000..d49f8843a7ffc
+--- /dev/null
++++ b/LayoutTests/http/tests/security/model-element/model-element-determines-if-scroll-gesture-updates-position-information-cross-site-frames-expected.txt
+@@ -0,0 +1,19 @@
++ensurePositionInformationIsUpToDate should only be called when a scroll gesture occurs if a model element exists in the page, including cross-site iframes.
++
++On success, you will see a series of "PASS" messages, followed by "TEST COMPLETE".
++
++
++PASS didCallEnsurePositionInformationIsUpToDateSinceLastCheck was true, expected true
++PASS didCallEnsurePositionInformationIsUpToDateSinceLastCheck was true, expected true
++PASS didCallEnsurePositionInformationIsUpToDateSinceLastCheck was true, expected true
++PASS didCallEnsurePositionInformationIsUpToDateSinceLastCheck was false, expected false
++PASS didCallEnsurePositionInformationIsUpToDateSinceLastCheck was true, expected true
++PASS didCallEnsurePositionInformationIsUpToDateSinceLastCheck was false, expected false
++PASS didCallEnsurePositionInformationIsUpToDateSinceLastCheck was true, expected true
++PASS didCallEnsurePositionInformationIsUpToDateSinceLastCheck was false, expected false
++PASS didCallEnsurePositionInformationIsUpToDateSinceLastCheck was true, expected true
++PASS didCallEnsurePositionInformationIsUpToDateSinceLastCheck was false, expected false
++PASS successfullyParsed is true
++
++TEST COMPLETE
++
+diff --git a/LayoutTests/http/tests/security/model-element/model-element-determines-if-scroll-gesture-updates-position-information-cross-site-frames.html b/LayoutTests/http/tests/security/model-element/model-element-determines-if-scroll-gesture-updates-position-information-cross-site-frames.html
+new file mode 100644
+index 0000000000000..1bc32126d3153
+--- /dev/null
++++ b/LayoutTests/http/tests/security/model-element/model-element-determines-if-scroll-gesture-updates-position-information-cross-site-frames.html
+@@ -0,0 +1,94 @@
++<!DOCTYPE html> <!-- webkit-test-runner [ useFlexibleViewport=true SiteIsolationEnabled=true ModelElementEnabled=true ModelProcessEnabled=true ] -->
++<html>
++<head>
++    <meta charset="utf-8" />
++    <meta name="viewport" content="width=device-width, initial-scale=1" />
++    <script src="/js-test-resources/js-test.js"></script>
++    <script src="/js-test-resources/basic-gestures.js"></script>
++    <script src="/js-test-resources/ui-helper.js"></script>
++    <script src="/root/model-element/resources/position-information-test-utils.js"></script>
++    <style>
++        html, body {
++            padding: 0;
++            margin: 0;
++        }
++
++        #overflow_container {
++            height: 300px;
++            overflow: scroll;
++            border: 2px solid black;
++        }
++
++        #overflow {
++            background: linear-gradient(180deg, rgba(255, 199, 153, 1) 0%, rgba(255, 0, 102, 1) 100%);
++            height: 600px;
++        }
++    </style>
++</head>
++<script>
++    jsTestIsAsync = true;
++    testRunner.dumpAsText();
++
++    const crossSiteModelsFrameURL = "http://localhost:8000/root/model-element/resources/models-frame.html";
++
++    function appendCrossSiteModelsFrame(container) {
++        const frame = document.createElement("iframe");
++        frame.src = crossSiteModelsFrameURL;
++        const loaded = new Promise(resolve => frame.addEventListener("load", resolve, { once: true }));
++        container.appendChild(frame);
++        return loaded.then(() => frame);
++    }
++
++    addEventListener("load", async () => {
++        var modelContainer = document.getElementById("model-container");
++
++        if (window.testRunner) {
++            description(`ensurePositionInformationIsUpToDate should only be called when a scroll gesture occurs if a model
++                element exists in the page, including cross-site iframes.`);
++
++            await UIHelper.clearEnsurePositionInformationIsUpToDateTracking();
++
++            const firstFrame = await appendCrossSiteModelsFrame(modelContainer); // Cross-site frame process has one model element.
++            await scrollAndCheckIfPositionInformationUpdated(true);
++
++            var mainFrameModel = document.createElement("model");
++            modelContainer.appendChild(mainFrameModel); // Main frame process now has one model element.
++            await scrollAndCheckIfPositionInformationUpdated(true);
++            mainFrameModel.remove(); // Main frame process now has zero model elements, cross-site frame process still has one.
++            await scrollAndCheckIfPositionInformationUpdated(true);
++
++            await clearModelsInFrame(firstFrame); // Page now has zero model elements.
++            await scrollAndCheckIfPositionInformationUpdated(false);
++
++            await addModelsToFrame(firstFrame, 2); // Cross-site frame process has two model elements.
++            mainFrameModel = document.createElement("model");
++            modelContainer.appendChild(mainFrameModel); // Main frame process has one model element.
++            await removeModelsFromFrame(firstFrame, 2); // Cross-site frame process has zero model elements, main frame process still has one.
++            await scrollAndCheckIfPositionInformationUpdated(true);
++            mainFrameModel.remove(); // Page now has zero model elements.
++            await scrollAndCheckIfPositionInformationUpdated(false);
++
++            const secondFrame = await appendCrossSiteModelsFrame(modelContainer); // Cross-site frame process has one model element.
++            await scrollAndCheckIfPositionInformationUpdated(true);
++            await navigateFrameToEmpty(secondFrame); // Page now has zero model elements.
++            await scrollAndCheckIfPositionInformationUpdated(false);
++
++            await addModelsToFrame(firstFrame, 1); // Cross-site frame process has one model element.
++            await scrollAndCheckIfPositionInformationUpdated(true);
++            firstFrame.remove();
++            secondFrame.remove(); // Page now has zero model elements.
++            await scrollAndCheckIfPositionInformationUpdated(false);
++
++            finishJSTest();
++        }
++    });
++</script>
++<body>
++    <div id="overflow_container">
++        <div id="overflow"></div>
++    </div>
++    <div id="model-container">
++    </div>
++    <div id="console"></div>
++</body>
++</html>
+diff --git a/LayoutTests/http/tests/security/model-element/model-element-stage-mode-in-iframes-expected.txt b/LayoutTests/http/tests/security/model-element/model-element-stage-mode-in-iframes-expected.txt
+new file mode 100644
+index 0000000000000..cb226673ef66b
+--- /dev/null
++++ b/LayoutTests/http/tests/security/model-element/model-element-stage-mode-in-iframes-expected.txt
+@@ -0,0 +1,7 @@
++
++
++PASS Panning outside the <model> in a same-site iframe does not rotate it
++PASS Panning the <model> in a same-site iframe rotates it
++PASS Panning outside the <model> in a cross-site iframe does not rotate it
++PASS Panning the <model> in a cross-site iframe rotates it
++
+diff --git a/LayoutTests/http/tests/security/model-element/model-element-stage-mode-in-iframes.html b/LayoutTests/http/tests/security/model-element/model-element-stage-mode-in-iframes.html
+new file mode 100644
+index 0000000000000..05820c5a188d3
+--- /dev/null
++++ b/LayoutTests/http/tests/security/model-element/model-element-stage-mode-in-iframes.html
+@@ -0,0 +1,79 @@
++<!DOCTYPE html> <!-- webkit-test-runner [ useFlexibleViewport=true SiteIsolationEnabled=true ModelElementEnabled=true ModelProcessEnabled=true ] -->
++<meta charset="utf-8">
++<meta name="viewport" content="width=device-width, initial-scale=1">
++<title>Stage mode interaction with a &lt;model> in a same-site or cross-site iframe</title>
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<script src="/js-test-resources/basic-gestures.js"></script>
++<script src="/js-test-resources/ui-helper.js"></script>
++<script src="/root/model-element/resources/model-utils.js"></script>
++<style>
++    body {
++        margin: 0;
++    }
++
++    iframe {
++        position: absolute;
++        left: 20px;
++        width: 200px;
++        height: 200px;
++        border: none;
++    }
++</style>
++<body>
++<iframe id="same-site" style="top: 20px" src="resources/model-in-iframe.html"></iframe>
++<iframe id="cross-site" style="top: 260px" src="http://localhost:8000/security/model-element/resources/model-in-iframe.html"></iframe>
++<script>
++'use strict';
++
++const sameSiteFrame = document.getElementById("same-site");
++const crossSiteFrame = document.getElementById("cross-site");
++
++const nextMessageFromFrame = (iframe, predicate) => new Promise(resolve => {
++    window.addEventListener("message", function listener(event) {
++        if (event.source !== iframe.contentWindow || !predicate(event.data))
++            return;
++        window.removeEventListener("message", listener);
++        resolve(event.data);
++    });
++});
++
++const frameReady = new Map([sameSiteFrame, crossSiteFrame].map(iframe => [iframe, nextMessageFromFrame(iframe, data => typeof data === "string")]));
++
++async function entityTransform(iframe) {
++    const reply = nextMessageFromFrame(iframe, data => data.entityTransform);
++    iframe.contentWindow.postMessage("getEntityTransform", "*");
++    return (await reply).entityTransform;
++}
++
++async function pan(iframe, startX, endX, y) {
++    const x = offset => iframe.offsetLeft + offset;
++    const top = iframe.offsetTop + y;
++    const midX = (startX + endX) / 2;
++    await touchAndDragFromPointToPoint(x(startX), top, x(midX), top);
++    await UIHelper.renderingUpdate();
++    await continueTouchAndDragFromPointToPoint(x(midX), top, x(endX), top);
++    await liftUpAtPoint(x(endX), top);
++}
++
++const transformsAreEqual = (a, b) => a.toFloat64Array().every((value, index) => value === b.toFloat64Array()[index]);
++
++for (const iframe of [sameSiteFrame, crossSiteFrame]) {
++    promise_test(async () => {
++        assert_equals(await frameReady.get(iframe), "ready");
++        await UIHelper.ensurePresentationUpdate();
++
++        const initialTransform = await entityTransform(iframe);
++        await pan(iframe, 180, 120, 150);
++        await sleepForSeconds(1);
++        assert_3d_matrix_equals(await entityTransform(iframe), initialTransform);
++    }, `Panning outside the <model> in a ${iframe.id} iframe does not rotate it`);
++
++    promise_test(async () => {
++        const initialTransform = await entityTransform(iframe);
++        await pan(iframe, 90, 10, 50);
++        await waitFor(async () => !transformsAreEqual(await entityTransform(iframe), initialTransform), "the entity transform to change");
++    }, `Panning the <model> in a ${iframe.id} iframe rotates it`);
++}
++</script>
++</body>
+diff --git a/LayoutTests/http/tests/security/model-element/resources/model-in-iframe.html b/LayoutTests/http/tests/security/model-element/resources/model-in-iframe.html
+index 4f79fe839477f..5824b6c3d1940 100644
+--- a/LayoutTests/http/tests/security/model-element/resources/model-in-iframe.html
++++ b/LayoutTests/http/tests/security/model-element/resources/model-in-iframe.html
+@@ -1,10 +1,18 @@
+-<model id="model">
++<body style="margin: 0">
++<model id="model" stagemode="orbit" style="display: block; width: 100px; height: 100px">
+     <source src="../../resources/cube.usdz"/>
+ </model>
+ <script>
+-    document.getElementById("model").ready.then(() => {
++    const model = document.getElementById("model");
++    model.ready.then(() => {
+         window.parent.postMessage("ready", "*");
+     }, (error) => {
+         window.parent.postMessage("error: " + error, "*");
+     });
++
++    window.addEventListener("message", (event) => {
++        if (event.data === "getEntityTransform")
++            event.source.postMessage({ entityTransform: model.entityTransform }, "*");
++    });
+ </script>
++</body>
+diff --git a/LayoutTests/model-element/model-process/model-element-determines-if-scroll-gesture-updates-position-information-frames.html b/LayoutTests/model-element/model-process/model-element-determines-if-scroll-gesture-updates-position-information-frames.html
+index 4f9cd31b91f09..3bd0a1374b603 100644
+--- a/LayoutTests/model-element/model-process/model-element-determines-if-scroll-gesture-updates-position-information-frames.html
++++ b/LayoutTests/model-element/model-process/model-element-determines-if-scroll-gesture-updates-position-information-frames.html
+@@ -6,6 +6,7 @@
+     <script src="../../resources/js-test.js"></script>
+     <script src="../../resources/basic-gestures.js"></script>
+     <script src="../../resources/ui-helper.js"></script>
++    <script src="../resources/position-information-test-utils.js"></script>
+     <style>
+         html, body {
+             padding: 0;
+@@ -28,64 +29,6 @@
+     jsTestIsAsync = true;
+     testRunner.dumpAsText();
+ 
+-    async function scroll() {
+-        var fromX = overflow_container.offsetLeft + 50;
+-        var fromY = overflow_container.offsetTop + overflow_container.offsetHeight - 5;
+-        var toX = fromX;
+-        var toY = fromY - 100;
+-        await touchAndDragFromPointToPoint(fromX, fromY, toX, toY);
+-        await liftUpAtPoint(toX, toY);
+-        overflow_container.scrollTop = 0;
+-    }
+-
+-    async function scrollAndCheckIfPositionInformationUpdated(correctValue) {
+-        await scroll();
+-        didWait = await UIHelper.didCallEnsurePositionInformationIsUpToDateSinceLastCheck();
+-        const msg = "didCallEnsurePositionInformationIsUpToDateSinceLastCheck was " + didWait + ", expected " + correctValue;
+-        if (didWait == correctValue)
+-            testPassed(msg);
+-        else
+-            testFailed(msg);
+-    }
+-
+-    function sendMessageToFrame(iframe, action, count = 0) {
+-        return new Promise((resolve) => {
+-            const messageHandler = (event) => {
+-                if (event.data.action === action && event.data.completed) {
+-                    window.removeEventListener('message', messageHandler);
+-                    resolve(event.data);
+-                }
+-            };
+-            window.addEventListener('message', messageHandler);
+-            iframe.contentWindow.postMessage({ action, count }, '*');
+-        });
+-    }
+-
+-    async function addModelsToFrame(iframe, count) {
+-        return await sendMessageToFrame(iframe, 'add', count);
+-    }
+-
+-    async function removeModelsFromFrame(iframe, count) {
+-        return await sendMessageToFrame(iframe, 'remove', count);
+-    }
+-
+-    async function clearModelsInFrame(iframe) {
+-        return await sendMessageToFrame(iframe, 'clear', 0);
+-    }
+-
+-    async function navigateFrameToEmpty(iframe) {
+-        return new Promise((resolve) => {
+-            const messageHandler = (event) => {
+-                if (event.data.action === 'frameLoaded' && event.data.completed) {
+-                    window.removeEventListener('message', messageHandler);
+-                    resolve();
+-                }
+-            };
+-            window.addEventListener('message', messageHandler);
+-            iframe.contentWindow.postMessage({ action: 'navigate' }, '*');
+-        });
+-    }
+-
+     addEventListener("load", async () => {
+         var modelContainer = document.getElementById("model-container");
+ 
+diff --git a/LayoutTests/model-element/model-process/model-element-determines-if-scroll-gesture-updates-position-information.html b/LayoutTests/model-element/model-process/model-element-determines-if-scroll-gesture-updates-position-information.html
+index 4857a71db63af..bc461586414fd 100644
+--- a/LayoutTests/model-element/model-process/model-element-determines-if-scroll-gesture-updates-position-information.html
++++ b/LayoutTests/model-element/model-process/model-element-determines-if-scroll-gesture-updates-position-information.html
+@@ -6,6 +6,7 @@
+     <script src="../../resources/js-test.js"></script>
+     <script src="../../resources/basic-gestures.js"></script>
+     <script src="../../resources/ui-helper.js"></script>
++    <script src="../resources/position-information-test-utils.js"></script>
+     <style>
+         html, body {
+             padding: 0;
+@@ -28,26 +29,6 @@
+     jsTestIsAsync = true;
+     testRunner.dumpAsText();
+ 
+-    async function scroll() {
+-        var fromX = overflow_container.offsetLeft + 50;
+-        var fromY = overflow_container.offsetTop + overflow_container.offsetHeight - 5;
+-        var toX = fromX;
+-        var toY = fromY - 100;
+-        await touchAndDragFromPointToPoint(fromX, fromY, toX, toY);
+-        await liftUpAtPoint(toX, toY);
+-        overflow_container.scrollTop = 0;
+-    }
+-
+-    async function scrollAndCheckIfPositionInformationUpdated(correctValue) {
+-        await scroll();
+-        didWait = await UIHelper.didCallEnsurePositionInformationIsUpToDateSinceLastCheck();
+-        const msg = "didCallEnsurePositionInformationIsUpToDateSinceLastCheck was " + didWait + ", expected " + correctValue;
+-        if (didWait == correctValue)
+-            testPassed(msg);
+-        else
+-            testFailed(msg);
+-    }
+-
+     addEventListener("load", async () => {
+         var didWait;
+         var modelContainer = document.getElementById("model-container");
+diff --git a/LayoutTests/model-element/resources/model-utils.js b/LayoutTests/model-element/resources/model-utils.js
+index 489c2389654cd..8ca7f5182c213 100644
+--- a/LayoutTests/model-element/resources/model-utils.js
++++ b/LayoutTests/model-element/resources/model-utils.js
+@@ -32,6 +32,17 @@ function sleepForSeconds(duration) {
+     });
+ }
+ 
++async function waitFor(predicate, description, timeout = 5000) {
++    const startTime = Date.now();
++
++    while (!await predicate()) {
++        if (Date.now() - startTime > timeout)
++            throw new Error(`Timeout waiting for ${description}`);
++
++        await sleepForSeconds(0.05);
++    }
++}
++
+ const epsilon = 0.001;
+ 
+ const assert_cameras_are_equal = (actualCamera, expectedCamera, description) => {
+diff --git a/LayoutTests/model-element/resources/position-information-test-utils.js b/LayoutTests/model-element/resources/position-information-test-utils.js
+new file mode 100644
+index 0000000000000..dd6422dcb11c3
+--- /dev/null
++++ b/LayoutTests/model-element/resources/position-information-test-utils.js
+@@ -0,0 +1,57 @@
++async function scroll() {
++    var fromX = overflow_container.offsetLeft + 50;
++    var fromY = overflow_container.offsetTop + overflow_container.offsetHeight - 5;
++    var toX = fromX;
++    var toY = fromY - 100;
++    await touchAndDragFromPointToPoint(fromX, fromY, toX, toY);
++    await liftUpAtPoint(toX, toY);
++    overflow_container.scrollTop = 0;
++}
++
++async function scrollAndCheckIfPositionInformationUpdated(correctValue) {
++    await scroll();
++    didWait = await UIHelper.didCallEnsurePositionInformationIsUpToDateSinceLastCheck();
++    const msg = "didCallEnsurePositionInformationIsUpToDateSinceLastCheck was " + didWait + ", expected " + correctValue;
++    if (didWait == correctValue)
++        testPassed(msg);
++    else
++        testFailed(msg);
++}
++
++function sendMessageToFrame(iframe, action, count = 0) {
++    return new Promise((resolve) => {
++        const messageHandler = (event) => {
++            if (event.data.action === action && event.data.completed) {
++                window.removeEventListener('message', messageHandler);
++                resolve(event.data);
++            }
++        };
++        window.addEventListener('message', messageHandler);
++        iframe.contentWindow.postMessage({ action, count }, '*');
++    });
++}
++
++async function addModelsToFrame(iframe, count) {
++    return await sendMessageToFrame(iframe, 'add', count);
++}
++
++async function removeModelsFromFrame(iframe, count) {
++    return await sendMessageToFrame(iframe, 'remove', count);
++}
++
++async function clearModelsInFrame(iframe) {
++    return await sendMessageToFrame(iframe, 'clear', 0);
++}
++
++async function navigateFrameToEmpty(iframe) {
++    return new Promise((resolve) => {
++        const messageHandler = (event) => {
++            if (event.data.action === 'frameLoaded' && event.data.completed) {
++                window.removeEventListener('message', messageHandler);
++                resolve();
++            }
++        };
++        window.addEventListener('message', messageHandler);
++        iframe.contentWindow.postMessage({ action: 'navigate' }, '*');
++    });
++}
+diff --git a/LayoutTests/platform/visionos/TestExpectations b/LayoutTests/platform/visionos/TestExpectations
+index 6122878a1fca9..54cdc269aa5cd 100644
+--- a/LayoutTests/platform/visionos/TestExpectations
++++ b/LayoutTests/platform/visionos/TestExpectations
+@@ -87,6 +87,8 @@ fast/images/spatial-image-controls-rtl.html [ Pass ]
+ http/tests/security/model-element [ Pass ]
+ http/wpt/model-element [ Pass ]
+ http/tests/security/model-element/model-element-crossorigin-allowed-with-all-access-header.html [ Slow ]
++# Stage mode interaction needs HAVE(CORE_RE), which is only available with the internal SDK.
++http/tests/security/model-element/model-element-stage-mode-in-iframes.html [ Skip ]
+ model-element [ Pass ]
+ fast/quirks/model-element-fallback-content-quirk.html [ Pass ]
+ model-element/immersive [ Pass ]
+diff --git a/LayoutTests/spatial-css/resources/spatial-portal-utils.js b/LayoutTests/spatial-css/resources/spatial-portal-utils.js
+index f8755fac2073e..bb3859ba34e33 100644
+--- a/LayoutTests/spatial-css/resources/spatial-portal-utils.js
++++ b/LayoutTests/spatial-css/resources/spatial-portal-utils.js
+@@ -59,17 +59,6 @@ const resolvedTransformForPortal = async (test, asset, portalTransform, portalOp
+     return await waitForPortalTransform(portal, portalTransformIsResolved, `portal-transform: ${portalTransform ?? "auto"}`);
+ };
+ 
+-async function waitFor(predicate, description, timeout = 5000) {
+-    const startTime = Date.now();
+-
+-    while (!predicate()) {
+-        if (Date.now() - startTime > timeout)
+-            throw new Error(`Timeout waiting for ${description}`);
+-
+-        await sleepForSeconds(0.05);
+-    }
+-}
+-
+ async function waitForPortalTransform(portal, predicate, description, timeout = 5000) {
+     const startTime = Date.now();
+ 
+diff --git a/LayoutTests/spatial-css/spatial-portal-determines-if-scroll-gesture-updates-position-information.html b/LayoutTests/spatial-css/spatial-portal-determines-if-scroll-gesture-updates-position-information.html
+index f5abd4a916ed0..eb669c9b42adb 100644
+--- a/LayoutTests/spatial-css/spatial-portal-determines-if-scroll-gesture-updates-position-information.html
++++ b/LayoutTests/spatial-css/spatial-portal-determines-if-scroll-gesture-updates-position-information.html
+@@ -6,6 +6,7 @@
+     <script src="../resources/js-test.js"></script>
+     <script src="../resources/basic-gestures.js"></script>
+     <script src="../resources/ui-helper.js"></script>
++    <script src="../model-element/resources/position-information-test-utils.js"></script>
+     <style>
+         html, body {
+             padding: 0;
+@@ -35,26 +36,6 @@
+     jsTestIsAsync = true;
+     testRunner.dumpAsText();
+ 
+-    async function scroll() {
+-        var fromX = overflow_container.offsetLeft + 50;
+-        var fromY = overflow_container.offsetTop + overflow_container.offsetHeight - 5;
+-        var toX = fromX;
+-        var toY = fromY - 100;
+-        await touchAndDragFromPointToPoint(fromX, fromY, toX, toY);
+-        await liftUpAtPoint(toX, toY);
+-        overflow_container.scrollTop = 0;
+-    }
+-
+-    async function scrollAndCheckIfPositionInformationUpdated(correctValue) {
+-        await scroll();
+-        didWait = await UIHelper.didCallEnsurePositionInformationIsUpToDateSinceLastCheck();
+-        const msg = "didCallEnsurePositionInformationIsUpToDateSinceLastCheck was " + didWait + ", expected " + correctValue;
+-        if (didWait == correctValue)
+-            testPassed(msg);
+-        else
+-            testFailed(msg);
+-    }
+-
+     addEventListener("load", async () => {
+         var didWait;
+         var portalContainer = document.getElementById("portal-container");
+diff --git a/Source/WebCore/Headers.cmake b/Source/WebCore/Headers.cmake
+index 67e69b221f252..4237051c1d3cc 100644
+--- a/Source/WebCore/Headers.cmake
++++ b/Source/WebCore/Headers.cmake
+@@ -1958,6 +1958,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
+     page/ImageAnalysisQueue.h
+     page/ImmediateActionStage.h
+     page/InteractionRegion.h
++    page/InteractiveModelElementHitTestResult.h
+     page/IntersectionObserverMarginBox.h
+     page/IsLoggedIn.h
+     page/LayoutMilestone.h
+diff --git a/Source/WebCore/WebCore.xcodeproj/project.pbxproj b/Source/WebCore/WebCore.xcodeproj/project.pbxproj
+index 9c1b79429b9f3..bf370a3b00927 100644
+--- a/Source/WebCore/WebCore.xcodeproj/project.pbxproj
++++ b/Source/WebCore/WebCore.xcodeproj/project.pbxproj
+@@ -1101,6 +1101,7 @@
+ 		2DABFA7F2B216C68001C33D7 /* DynamicContentScalingDisplayList.h in Headers */ = {isa = PBXBuildFile; fileRef = 2DABFA7E2B216C68001C33D7 /* DynamicContentScalingDisplayList.h */; settings = {ATTRIBUTES = (Private, ); }; };
+ 		2DAF343D1EA7E0F100382CD3 /* StyleEnvironmentVariables.h in Headers */ = {isa = PBXBuildFile; fileRef = 2DAF343B1EA7E0F100382CD3 /* StyleEnvironmentVariables.h */; };
+ 		2DC05CA827D80956004ED403 /* InteractionRegion.h in Headers */ = {isa = PBXBuildFile; fileRef = 2DC05CA327D7F6B5004ED403 /* InteractionRegion.h */; settings = {ATTRIBUTES = (Private, ); }; };
++		3CC9203C865C482C84C3052E /* InteractiveModelElementHitTestResult.h in Headers */ = {isa = PBXBuildFile; fileRef = 93932439AF1F469FBA4EB0CD /* InteractiveModelElementHitTestResult.h */; settings = {ATTRIBUTES = (Private, ); }; };
+ 		2DC8D39825F2FE9700CFCBAB /* Model.h in Headers */ = {isa = PBXBuildFile; fileRef = 2DC8D39725F2FE9400CFCBAB /* Model.h */; settings = {ATTRIBUTES = (Private, ); }; };
+ 		2DD5A7271EBEE47D009BA597 /* CompositionUnderline.h in Headers */ = {isa = PBXBuildFile; fileRef = 2DD5A7261EBEE47D009BA597 /* CompositionUnderline.h */; settings = {ATTRIBUTES = (Private, ); }; };
+ 		2DD797E82ABD17A200EAB71A /* DynamicContentScalingTypes.h in Headers */ = {isa = PBXBuildFile; fileRef = 2DD797E72ABD17A200EAB71A /* DynamicContentScalingTypes.h */; settings = {ATTRIBUTES = (Private, ); }; };
+@@ -10431,6 +10432,7 @@
+ 		2DAF343A1EA7E0F100382CD3 /* StyleEnvironmentVariables.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = StyleEnvironmentVariables.cpp; sourceTree = "<group>"; };
+ 		2DAF343B1EA7E0F100382CD3 /* StyleEnvironmentVariables.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = StyleEnvironmentVariables.h; sourceTree = "<group>"; };
+ 		2DC05CA327D7F6B5004ED403 /* InteractionRegion.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = InteractionRegion.h; sourceTree = "<group>"; };
++		93932439AF1F469FBA4EB0CD /* InteractiveModelElementHitTestResult.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = InteractiveModelElementHitTestResult.h; sourceTree = "<group>"; };
+ 		2DC05CA727D80217004ED403 /* InteractionRegion.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = InteractionRegion.cpp; sourceTree = "<group>"; };
+ 		2DC8D39625F2FE9300CFCBAB /* Model.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Model.cpp; sourceTree = "<group>"; };
+ 		2DC8D39725F2FE9400CFCBAB /* Model.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Model.h; sourceTree = "<group>"; };
+@@ -31235,6 +31237,7 @@
+ 				077FD1B12CC82C2100C5D9E0 /* IntelligenceTextEffectsSupport.h */,
+ 				2DC05CA727D80217004ED403 /* InteractionRegion.cpp */,
+ 				2DC05CA327D7F6B5004ED403 /* InteractionRegion.h */,
++				93932439AF1F469FBA4EB0CD /* InteractiveModelElementHitTestResult.h */,
+ 				0F4710D51DB6FE22002DCEC3 /* IntersectionObserver.cpp */,
+ 				0F4710D61DB6FE22002DCEC3 /* IntersectionObserver.h */,
+ 				0F4710D71DB6FE22002DCEC3 /* IntersectionObserver.idl */,
+@@ -46580,6 +46583,7 @@
+ 				2D550A1429C30F3F00BD0C1F /* IntDegrees.h in Headers */,
+ 				077FD1B32CC82C5D00C5D9E0 /* IntelligenceTextEffectsSupport.h in Headers */,
+ 				2DC05CA827D80956004ED403 /* InteractionRegion.h in Headers */,
++				3CC9203C865C482C84C3052E /* InteractiveModelElementHitTestResult.h in Headers */,
+ 				0F4710DC1DB6FE22002DCEC3 /* IntersectionObserver.h in Headers */,
+ 				0F8B45721DC3FBA300443C3F /* IntersectionObserverCallback.h in Headers */,
+ 				0F4710DF1DB6FE22002DCEC3 /* IntersectionObserverEntry.h in Headers */,
+diff --git a/Source/WebCore/page/EventHandler.h b/Source/WebCore/page/EventHandler.h
+index b4ebbf0590b48..75da62d97b36d 100644
+--- a/Source/WebCore/page/EventHandler.h
++++ b/Source/WebCore/page/EventHandler.h
+@@ -153,6 +153,7 @@ enum class DragEventHandled : bool;
+ 
+ using FrameIdentifier = ObjectIdentifier<FrameIdentifierType>;
+ using DragEventTargetData = Variant<DragEventHandled, RemoteUserInputEventData>;
++using InteractiveModelElementHitTestResult = Variant<std::optional<NodeIdentifier>, RemoteUserInputEventData>;
+ 
+ class EventHandler final : public CanMakeCheckedPtr<EventHandler> {
+     WTF_MAKE_TZONE_ALLOCATED(EventHandler);
+@@ -396,7 +397,7 @@ class EventHandler final : public CanMakeCheckedPtr<EventHandler> {
+     NODELETE static Widget* widgetForEventTarget(Element* eventTarget);
+ 
+ #if ENABLE(MODEL_ELEMENT_STAGE_MODE_INTERACTION)
+-    WEBCORE_EXPORT std::optional<NodeIdentifier> requestInteractiveModelElementAtPoint(const IntPoint& clientPosition);
++    WEBCORE_EXPORT InteractiveModelElementHitTestResult requestInteractiveModelElementAtPoint(const IntPoint& clientPosition, const IntPoint& interactionLocation);
+     WEBCORE_EXPORT void stageModeSessionDidBegin(NodeIdentifier, const TransformationMatrix&);
+     WEBCORE_EXPORT void stageModeSessionDidUpdate(std::optional<NodeIdentifier>, const TransformationMatrix&);
+     WEBCORE_EXPORT void stageModeSessionDidEnd(std::optional<NodeIdentifier>);
+diff --git a/Source/WebCore/page/InteractiveModelElementHitTestResult.h b/Source/WebCore/page/InteractiveModelElementHitTestResult.h
+new file mode 100644
+index 0000000000000..76e70c53a9002
+--- /dev/null
++++ b/Source/WebCore/page/InteractiveModelElementHitTestResult.h
+@@ -0,0 +1,36 @@
++/*
++ * Copyright (C) 2026 Apple Inc. All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE INC. ``AS IS'' AND ANY
++ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL APPLE INC. OR
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
++ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
++ * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#include <WebCore/NodeIdentifier.h>
++
++namespace WebCore {
++
++struct RemoteUserInputEventData;
++
++using InteractiveModelElementHitTestResult = Variant<std::optional<NodeIdentifier>, RemoteUserInputEventData>;
++
++}
+diff --git a/Source/WebCore/page/ios/EventHandlerIOS.mm b/Source/WebCore/page/ios/EventHandlerIOS.mm
+index 99228e57593cf..e2bcf98825a64 100644
+--- a/Source/WebCore/page/ios/EventHandlerIOS.mm
++++ b/Source/WebCore/page/ios/EventHandlerIOS.mm
+@@ -56,6 +56,7 @@
+ #import "RemoteFrame.h"
+ #import "RemoteFrameGeometryTransformer.h"
+ #import "RemoteFrameView.h"
++#import "RemoteUserInputEventData.h"
+ #import "RenderObjectInlines.h"
+ #import "RenderWidgetInlines.h"
+ #import "ScrollingCoordinatorTypes.h"
+@@ -672,7 +673,7 @@ static IntPoint adjustAutoscrollDestinationForInsetEdges(IntPoint autoscrollPoin
+ }
+ 
+ #if ENABLE(MODEL_ELEMENT_STAGE_MODE_INTERACTION)
+-std::optional<NodeIdentifier> EventHandler::requestInteractiveModelElementAtPoint(const IntPoint& clientPosition)
++InteractiveModelElementHitTestResult EventHandler::requestInteractiveModelElementAtPoint(const IntPoint& clientPosition, const IntPoint& interactionLocation)
+ {
+     Ref frame = m_frame.get();
+ 
+@@ -695,18 +696,22 @@ static IntPoint adjustAutoscrollDestinationForInsetEdges(IntPoint autoscrollPoin
+     auto documentPoint = frameView->windowToContents(syntheticMousePressEvent.position());
+     auto hitTestedMouseEvent = document->prepareMouseEvent(hitType, LayoutPoint { documentPoint }, syntheticMousePressEvent);
+ 
+-    if (RefPtr subframe = dynamicDowncast<LocalFrame>(subframeForHitTestResult(hitTestedMouseEvent))) {
+-        if (std::optional<NodeIdentifier> nodeID = subframe->eventHandler().requestInteractiveModelElementAtPoint(adjustedClientPosition))
+-            return nodeID;
++    RefPtr subframe = subframeForHitTestResult(hitTestedMouseEvent);
++    if (RefPtr remoteSubframe = dynamicDowncast<RemoteFrame>(subframe)) {
++        if (auto remoteUserInputEventData = userInputEventDataForRemoteFrame(remoteSubframe.get(), hitTestedMouseEvent.hitTestResult().doublePointInInnerNodeFrame()))
++            return *remoteUserInputEventData;
+     }
+ 
++    if (RefPtr localSubframe = dynamicDowncast<LocalFrame>(subframe))
++        return localSubframe->eventHandler().requestInteractiveModelElementAtPoint(adjustedClientPosition, interactionLocation);
++
+     RefPtr targetElement = hitTestedMouseEvent.hitTestResult().targetElement();
+ 
+ #if ENABLE(SPATIAL_PORTAL)
+     if (CheckedPtr controller = SpatialPortalController::interactiveControllerForHitTestedElement(targetElement.get())) {
+         if (RefPtr portalElement = controller->portalElement()) {
+             auto transform = TransformationMatrix::identity;
+-            transform.translate(clientPosition.x(), clientPosition.y());
++            transform.translate(interactionLocation.x(), interactionLocation.y());
+ 
+             controller->beginStageModeTransform(transform);
+             return portalElement->nodeIdentifier();
+@@ -721,7 +726,7 @@ static IntPoint adjustAutoscrollDestinationForInsetEdges(IntPoint autoscrollPoin
+                 return std::nullopt;
+ #endif
+             auto transform = TransformationMatrix::identity;
+-            transform.translate(clientPosition.x(), clientPosition.y());
++            transform.translate(interactionLocation.x(), interactionLocation.y());
+ 
+             modelElement->beginStageModeTransform(transform);
+             return modelElement->nodeIdentifier();
+diff --git a/Source/WebKit/Scripts/webkit/messages.py b/Source/WebKit/Scripts/webkit/messages.py
+index 8acfd6de470b8..2ed1ec9e97981 100644
+--- a/Source/WebKit/Scripts/webkit/messages.py
++++ b/Source/WebKit/Scripts/webkit/messages.py
+@@ -684,6 +684,7 @@ def types_that_cannot_be_forward_declared():
+         'WebCore::HostingContext',
+         'WebCore::IDBKeyPath',
+         'WebCore::IntDegrees',
++        'WebCore::InteractiveModelElementHitTestResult',
+         'WebCore::IndexIDToIndexKeyMap',
+         'WebCore::JSHandleIdentifier',
+         'WebCore::MediaAccessDenialReason',
+@@ -1638,6 +1639,7 @@ def headers_for_type(type, for_implementation_file=False):
+         'WebCore::InspectorFrontendClientAppearance': ['<WebCore/InspectorFrontendClient.h>'],
+         'WebCore::InspectorFrontendClientSaveData': ['<WebCore/InspectorFrontendClient.h>'],
+         'WebCore::InspectorOverlayHighlight': ['<WebCore/InspectorOverlay.h>'],
++        'WebCore::InteractiveModelElementHitTestResult': ['<WebCore/InteractiveModelElementHitTestResult.h>'],
+         'WebCore::IsLoggedIn': ['<WebCore/IsLoggedIn.h>'],
+         'WebCore::IDBResourceObjectIdentifier': ['<WebCore/IDBResourceIdentifier.h>'],
+         'WebCore::ISOWebVTTCue': ['<WebCore/ISOVTTCue.h>'],
+diff --git a/Source/WebKit/UIProcess/Model/PortalPresentationManagerProxy.mm b/Source/WebKit/UIProcess/Model/PortalPresentationManagerProxy.mm
+index a99430f892426..36f81a3ab65d2 100644
+--- a/Source/WebKit/UIProcess/Model/PortalPresentationManagerProxy.mm
++++ b/Source/WebKit/UIProcess/Model/PortalPresentationManagerProxy.mm
+@@ -219,19 +219,19 @@
+             page->updateVolumetricSceneSize(nodeID, volumeSizeInMeters);
+ 
+         [sceneController installInputSurfaceWithBegan:makeBlockPtr([weakThis, nodeID](CGPoint location) {
+-            if (RefPtr protectedThis = weakThis.get()) {
+-                if (RefPtr page = protectedThis->m_page.get())
+-                    page->stageModeSessionDidBegin(nodeID, stageModeTransformForLocation(location));
++            if (RefPtr protectedThis = weakThis) {
++                if (RefPtr page = protectedThis->m_page)
++                    page->stageModeSessionDidBegin(std::nullopt, nodeID, stageModeTransformForLocation(location));
+             }
+         }).get() changed:makeBlockPtr([weakThis, nodeID](CGPoint location) {
+-            if (RefPtr protectedThis = weakThis.get()) {
+-                if (RefPtr page = protectedThis->m_page.get())
+-                    page->stageModeSessionDidUpdate(nodeID, stageModeTransformForLocation(location));
++            if (RefPtr protectedThis = weakThis) {
++                if (RefPtr page = protectedThis->m_page)
++                    page->stageModeSessionDidUpdate(std::nullopt, nodeID, stageModeTransformForLocation(location));
+             }
+         }).get() ended:makeBlockPtr([weakThis, nodeID] {
+-            if (RefPtr protectedThis = weakThis.get()) {
+-                if (RefPtr page = protectedThis->m_page.get())
+-                    page->stageModeSessionDidEnd(nodeID);
++            if (RefPtr protectedThis = weakThis) {
++                if (RefPtr page = protectedThis->m_page)
++                    page->stageModeSessionDidEnd(std::nullopt, nodeID);
+             }
+         }).get()];
+ 
+diff --git a/Source/WebKit/UIProcess/Model/StageModeInteractionState.h b/Source/WebKit/UIProcess/Model/StageModeInteractionState.h
+index e8a8959cc0e3a..7a8398d62dc2b 100644
+--- a/Source/WebKit/UIProcess/Model/StageModeInteractionState.h
++++ b/Source/WebKit/UIProcess/Model/StageModeInteractionState.h
+@@ -30,6 +30,8 @@
+ #import <simd/simd.h>
+ 
+ namespace WebCore {
++struct FrameIdentifierType;
++using FrameIdentifier = ObjectIdentifier<FrameIdentifierType>;
+ struct NodeIdentifierType;
+ using NodeIdentifier = ObjectIdentifier<NodeIdentifierType>;
+ }
+@@ -43,6 +45,7 @@ struct StageModeSession {
+     bool isPreparingForInteraction { true };
+     simd_float4x4 transform { matrix_identity_float4x4 };
+     std::optional<WebCore::NodeIdentifier> nodeID;
++    std::optional<WebCore::FrameIdentifier> frameID;
+ };
+ } // namespace WebKit
+ 
+diff --git a/Source/WebKit/UIProcess/PageClient.h b/Source/WebKit/UIProcess/PageClient.h
+index d9ad687b43c46..2712c92f7419a 100644
+--- a/Source/WebKit/UIProcess/PageClient.h
++++ b/Source/WebKit/UIProcess/PageClient.h
+@@ -789,7 +789,7 @@ class PageClient : public CanMakeWeakPtr<PageClient> {
+ #endif
+ 
+ #if ENABLE(MODEL_PROCESS)
+-    virtual void didReceiveInteractiveModelElement(std::optional<WebCore::NodeIdentifier>) = 0;
++    virtual void didReceiveInteractiveModelElement(std::optional<WebCore::FrameIdentifier>, std::optional<WebCore::NodeIdentifier>) = 0;
+ #endif
+ 
+     virtual void requestDOMPasteAccess(WebCore::DOMPasteAccessCategory, WebCore::DOMPasteRequiresInteraction, WebCore::FrameIdentifier, const WebCore::IntRect& elementRect, const String& originIdentifier, CompletionHandler<void(WebCore::DOMPasteAccessResponse)>&&) = 0;
+diff --git a/Source/WebKit/UIProcess/RemotePageProxy.cpp b/Source/WebKit/UIProcess/RemotePageProxy.cpp
+index 09f4b354a42c7..56125739e235d 100644
+--- a/Source/WebKit/UIProcess/RemotePageProxy.cpp
++++ b/Source/WebKit/UIProcess/RemotePageProxy.cpp
+@@ -291,6 +291,12 @@ void RemotePageProxy::didReceiveMessage(IPC::Connection& connection, IPC::Decode
+         IPC::handleMessage<Messages::WebPageProxy::SetCanShortCircuitHorizontalWheelEvents>(connection, decoder, this, &RemotePageProxy::setCanShortCircuitHorizontalWheelEvents);
+         return;
+     }
++#if ENABLE(MODEL_PROCESS)
++    if (decoder.messageName() == Messages::WebPageProxy::SetHasModelElement::name()) {
++        IPC::handleMessage<Messages::WebPageProxy::SetHasModelElement>(connection, decoder, this, &RemotePageProxy::setHasModelElement);
++        return;
++    }
++#endif
+ #if HAVE(VISIBILITY_PROPAGATION_VIEW)
+     if (decoder.messageName() == Messages::WebPageProxy::DidCreateContextInWebProcessForVisibilityPropagation::name()) {
+         IPC::handleMessage<Messages::WebPageProxy::DidCreateContextInWebProcessForVisibilityPropagation>(connection, decoder, this, &RemotePageProxy::didCreateContextInWebProcessForVisibilityPropagation);
+diff --git a/Source/WebKit/UIProcess/RemotePageProxy.h b/Source/WebKit/UIProcess/RemotePageProxy.h
+index 69b4013342658..153ad9aa28fbb 100644
+--- a/Source/WebKit/UIProcess/RemotePageProxy.h
++++ b/Source/WebKit/UIProcess/RemotePageProxy.h
+@@ -126,6 +126,9 @@ class RemotePageProxy : public IPC::MessageReceiver, public RefCounted<RemotePag
+ 
+     bool hasNetworkRequestsInProgress() const { return m_hasNetworkRequestsInProgress; }
+     bool canShortCircuitHorizontalWheelEvents() const { return m_canShortCircuitHorizontalWheelEvents; }
++#if ENABLE(MODEL_PROCESS)
++    bool hasModelElement() const { return m_hasModelElement; }
++#endif
+ 
+     void disconnect(ShouldSendCloseMessage = ShouldSendCloseMessage::Yes);
+ 
+@@ -151,6 +154,9 @@ class RemotePageProxy : public IPC::MessageReceiver, public RefCounted<RemotePag
+ 
+     void setNetworkRequestsInProgress(bool);
+     void setCanShortCircuitHorizontalWheelEvents(bool);
++#if ENABLE(MODEL_PROCESS)
++    void setHasModelElement(bool hasModelElement) { m_hasModelElement = hasModelElement; }
++#endif
+ 
+     const WebCore::PageIdentifier m_webPageID;
+     const Ref<WebProcessProxy> m_process;
+@@ -183,6 +189,9 @@ class RemotePageProxy : public IPC::MessageReceiver, public RefCounted<RemotePag
+ #endif
+     bool m_hasNetworkRequestsInProgress { false };
+     bool m_canShortCircuitHorizontalWheelEvents { true };
++#if ENABLE(MODEL_PROCESS)
++    bool m_hasModelElement { false };
++#endif
+ #if ASSERT_ENABLED
+     bool m_disconnected { false };
+ #endif
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
+index 432a7d547e651..9863f3834a80a 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.cpp
++++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
+@@ -267,6 +267,7 @@
+ #include <WebCore/GlobalFrameIdentifier.h>
+ #include <WebCore/GlobalWindowIdentifier.h>
+ #include <WebCore/ImageBuffer.h>
++#include <WebCore/InteractiveModelElementHitTestResult.h>
+ #include <WebCore/LegacySchemeRegistry.h>
+ #include <WebCore/LinkDecorationFilteringData.h>
+ #include <WebCore/LocalDOMWindow.h>
+@@ -4864,22 +4865,58 @@ void WebPageProxy::modelDragEnded(const WebCore::NodeIdentifier nodeIdentifier)
+ #if ENABLE(MODEL_PROCESS)
+ void WebPageProxy::requestInteractiveModelElementAtPoint(const IntPoint clientPosition)
+ {
+-    send(Messages::WebPage::RequestInteractiveModelElementAtPoint(clientPosition));
++    requestInteractiveModelElementAtPointInFrame(std::nullopt, clientPosition, clientPosition);
+ }
+ 
+-void WebPageProxy::stageModeSessionDidBegin(NodeIdentifier nodeID, const TransformationMatrix& transform)
++bool WebPageProxy::isValidStageModeFrame(std::optional<FrameIdentifier> frameID) const
+ {
+-    send(Messages::WebPage::StageModeSessionDidBegin(nodeID, transform));
++    if (!frameID)
++        return true;
++
++    RefPtr frame = WebFrameProxy::webFrame(*frameID);
++    return frame && frame->page() == this;
++}
++
++void WebPageProxy::requestInteractiveModelElementAtPointInFrame(std::optional<FrameIdentifier> frameID, IntPoint clientPosition, IntPoint interactionLocation)
++{
++    if (!hasRunningProcess() || !isValidStageModeFrame(frameID))
++        return;
++
++    sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::RequestInteractiveModelElementAtPoint(frameID, clientPosition, interactionLocation), [weakThis = WeakPtr { *this }, frameID, interactionLocation](InteractiveModelElementHitTestResult&& result) {
++        RefPtr protectedThis = weakThis;
++        if (!protectedThis)
++            return;
++
++        WTF::switchOn(result, [&](std::optional<NodeIdentifier> nodeID) {
++            protectedThis->didReceiveInteractiveModelElement(frameID, nodeID);
++        }, [&](const RemoteUserInputEventData& remoteUserInputEventData) {
++            protectedThis->requestInteractiveModelElementAtPointInFrame(remoteUserInputEventData.targetFrameID, roundedIntPoint(remoteUserInputEventData.transformedPoint), interactionLocation);
++        });
++    });
+ }
+ 
+-void WebPageProxy::stageModeSessionDidUpdate(std::optional<NodeIdentifier> nodeID, const TransformationMatrix& transform)
++void WebPageProxy::stageModeSessionDidBegin(std::optional<FrameIdentifier> frameID, NodeIdentifier nodeID, const TransformationMatrix& transform)
+ {
+-    send(Messages::WebPage::StageModeSessionDidUpdate(nodeID, transform));
++    if (!isValidStageModeFrame(frameID))
++        return;
++
++    sendToProcessContainingFrame(frameID, Messages::WebPage::StageModeSessionDidBegin(frameID, nodeID, transform));
++}
++
++void WebPageProxy::stageModeSessionDidUpdate(std::optional<FrameIdentifier> frameID, std::optional<NodeIdentifier> nodeID, const TransformationMatrix& transform)
++{
++    if (!isValidStageModeFrame(frameID))
++        return;
++
++    sendToProcessContainingFrame(frameID, Messages::WebPage::StageModeSessionDidUpdate(frameID, nodeID, transform));
+ }
+ 
+-void WebPageProxy::stageModeSessionDidEnd(std::optional<NodeIdentifier> nodeID)
++void WebPageProxy::stageModeSessionDidEnd(std::optional<FrameIdentifier> frameID, std::optional<NodeIdentifier> nodeID)
+ {
+-    send(Messages::WebPage::StageModeSessionDidEnd(nodeID));
++    if (!isValidStageModeFrame(frameID))
++        return;
++
++    sendToProcessContainingFrame(frameID, Messages::WebPage::StageModeSessionDidEnd(frameID, nodeID));
+ }
+ #endif
+ 
+@@ -13356,9 +13393,18 @@ void WebPageProxy::setHasActiveAnimatedScrollsForAsyncScrolling(DisplayLinkObser
+ #endif
+ 
+ #if ENABLE(MODEL_PROCESS)
++bool WebPageProxy::hasModelElement() const
++{
++    bool hasModelElement = m_hasModelElementForMainFrameProcess;
++    protect(browsingContextGroup())->forEachRemotePage(*this, [&](auto& remotePageProxy) {
++        hasModelElement |= remotePageProxy.hasModelElement();
++    });
++    return hasModelElement;
++}
++
+ void WebPageProxy::setHasModelElement(bool hasModelElement)
+ {
+-    m_hasModelElement = hasModelElement;
++    m_hasModelElementForMainFrameProcess = hasModelElement;
+ }
+ #endif
+ 
+@@ -16269,7 +16315,7 @@ void WebPageProxy::resetStateAfterProcessExited(ProcessTerminationReason termina
+     protect(legacyMainFrameProcess())->processTerminated();
+ 
+ #if ENABLE(MODEL_PROCESS)
+-    m_hasModelElement = false;
++    m_hasModelElementForMainFrameProcess = false;
+ #endif
+ }
+ 
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.h b/Source/WebKit/UIProcess/WebPageProxy.h
+index afc80fe282d2e..ddffea9b83a17 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.h
++++ b/Source/WebKit/UIProcess/WebPageProxy.h
+@@ -1196,7 +1196,7 @@ class WebPageProxy final : public API::ObjectImpl<API::Object::Type::Page>, publ
+ #endif
+ 
+ #if ENABLE(MODEL_PROCESS)
+-    bool hasModelElement() const { return m_hasModelElement; }
++    bool hasModelElement() const;
+     void setHasModelElement(bool);
+ #endif
+ 
+@@ -1418,10 +1418,10 @@ class WebPageProxy final : public API::ObjectImpl<API::Object::Type::Page>, publ
+ 
+ #if ENABLE(MODEL_PROCESS)
+     void requestInteractiveModelElementAtPoint(WebCore::IntPoint);
+-    void didReceiveInteractiveModelElement(std::optional<WebCore::NodeIdentifier>);
+-    void stageModeSessionDidBegin(WebCore::NodeIdentifier, const WebCore::TransformationMatrix&);
+-    void stageModeSessionDidUpdate(std::optional<WebCore::NodeIdentifier>, const WebCore::TransformationMatrix&);
+-    void stageModeSessionDidEnd(std::optional<WebCore::NodeIdentifier>);
++    void didReceiveInteractiveModelElement(std::optional<WebCore::FrameIdentifier>, std::optional<WebCore::NodeIdentifier>);
++    void stageModeSessionDidBegin(std::optional<WebCore::FrameIdentifier>, WebCore::NodeIdentifier, const WebCore::TransformationMatrix&);
++    void stageModeSessionDidUpdate(std::optional<WebCore::FrameIdentifier>, std::optional<WebCore::NodeIdentifier>, const WebCore::TransformationMatrix&);
++    void stageModeSessionDidEnd(std::optional<WebCore::FrameIdentifier>, std::optional<WebCore::NodeIdentifier>);
+ #endif
+ 
+ #if PLATFORM(COCOA)
+@@ -3289,6 +3289,11 @@ class WebPageProxy final : public API::ObjectImpl<API::Object::Type::Page>, publ
+     void dragEndedInFrame(const std::optional<WebCore::FrameIdentifier>&, const WebCore::IntPoint& clientPosition, const WebCore::IntPoint& globalPosition, OptionSet<WebCore::DragOperation>, CompletionHandler<void(std::optional<WebCore::FrameIdentifier>)>&&);
+ #endif
+ 
++#if ENABLE(MODEL_PROCESS)
++    bool isValidStageModeFrame(std::optional<WebCore::FrameIdentifier>) const;
++    void requestInteractiveModelElementAtPointInFrame(std::optional<WebCore::FrameIdentifier>, WebCore::IntPoint clientPosition, WebCore::IntPoint interactionLocation);
++#endif
++
+     bool canCreateFrame(WebCore::FrameIdentifier) const;
+     Ref<WebPageProxy> downloadOriginatingPage(const API::Navigation*);
+     Ref<WebPageProxy> navigationOriginatingPage(const FrameInfoData&);
+@@ -4312,7 +4317,7 @@ class WebPageProxy final : public API::ObjectImpl<API::Object::Type::Page>, publ
+     bool m_registeredForFullSpeedUpdates { false };
+ 
+ #if ENABLE(MODEL_PROCESS)
+-    bool m_hasModelElement { false };
++    bool m_hasModelElementForMainFrameProcess { false };
+ #endif
+ 
+     bool m_shouldSuppressAppLinksInNextNavigationPolicyDecision { false };
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.messages.in b/Source/WebKit/UIProcess/WebPageProxy.messages.in
+index fb1c9370fa50a..9025f5ba7c03f 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.messages.in
++++ b/Source/WebKit/UIProcess/WebPageProxy.messages.in
+@@ -367,10 +367,6 @@ messages -> WebPageProxy {
+     DidReceiveEditDragSnapshot(RefPtr<WebCore::TextIndicator> textIndicator)
+ #endif
+ 
+-#if ENABLE(MODEL_PROCESS)
+-    DidReceiveInteractiveModelElement(std::optional<WebCore::NodeIdentifier> nodeID)
+-#endif
+-
+ #if ENABLE(CONNECTED_VOLUMETRIC_SCENE)
+     [EnabledBy=SpatialPortalEnabled] PresentVolumetricScene(WebCore::NodeIdentifier nodeID, struct WebKit::VolumetricSceneContentContext contentContext) -> (bool success)
+     [EnabledBy=SpatialPortalEnabled] ReconnectVolumetricSceneToContentContext(WebCore::NodeIdentifier nodeID, struct WebKit::VolumetricSceneContentContext contentContext)
+diff --git a/Source/WebKit/UIProcess/ios/PageClientImplIOS.h b/Source/WebKit/UIProcess/ios/PageClientImplIOS.h
+index f2581028d9dd1..0b5501c7bdfa4 100644
+--- a/Source/WebKit/UIProcess/ios/PageClientImplIOS.h
++++ b/Source/WebKit/UIProcess/ios/PageClientImplIOS.h
+@@ -97,7 +97,7 @@ class PageClientImpl final : public PageClientImplCocoa
+ #endif // ENABLE(GPU_PROCESS)
+ #if ENABLE(MODEL_PROCESS)
+     void didCreateContextInModelProcessForVisibilityPropagation(LayerHostingContextID) override;
+-    void didReceiveInteractiveModelElement(std::optional<WebCore::NodeIdentifier>) override;
++    void didReceiveInteractiveModelElement(std::optional<WebCore::FrameIdentifier>, std::optional<WebCore::NodeIdentifier>) override;
+ #endif // ENABLE(MODEL_PROCESS)
+     RetainPtr<UIView> createVisibilityPropagationView() override;
+     void removeVisibilityPropagationView(UIView *) override;
+diff --git a/Source/WebKit/UIProcess/ios/PageClientImplIOS.mm b/Source/WebKit/UIProcess/ios/PageClientImplIOS.mm
+index d7fffe93ec63f..e6d201961821f 100644
+--- a/Source/WebKit/UIProcess/ios/PageClientImplIOS.mm
++++ b/Source/WebKit/UIProcess/ios/PageClientImplIOS.mm
+@@ -304,9 +304,9 @@ - (BOOL)_isHostedInAnotherProcess;
+     [m_contentView _modelProcessDidCreateContextForVisibilityPropagation];
+ }
+ 
+-void PageClientImpl::didReceiveInteractiveModelElement(std::optional<WebCore::NodeIdentifier> nodeID)
++void PageClientImpl::didReceiveInteractiveModelElement(std::optional<WebCore::FrameIdentifier> frameID, std::optional<WebCore::NodeIdentifier> nodeID)
+ {
+-    [m_contentView didReceiveInteractiveModelElement:nodeID];
++    [m_contentView didReceiveInteractiveModelElement:nodeID frameID:frameID];
+ }
+ #endif // ENABLE(MODEL_PROCESS)
+ 
+diff --git a/Source/WebKit/UIProcess/ios/WKContentViewInteraction.h b/Source/WebKit/UIProcess/ios/WKContentViewInteraction.h
+index 2e3ce4d45ee7f..f60ef0c4083b8 100644
+--- a/Source/WebKit/UIProcess/ios/WKContentViewInteraction.h
++++ b/Source/WebKit/UIProcess/ios/WKContentViewInteraction.h
+@@ -927,7 +927,7 @@ FOR_EACH_PRIVATE_WKCONTENTVIEW_ACTION(DECLARE_WKCONTENTVIEW_ACTION_FOR_WEB_VIEW)
+ - (void)modelInteractionPanGestureDidBeginAtPoint:(CGPoint)inputPoint;
+ - (void)modelInteractionPanGestureDidUpdateWithPoint:(CGPoint)inputPoint;
+ - (void)modelInteractionPanGestureDidEnd;
+-- (void)didReceiveInteractiveModelElement:(std::optional<WebCore::NodeIdentifier>)nodeID;
++- (void)didReceiveInteractiveModelElement:(std::optional<WebCore::NodeIdentifier>)nodeID frameID:(std::optional<WebCore::FrameIdentifier>)frameID;
+ #endif
+ 
+ - (void)reloadContextViewForPresentedListViewController;
+diff --git a/Source/WebKit/UIProcess/ios/WKContentViewInteraction.mm b/Source/WebKit/UIProcess/ios/WKContentViewInteraction.mm
+index 88085443bfd29..d32029b5e9dc2 100644
+--- a/Source/WebKit/UIProcess/ios/WKContentViewInteraction.mm
++++ b/Source/WebKit/UIProcess/ios/WKContentViewInteraction.mm
+@@ -11700,25 +11700,26 @@ - (void)modelInteractionPanGestureDidUpdateWithPoint:(CGPoint)inputPoint
+         WebCore::TransformationMatrix transform;
+         transform.translate3d(inputPoint.x, inputPoint.y, 0);
+         _stageModeSession->transform = transform;
+-        _page->stageModeSessionDidUpdate(_stageModeSession->nodeID, _stageModeSession->transform);
++        _page->stageModeSessionDidUpdate(_stageModeSession->frameID, _stageModeSession->nodeID, _stageModeSession->transform);
+     }
+ }
+ 
+ - (void)modelInteractionPanGestureDidEnd
+ {
+     if (_stageModeSession && !_stageModeSession->isPreparingForInteraction)
+-        _page->stageModeSessionDidEnd(_stageModeSession->nodeID);
++        _page->stageModeSessionDidEnd(_stageModeSession->frameID, _stageModeSession->nodeID);
+ 
+     [self cleanUpStageModeSessionState];
+ }
+ 
+-- (void)didReceiveInteractiveModelElement:(std::optional<WebCore::NodeIdentifier>)nodeID
++- (void)didReceiveInteractiveModelElement:(std::optional<WebCore::NodeIdentifier>)nodeID frameID:(std::optional<WebCore::FrameIdentifier>)frameID
+ {
+     if (!_stageModeSession || !_stageModeSession->isPreparingForInteraction)
+         return;
+ 
+     _stageModeSession->isPreparingForInteraction = !nodeID;
+     _stageModeSession->nodeID = nodeID;
++    _stageModeSession->frameID = frameID;
+ }
+ 
+ - (void)cleanUpStageModeSessionState
+diff --git a/Source/WebKit/UIProcess/ios/WebPageProxyIOS.mm b/Source/WebKit/UIProcess/ios/WebPageProxyIOS.mm
+index 804440dc30682..4bb745f56ae7b 100644
+--- a/Source/WebKit/UIProcess/ios/WebPageProxyIOS.mm
++++ b/Source/WebKit/UIProcess/ios/WebPageProxyIOS.mm
+@@ -1331,10 +1331,10 @@ static FloatSize fullscreenPreferencesScreenSize(CGFloat preferredWidth)
+ #endif
+ 
+ #if ENABLE(MODEL_PROCESS)
+-void WebPageProxy::didReceiveInteractiveModelElement(std::optional<WebCore::NodeIdentifier> nodeID)
++void WebPageProxy::didReceiveInteractiveModelElement(std::optional<WebCore::FrameIdentifier> frameID, std::optional<WebCore::NodeIdentifier> nodeID)
+ {
+     if (RefPtr pageClient = this->pageClient())
+-        pageClient->didReceiveInteractiveModelElement(nodeID);
++        pageClient->didReceiveInteractiveModelElement(frameID, nodeID);
+ }
+ #endif
+ 
+diff --git a/Source/WebKit/WebProcess/WebPage/WebPage.cpp b/Source/WebKit/WebProcess/WebPage/WebPage.cpp
+index 56de1a8f2e5cd..b4cf537c7008f 100644
+--- a/Source/WebKit/WebProcess/WebPage/WebPage.cpp
++++ b/Source/WebKit/WebProcess/WebPage/WebPage.cpp
+@@ -274,6 +274,7 @@
+ #include <WebCore/ImageBufferParameters.h>
+ #include <WebCore/ImageOverlay.h>
+ #include <WebCore/ImageUtilities.h>
++#include <WebCore/InteractiveModelElementHitTestResult.h>
+ #include <WebCore/JSDOMExceptionHandling.h>
+ #include <WebCore/JSNode.h>
+ #include <WebCore/KeyboardEvent.h>
+@@ -6541,31 +6542,31 @@ void WebPage::modelDragEnded(NodeIdentifier nodeIdentifier)
+ #endif // ENABLE(DRAG_SUPPORT)
+ 
+ #if ENABLE(MODEL_PROCESS)
+-void WebPage::requestInteractiveModelElementAtPoint(IntPoint clientPosition)
++void WebPage::requestInteractiveModelElementAtPoint(std::optional<FrameIdentifier> frameID, IntPoint clientPosition, IntPoint interactionLocation, CompletionHandler<void(InteractiveModelElementHitTestResult&&)>&& completionHandler)
+ {
+-    if (RefPtr localMainFrame = dynamicDowncast<LocalFrame>(m_page->mainFrame())) {
+-        auto nodeID = localMainFrame->eventHandler().requestInteractiveModelElementAtPoint(clientPosition);
+-        send(Messages::WebPageProxy::DidReceiveInteractiveModelElement(nodeID));
+-    } else
+-        send(Messages::WebPageProxy::DidReceiveInteractiveModelElement(std::nullopt));
++    RefPtr localRoot = localRootFrame(frameID);
++    if (!localRoot)
++        return completionHandler(std::nullopt);
++
++    completionHandler(localRoot->eventHandler().requestInteractiveModelElementAtPoint(clientPosition, interactionLocation));
+ }
+ 
+-void WebPage::stageModeSessionDidBegin(NodeIdentifier nodeID, const TransformationMatrix& transform)
++void WebPage::stageModeSessionDidBegin(std::optional<FrameIdentifier> frameID, NodeIdentifier nodeID, const TransformationMatrix& transform)
+ {
+-    if (RefPtr localMainFrame = dynamicDowncast<LocalFrame>(m_page->mainFrame()))
+-        localMainFrame->eventHandler().stageModeSessionDidBegin(nodeID, transform);
++    if (RefPtr localRoot = localRootFrame(frameID))
++        localRoot->eventHandler().stageModeSessionDidBegin(nodeID, transform);
+ }
+ 
+-void WebPage::stageModeSessionDidUpdate(std::optional<NodeIdentifier> nodeID, const TransformationMatrix& transform)
++void WebPage::stageModeSessionDidUpdate(std::optional<FrameIdentifier> frameID, std::optional<NodeIdentifier> nodeID, const TransformationMatrix& transform)
+ {
+-    if (RefPtr localMainFrame = dynamicDowncast<LocalFrame>(m_page->mainFrame()))
+-        localMainFrame->eventHandler().stageModeSessionDidUpdate(nodeID, transform);
++    if (RefPtr localRoot = localRootFrame(frameID))
++        localRoot->eventHandler().stageModeSessionDidUpdate(nodeID, transform);
+ }
+ 
+-void WebPage::stageModeSessionDidEnd(std::optional<NodeIdentifier> nodeID)
++void WebPage::stageModeSessionDidEnd(std::optional<FrameIdentifier> frameID, std::optional<NodeIdentifier> nodeID)
+ {
+-    if (RefPtr localMainFrame = dynamicDowncast<LocalFrame>(m_page->mainFrame()))
+-        localMainFrame->eventHandler().stageModeSessionDidEnd(nodeID);
++    if (RefPtr localRoot = localRootFrame(frameID))
++        localRoot->eventHandler().stageModeSessionDidEnd(nodeID);
+ }
+ #endif
+ 
+diff --git a/Source/WebKit/WebProcess/WebPage/WebPage.h b/Source/WebKit/WebProcess/WebPage/WebPage.h
+index 99d6e0a405e45..b369c6d9b7ae0 100644
+--- a/Source/WebKit/WebProcess/WebPage/WebPage.h
++++ b/Source/WebKit/WebProcess/WebPage/WebPage.h
+@@ -399,6 +399,7 @@ using BackForwardFrameItemIdentifier = ProcessQualified<ObjectIdentifier<BackFor
+ using DictationContext = ObjectIdentifier<DictationContextType>;
+ using DragEventTargetData = Variant<DragEventHandled, RemoteUserInputEventData>;
+ using HTMLMediaElementIdentifier = ObjectIdentifier<MediaPlayerClientIdentifierType>;
++using InteractiveModelElementHitTestResult = Variant<std::optional<NodeIdentifier>, RemoteUserInputEventData>;
+ using MediaProducerMediaStateFlags = OptionSet<MediaProducerMediaState>;
+ using MediaProducerMutedStateFlags = OptionSet<MediaProducerMutedState>;
+ using NavigationIdentifier = ProcessQualified<ObjectIdentifier<NavigationIdentifierType>>;
+@@ -1524,10 +1525,10 @@ class WebPage final : public API::ObjectImpl<API::Object::Type::BundlePage>, pub
+ #endif
+ 
+ #if ENABLE(MODEL_PROCESS)
+-    void requestInteractiveModelElementAtPoint(WebCore::IntPoint clientPosition);
+-    void stageModeSessionDidBegin(WebCore::NodeIdentifier, const WebCore::TransformationMatrix&);
+-    void stageModeSessionDidUpdate(std::optional<WebCore::NodeIdentifier>, const WebCore::TransformationMatrix&);
+-    void stageModeSessionDidEnd(std::optional<WebCore::NodeIdentifier>);
++    void requestInteractiveModelElementAtPoint(std::optional<WebCore::FrameIdentifier>, WebCore::IntPoint clientPosition, WebCore::IntPoint interactionLocation, CompletionHandler<void(WebCore::InteractiveModelElementHitTestResult&&)>&&);
++    void stageModeSessionDidBegin(std::optional<WebCore::FrameIdentifier>, WebCore::NodeIdentifier, const WebCore::TransformationMatrix&);
++    void stageModeSessionDidUpdate(std::optional<WebCore::FrameIdentifier>, std::optional<WebCore::NodeIdentifier>, const WebCore::TransformationMatrix&);
++    void stageModeSessionDidEnd(std::optional<WebCore::FrameIdentifier>, std::optional<WebCore::NodeIdentifier>);
+ #endif
+ 
+     void beginPrinting(WebCore::FrameIdentifier, const PrintInfo&);
+diff --git a/Source/WebKit/WebProcess/WebPage/WebPage.messages.in b/Source/WebKit/WebProcess/WebPage/WebPage.messages.in
+index edfeda83bcc37..d8afecac84355 100644
+--- a/Source/WebKit/WebProcess/WebPage/WebPage.messages.in
++++ b/Source/WebKit/WebProcess/WebPage/WebPage.messages.in
+@@ -426,10 +426,10 @@ messages -> WebPage WantsAsyncDispatchMessage {
+ #endif
+ 
+ #if ENABLE(MODEL_PROCESS)
+-    RequestInteractiveModelElementAtPoint(WebCore::IntPoint clientPosition)
+-    StageModeSessionDidBegin(WebCore::NodeIdentifier nodeID, WebCore::TransformationMatrix transform)
+-    StageModeSessionDidUpdate(std::optional<WebCore::NodeIdentifier> nodeID, WebCore::TransformationMatrix transform)
+-    StageModeSessionDidEnd(std::optional<WebCore::NodeIdentifier> nodeID)
++    RequestInteractiveModelElementAtPoint(std::optional<WebCore::FrameIdentifier> frameID, WebCore::IntPoint clientPosition, WebCore::IntPoint interactionLocation) -> (WebCore::InteractiveModelElementHitTestResult result)
++    StageModeSessionDidBegin(std::optional<WebCore::FrameIdentifier> frameID, WebCore::NodeIdentifier nodeID, WebCore::TransformationMatrix transform)
++    StageModeSessionDidUpdate(std::optional<WebCore::FrameIdentifier> frameID, std::optional<WebCore::NodeIdentifier> nodeID, WebCore::TransformationMatrix transform)
++    StageModeSessionDidEnd(std::optional<WebCore::FrameIdentifier> frameID, std::optional<WebCore::NodeIdentifier> nodeID)
+ #endif
+ 
+ #if ENABLE(MODEL_PROCESS) && ENABLE(DRAG_SUPPORT)

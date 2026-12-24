@@ -1,0 +1,303 @@
+From 89e52c951041f0f8ae566ac845eda4ac2afb1155 Mon Sep 17 00:00:00 2001
+From: Darryl Parkinson <d_parkinson@apple.com>
+Date: Thu, 10 Dec 2026 06:15:58 -0800
+Subject: [PATCH] Enable Enhanced Security by default for system apps
+ https://bugs.webkit.org/show_bug.cgi?id=335112 rdar://194685594
+
+Reviewed by Per Arne Vollan.
+
+Enable Enhanced Security by default for WebViews in system apps. Web browsers are
+excluded, Lockdown Mode still takes precedence, and tvOS and watchOS are unchanged
+since Enhanced Security is already on by default for every app there.
+
+Setting WKSecurityRestrictionModeNone does not opt out. System apps that need to
+opt out use the com.apple.private.security.webkit.disable-enhanced-security-default
+entitlement.
+
+TestWebKitAPI and WebKitTestRunner are no longer treated as system apps, so tests
+run with the default configuration. A per-process-pool testing override lets the
+Enhanced Security API tests exercise the system apps path.
+
+Test: Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurity.mm
+
+* Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml:
+* Source/WebKit/Shared/Cocoa/DefaultWebBrowserChecks.h:
+* Source/WebKit/Shared/Cocoa/DefaultWebBrowserChecks.mm:
+(WebKit::isSystemApplication):
+(WebKit::isSystemApplicationOrRunningTest): Deleted.
+* Source/WebKit/UIProcess/API/Cocoa/WKProcessPool.mm:
+(-[WKProcessPool _setIsSystemApplicationForTesting:]):
+* Source/WebKit/UIProcess/API/Cocoa/WKProcessPoolPrivate.h:
+* Source/WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm:
+(WebKit::WebProcessPool::setIsSystemApplicationForTesting):
+(WebKit::WebProcessPool::shouldEnableEnhancedSecurityByDefault const):
+* Source/WebKit/UIProcess/WebProcessPool.cpp:
+(WebKit::WebProcessPool::setIsSystemApplicationForTesting):
+* Source/WebKit/UIProcess/WebProcessPool.h:
+* Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurity.mm:
+(TestWebKitAPI::TEST(EnhancedSecurity, SystemAppsDefaultEnablesEnhancedSecurity)):
+(TestWebKitAPI::TEST(EnhancedSecurity, SystemAppsDefaultRequiresPreference)):
+(TestWebKitAPI::TEST(EnhancedSecurity, SystemAppsDefaultDoesNotApplyToTestRunner)):
+(TestWebKitAPI::TEST(EnhancedSecurity, SystemAppsDefaultOverridesSecurityRestrictionModeNone)):
+(TestWebKitAPI::TEST(EnhancedSecurity, SystemAppsDefaultOverridesNavigationSecurityRestrictionModeNone)):
+(TestWebKitAPI::TEST(EnhancedSecurity, LockdownModeTakesPrecedenceOverSystemAppsDefault)):
+(TestWebKitAPI::TEST(EnhancedSecurity, NavigationLockdownModeTakesPrecedenceOverSystemAppsDefault)):
+(TestWebKitAPI::TEST(EnhancedSecurity, SystemLockdownModeTakesPrecedenceOverSystemAppsDefault)):
+(TestWebKitAPI::TEST(EnhancedSecurity, ForceDisabledOverridesSystemAppsDefault)):
+(TestWebKitAPI::TEST(EnhancedSecurity, OptOutEntitlementDisablesSystemAppsDefault)):
+(TestWebKitAPI::TEST(EnhancedSecurity, OptOutEntitlementDisablesBothDefaults)):
+
+Canonical link: https://commits.webkit.org/329577@main
+---
+ .../Preferences/UnifiedWebPreferences.yaml    |  2 +-
+ .../Shared/Cocoa/DefaultWebBrowserChecks.h    |  2 +-
+ .../Shared/Cocoa/DefaultWebBrowserChecks.mm   |  8 ++---
+ .../UIProcess/API/Cocoa/WKProcessPool.mm      |  5 +++
+ .../API/Cocoa/WKProcessPoolPrivate.h          |  1 +
+ .../UIProcess/Cocoa/WebProcessPoolCocoa.mm    |  9 ++++-
+ Source/WebKit/UIProcess/WebProcessPool.cpp    |  3 ++
+ Source/WebKit/UIProcess/WebProcessPool.h      |  2 ++
+ .../WebKit/WKWebView/EnhancedSecurity.mm      | 33 ++++++++++++++++++-
+ 9 files changed, 57 insertions(+), 8 deletions(-)
+
+diff --git a/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml b/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml
+index 12bede597f81f..139de9ad160db 100644
+--- a/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml
++++ b/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml
+@@ -2312,7 +2312,7 @@ EnhancedSecurityEnabledByDefaultForSystemApps:
+   humanReadableDescription: "Enables Enhanced Security by default for WebViews that do not explicitly set it in Apple apps that ship with the OS, excluding web browsers"
+   webKitLegacyExposed: false
+   excludeFrom: [ WebCore ]
+-  defaultValue: false
++  defaultValue: true
+ 
+ EnhancedSecurityForceDisabled:
+   type: bool
+diff --git a/Source/WebKit/Shared/Cocoa/DefaultWebBrowserChecks.h b/Source/WebKit/Shared/Cocoa/DefaultWebBrowserChecks.h
+index aa2e359716a25..7de476bce7d6a 100644
+--- a/Source/WebKit/Shared/Cocoa/DefaultWebBrowserChecks.h
++++ b/Source/WebKit/Shared/Cocoa/DefaultWebBrowserChecks.h
+@@ -45,7 +45,7 @@ bool doesAppHaveTrackingPreventionEnabled();
+ bool doesParentProcessHaveTrackingPreventionEnabled(AuxiliaryProcess&, bool hasRequestedCrossWebsiteTrackingPermission);
+ bool shouldEvaluateJavaScriptWithoutTransientActivation();
+ bool isFullWebBrowserOrRunningTest();
+-bool isSystemApplicationOrRunningTest();
++bool isSystemApplication();
+ bool isParentProcessAFullWebBrowser(AuxiliaryProcess&);
+ 
+ } // namespace WebKit
+diff --git a/Source/WebKit/Shared/Cocoa/DefaultWebBrowserChecks.mm b/Source/WebKit/Shared/Cocoa/DefaultWebBrowserChecks.mm
+index 9613a9b4fdff5..592651f0f4fe0 100644
+--- a/Source/WebKit/Shared/Cocoa/DefaultWebBrowserChecks.mm
++++ b/Source/WebKit/Shared/Cocoa/DefaultWebBrowserChecks.mm
+@@ -317,13 +317,13 @@ bool isFullWebBrowserOrRunningTest()
+     return isFullWebBrowserOrRunningTest(applicationBundleIdentifier());
+ }
+ 
+-bool isSystemApplicationOrRunningTest()
++bool isSystemApplication()
+ {
+     ASSERT(!isInWebKitChildProcess());
+ 
+-    static bool staticIsSystemApplicationOrRunningTest = isRunningTest(retainPtr([[NSBundle mainBundle] bundleIdentifier]).get())
+-        || (WTF::CocoaApplication::isAppleApplication() && currentProcessIsPlatformBinary());
+-    return staticIsSystemApplicationOrRunningTest;
++    static bool staticIsSystemApplication = !isRunningTest(retainPtr([[NSBundle mainBundle] bundleIdentifier]).get())
++        && WTF::CocoaApplication::isAppleApplication() && currentProcessIsPlatformBinary();
++    return staticIsSystemApplication;
+ }
+ 
+ } // namespace WebKit
+diff --git a/Source/WebKit/UIProcess/API/Cocoa/WKProcessPool.mm b/Source/WebKit/UIProcess/API/Cocoa/WKProcessPool.mm
+index 454675135c999..6ed2c91add7ca 100644
+--- a/Source/WebKit/UIProcess/API/Cocoa/WKProcessPool.mm
++++ b/Source/WebKit/UIProcess/API/Cocoa/WKProcessPool.mm
+@@ -781,6 +781,11 @@ - (void)_clearHasEnhancedSecurityDefaultOptOutEntitlementForTesting
+     protect(*_processPool)->setHasEnhancedSecurityDefaultOptOutEntitlementForTesting(std::nullopt);
+ }
+ 
++- (void)_setIsSystemApplicationForTesting:(BOOL)isSystemApp
++{
++    protect(*_processPool)->setIsSystemApplicationForTesting(isSystemApp);
++}
++
+ - (void)_terminateAllWebContentProcesses
+ {
+     protect(*_processPool)->terminateAllWebContentProcesses(WebKit::ProcessTerminationReason::RequestedByClient);
+diff --git a/Source/WebKit/UIProcess/API/Cocoa/WKProcessPoolPrivate.h b/Source/WebKit/UIProcess/API/Cocoa/WKProcessPoolPrivate.h
+index ec939841a8440..f026b97997c0e 100644
+--- a/Source/WebKit/UIProcess/API/Cocoa/WKProcessPoolPrivate.h
++++ b/Source/WebKit/UIProcess/API/Cocoa/WKProcessPoolPrivate.h
+@@ -212,6 +212,7 @@ WK_CLASS_AVAILABLE(macos(14.5), ios(17.5), visionos(1.2))
+ - (void)_setUsesOnlyHIDGamepadProviderForTesting:(BOOL)usesHIDProvider WK_API_AVAILABLE(macos(11.0), ios(14.0));
+ - (void)_setHasEnhancedSecurityDefaultOptOutEntitlementForTesting:(BOOL)hasEntitlement WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
+ - (void)_clearHasEnhancedSecurityDefaultOptOutEntitlementForTesting WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
++- (void)_setIsSystemApplicationForTesting:(BOOL)isSystemApp WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
+ 
+ + (_WKProcessInfo *)_gpuProcessInfo WK_API_AVAILABLE(macos(14.5));
+ + (NSArray<_WKProcessInfo *> *)_networkingProcessInfo WK_API_AVAILABLE(macos(14.5));
+diff --git a/Source/WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm b/Source/WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm
+index b452d14d4101c..5211e7e4ee32b 100644
+--- a/Source/WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm
++++ b/Source/WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm
+@@ -1372,6 +1372,13 @@ void setLockdownModeEnabledGloballyForTesting(std::optional<bool> enabledForTest
+     m_hasEnhancedSecurityDefaultOptOutEntitlementForTesting = hasEntitlement;
+ }
+ 
++void WebProcessPool::setIsSystemApplicationForTesting(bool isSystemApp)
++{
++    if (!isRunningTest(retainPtr([[NSBundle mainBundle] bundleIdentifier]).get()))
++        return;
++    m_isSystemApplicationForTesting = isSystemApp;
++}
++
+ static bool hasEnhancedSecurityDefaultOptOutEntitlement()
+ {
+     static bool hasEntitlement = WTF::processHasEntitlement("com.apple.private.security.webkit.disable-enhanced-security-default"_s);
+@@ -1386,7 +1393,7 @@ static bool hasEnhancedSecurityDefaultOptOutEntitlement()
+         return false;
+     if (m_hasEnhancedSecurityDefaultOptOutEntitlementForTesting ? *m_hasEnhancedSecurityDefaultOptOutEntitlementForTesting : hasEnhancedSecurityDefaultOptOutEntitlement())
+         return false;
+-    return platformDefault || (isSystemApplicationOrRunningTest() && !isSafariOrWebApp());
++    return platformDefault || (m_isSystemApplicationForTesting.value_or(isSystemApplication()) && !isSafariOrWebApp());
+ }
+ 
+ #if PLATFORM(IOS_FAMILY)
+diff --git a/Source/WebKit/UIProcess/WebProcessPool.cpp b/Source/WebKit/UIProcess/WebProcessPool.cpp
+index 5fbe2cdbaa95a..cdaedc95e808c 100644
+--- a/Source/WebKit/UIProcess/WebProcessPool.cpp
++++ b/Source/WebKit/UIProcess/WebProcessPool.cpp
+@@ -3222,6 +3222,9 @@ bool WebProcessPool::shouldEnableEnhancedSecurityByDefault(const WebPreferences&
+ void WebProcessPool::setHasEnhancedSecurityDefaultOptOutEntitlementForTesting(std::optional<bool>)
+ {
+ }
++void WebProcessPool::setIsSystemApplicationForTesting(bool)
++{
++}
+ #endif
+ 
+ #if PLATFORM(WIN) // FIXME: remove this line when this feature is enabled for playstation port.
+diff --git a/Source/WebKit/UIProcess/WebProcessPool.h b/Source/WebKit/UIProcess/WebProcessPool.h
+index e6089a2fe7b4e..ecb9c377a5276 100644
+--- a/Source/WebKit/UIProcess/WebProcessPool.h
++++ b/Source/WebKit/UIProcess/WebProcessPool.h
+@@ -557,6 +557,7 @@ class WebProcessPool final
+     static bool useSeparateServiceWorkerProcess() { return s_useSeparateServiceWorkerProcess; }
+ 
+     void setHasEnhancedSecurityDefaultOptOutEntitlementForTesting(std::optional<bool>);
++    void setIsSystemApplicationForTesting(bool);
+     bool shouldEnableEnhancedSecurityByDefault(const WebPreferences&) const;
+ 
+     void addRemoteWorkerProcess(WebProcessProxy&);
+@@ -1049,6 +1050,7 @@ class WebProcessPool final
+ 
+     static bool s_useSeparateServiceWorkerProcess;
+     std::optional<bool> m_hasEnhancedSecurityDefaultOptOutEntitlementForTesting;
++    std::optional<bool> m_isSystemApplicationForTesting;
+ 
+     HashSet<WebCore::RegistrableDomain> m_domainsWithUserInteraction;
+     HashMap<TopFrameDomain, Vector<SubResourceDomain>> m_domainsWithCrossPageStorageAccessQuirk;
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurity.mm b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurity.mm
+index 367850425a8cb..d8a23d26a553b 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurity.mm
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurity.mm
+@@ -1216,8 +1216,8 @@ static void enableEnhancedSecurityTestFeature(WKWebViewConfiguration *configurat
+ TEST(EnhancedSecurity, SystemAppsDefaultEnablesEnhancedSecurity)
+ {
+     RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
++    [[webViewConfiguration processPool] _setIsSystemApplicationForTesting:YES];
+     setFeatureEnabled(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault", false);
+-    enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefaultForSystemApps");
+     RetainPtr webView = loadSimplePageForPlatformDefaultTest(webViewConfiguration.get());
+ 
+     EXPECT_EQ(true, isEnhancedSecurityEnabled(webView.get()));
+@@ -1225,9 +1225,33 @@ static void enableEnhancedSecurityTestFeature(WKWebViewConfiguration *configurat
+     EXPECT_STREQ("security", [webView _webContentProcessVariantForFrame:nil].UTF8String);
+ }
+ 
++TEST(EnhancedSecurity, SystemAppsDefaultRequiresPreference)
++{
++    RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
++    [[webViewConfiguration processPool] _setIsSystemApplicationForTesting:YES];
++    setFeatureEnabled(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault", false);
++    setFeatureEnabled(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefaultForSystemApps", false);
++    RetainPtr webView = loadSimplePageForPlatformDefaultTest(webViewConfiguration.get());
++
++    EXPECT_EQ(false, isEnhancedSecurityEnabled(webView.get()));
++    EXPECT_STREQ("standard", [webView _webContentProcessVariantForFrame:nil].UTF8String);
++}
++
++TEST(EnhancedSecurity, SystemAppsDefaultDoesNotApplyToTestRunner)
++{
++    RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
++    setFeatureEnabled(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault", false);
++    enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefaultForSystemApps");
++    RetainPtr webView = loadSimplePageForPlatformDefaultTest(webViewConfiguration.get());
++
++    EXPECT_EQ(false, isEnhancedSecurityEnabled(webView.get()));
++    EXPECT_STREQ("standard", [webView _webContentProcessVariantForFrame:nil].UTF8String);
++}
++
+ TEST(EnhancedSecurity, SystemAppsDefaultOverridesSecurityRestrictionModeNone)
+ {
+     RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
++    [[webViewConfiguration processPool] _setIsSystemApplicationForTesting:YES];
+     setFeatureEnabled(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault", false);
+     enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefaultForSystemApps");
+     webViewConfiguration.get().defaultWebpagePreferences.securityRestrictionMode = WKSecurityRestrictionModeNone;
+@@ -1240,6 +1264,7 @@ static void enableEnhancedSecurityTestFeature(WKWebViewConfiguration *configurat
+ TEST(EnhancedSecurity, SystemAppsDefaultOverridesNavigationSecurityRestrictionModeNone)
+ {
+     RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
++    [[webViewConfiguration processPool] _setIsSystemApplicationForTesting:YES];
+     setFeatureEnabled(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault", false);
+     enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefaultForSystemApps");
+ 
+@@ -1267,6 +1292,7 @@ static void enableEnhancedSecurityTestFeature(WKWebViewConfiguration *configurat
+ TEST(EnhancedSecurity, LockdownModeTakesPrecedenceOverSystemAppsDefault)
+ {
+     RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
++    [[webViewConfiguration processPool] _setIsSystemApplicationForTesting:YES];
+     enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefaultForSystemApps");
+     webViewConfiguration.get().defaultWebpagePreferences.lockdownModeEnabled = YES;
+     RetainPtr webView = loadSimplePageForPlatformDefaultTest(webViewConfiguration.get());
+@@ -1279,6 +1305,7 @@ static void enableEnhancedSecurityTestFeature(WKWebViewConfiguration *configurat
+ TEST(EnhancedSecurity, NavigationLockdownModeTakesPrecedenceOverSystemAppsDefault)
+ {
+     RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
++    [[webViewConfiguration processPool] _setIsSystemApplicationForTesting:YES];
+     enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefaultForSystemApps");
+ 
+     RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
+@@ -1308,6 +1335,7 @@ static void enableEnhancedSecurityTestFeature(WKWebViewConfiguration *configurat
+     [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
+ 
+     RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
++    [[webViewConfiguration processPool] _setIsSystemApplicationForTesting:YES];
+     enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefaultForSystemApps");
+     RetainPtr webView = loadSimplePageForPlatformDefaultTest(webViewConfiguration.get());
+ 
+@@ -1332,6 +1360,7 @@ static void enableEnhancedSecurityTestFeature(WKWebViewConfiguration *configurat
+ TEST(EnhancedSecurity, ForceDisabledOverridesSystemAppsDefault)
+ {
+     RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
++    [[webViewConfiguration processPool] _setIsSystemApplicationForTesting:YES];
+     enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefaultForSystemApps");
+     enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityForceDisabled");
+     RetainPtr webView = loadSimplePageForPlatformDefaultTest(webViewConfiguration.get());
+@@ -1343,6 +1372,7 @@ static void enableEnhancedSecurityTestFeature(WKWebViewConfiguration *configurat
+ TEST(EnhancedSecurity, OptOutEntitlementDisablesSystemAppsDefault)
+ {
+     RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
++    [[webViewConfiguration processPool] _setIsSystemApplicationForTesting:YES];
+     [[webViewConfiguration processPool] _setHasEnhancedSecurityDefaultOptOutEntitlementForTesting:YES];
+     enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefaultForSystemApps");
+     RetainPtr webView = loadSimplePageForPlatformDefaultTest(webViewConfiguration.get());
+@@ -1369,6 +1399,7 @@ static void enableEnhancedSecurityTestFeature(WKWebViewConfiguration *configurat
+ TEST(EnhancedSecurity, OptOutEntitlementDisablesBothDefaults)
+ {
+     RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
++    [[webViewConfiguration processPool] _setIsSystemApplicationForTesting:YES];
+     [[webViewConfiguration processPool] _setHasEnhancedSecurityDefaultOptOutEntitlementForTesting:YES];
+     enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault");
+     enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefaultForSystemApps");

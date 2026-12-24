@@ -1,0 +1,9 @@
+# generated
+certs/
+results/beacons-*.jsonl
+results/report-*.md
+results/crashlist.json
+results/_selftest*
+
+# keep the folder
+!results/.gitkeep

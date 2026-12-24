@@ -1,0 +1,3778 @@
+From 695b89b307d04cc02bd0fca27166393191b4b4fe Mon Sep 17 00:00:00 2001
+From: Elliott Williams <emw@apple.com>
+Date: Tue, 20 Oct 2026 15:01:03 -0700
+Subject: [PATCH] [webkitbugspy] Add type annotations and a mypy test
+ https://bugs.webkit.org/show_bug.cgi?id=326852
+
+Reviewed by Jonathan Bedard.
+
+Add type annotations to webkitbugspy so that it typechecks with mypy
+--strict. Add a unit test to defend it, using webkitcorepy's run_mypy.
+
+The base Tracker now declares the interface that the Bugzilla, GitHub and Radar
+trackers implement. Issue properties which trackers populate on demand are
+Optional, since any tracker may fail to retrieve them. Tracker.me() is too.
+
+Strict mode forbids implicit re-exports, so webkitbugspy and
+webkitbugspy.mocks declare __all__.
+
+Code changes are limited to those mypy needs to follow the code (local
+variable shadowing, asserts for invariants), plus these fixes to bugs
+that mypy pointed out:
+
+- github.Tracker.set() failed to handle an assignee that
+  couldn't be found.
+- github.Tracker.add_comment() raised a TypeError when GitHub's response
+  didn't include a timestamp.
+- Trackers no longer raise when adding comments to an issue whose comments
+  couldn't be fetched, or when parsing references from an issue without a
+  description.
+- Issue.add_source_change() handles issues without source changes.
+- radar.Tracker.set() handles issues without keywords.
+- User.Mapping no longer yields None when iterated after looking up a missing
+  user, and no longer adds None to a user's emails.
+- mocks.Radar's remove_keyword() raised a TypeError for radars without keywords.
+
+radar.Tracker.handle_access_exception moves to module level, so that it's an
+ordinary decorator, and uses functools.wraps.
+
+Bump webkitbugspy to 0.15.11.
+
+* Tools/Scripts/libraries/webkitbugspy/MANIFEST.in:
+* Tools/Scripts/libraries/webkitbugspy/mypy.ini: Copied from Tools/Scripts/libraries/webkitbugspy/setup.py.
+* Tools/Scripts/libraries/webkitbugspy/setup.py:
+* Tools/Scripts/libraries/webkitbugspy/webkitbugspy/__init__.py:
+(_maybe_add_library_path):
+* Tools/Scripts/libraries/webkitbugspy/webkitbugspy/bugzilla.py:
+(Tracker.check_security_keywords):
+(Tracker.prompt_security_classification):
+(Tracker.classify_from_radar):
+(Tracker.BugzillaPageParser.__init__):
+(Tracker.BugzillaPageParser.handle_starttag):
+(Tracker.BugzillaPageParser.handle_data):
+(Tracker.BugzillaPageParser.handle_endtag):
+(Tracker.BugzillaPageParser.parse):
+(Tracker.Encoder.default):
+(Tracker.__init__):
+(Tracker):
+(Tracker.user):
+(Tracker.from_string):
+(Tracker.credentials):
+(Tracker.credentials.validater):
+(Tracker._login_arguments):
+(Tracker._error_code):
+(Tracker._count_failed_login):
+(Tracker.me):
+(Tracker.issue):
+(Tracker.populate):
+(Tracker._attachment_contents):
+(Tracker.set):
+(Tracker.add_comment):
+(Tracker.add_attachment):
+(Tracker.related_issue_id):
+(Tracker._modify_relations):
+(Tracker.relate):
+(Tracker.unrelate):
+(Tracker.projects):
+(Tracker.valid_keywords):
+(Tracker.create):
+(Tracker.cc_radar):
+(Tracker.group_members):
+* Tools/Scripts/libraries/webkitbugspy/webkitbugspy/github.py:
+(Tracker.Encoder.default):
+(Tracker.__init__):
+(Tracker):
+(Tracker.from_string):
+(Tracker.credentials):
+(Tracker.credentials.validater):
+(Tracker.credentials.prompt):
+* Tools/Scripts/libraries/webkitbugspy/webkitbugspy/issue.py:
+(Issue.Comment.__init__):
+(Issue.Comment.__repr__):
+(Issue.Attachment.__init__):
+(Issue.Attachment.__repr__):
+(Issue.Attachment.is_patch):
+(Issue.Attachment.contents):
+(Issue):
+(Issue.__init__):
+(Issue.__str__):
+(Issue.link):
+(Issue.title):
+(Issue.timestamp):
+(Issue.modified):
+(Issue.creator):
+(Issue.description):
+(Issue.state):
+(Issue.substate):
+(Issue.set_state):
+(Issue.opened):
+(Issue.open):
+(Issue.close):
+(Issue.original):
+(Issue.duplicates):
+(Issue.related):
+(Issue.relate):
+(Issue.unrelate):
+(Issue.assignee):
+(Issue.assign):
+(Issue.watchers):
+(Issue.comments):
+(Issue.references):
+(Issue.related_links):
+(Issue.add_related_links):
+(Issue.add_comment):
+(Issue.labels):
+(Issue.set_labels):
+(Issue.project):
+(Issue.component):
+(Issue.version):
+(Issue.milestone):
+(Issue.keywords):
+(Issue.set_keywords):
+(Issue.classification):
+(Issue.source_changes):
+(Issue.attachments):
+(Issue.patches):
+(Issue.add_attachment):
+(Issue.add_source_change):
+(Issue._redaction_match):
+(Issue.redacted):
+(Issue.set_component):
+(Issue.cc_radar):
+(Issue.__hash__):
+(Issue.__cmp__):
+(Issue.__eq__):
+(Issue.__ne__):
+(Issue.__lt__):
+(Issue.__le__):
+(Issue.__gt__):
+(Issue.__ge__):
+* Tools/Scripts/libraries/webkitbugspy/webkitbugspy/mocks/__init__.py:
+* Tools/Scripts/libraries/webkitbugspy/webkitbugspy/mocks/base.py:
+(Base.transform_user):
+(Base.__init__):
+(Base._fixture_user):
+(Base):
+(Base.add):
+* Tools/Scripts/libraries/webkitbugspy/webkitbugspy/mocks/bugzilla.py:
+(Bugzilla.time_string):
+(Bugzilla.transform_user):
+(Bugzilla.__init__):
+(Bugzilla):
+(Bugzilla.__enter__):
+(Bugzilla.__exit__):
+(Bugzilla._user):
+(Bugzilla._user_for_credentials):
+(Bugzilla._issue):
+(Bugzilla._issue.related_for):
+(Bugzilla._see_also):
+(Bugzilla._attachment_records):
+(Bugzilla._attachment_json):
+(Bugzilla._attachments):
+(Bugzilla._attachment):
+(Bugzilla._post_attachment):
+(Bugzilla._comments):
+(Bugzilla._post_comment):
+(Bugzilla._product_details):
+(Bugzilla._fields):
+(Bugzilla._create):
+(Bugzilla._bug_html):
+(Bugzilla.request):
+* Tools/Scripts/libraries/webkitbugspy/webkitbugspy/mocks/github.py:
+(GitHub.transform_user):
+(GitHub.time_string):
+(GitHub.__init__):
+(GitHub):
+(GitHub.__enter__):
+(GitHub.__exit__):
+(GitHub._user):
+(GitHub._labels_for_issue):
+(GitHub._issue):
+(GitHub._comments):
+(GitHub._post_comment):
+(GitHub._timelines):
+(GitHub._labels):
+(GitHub._create):
+(GitHub._add_assignees):
+(GitHub.request):
+* Tools/Scripts/libraries/webkitbugspy/webkitbugspy/mocks/radar.py:
+(AppleDirectoryUserEntry.__init__):
+(AppleDirectoryQuery.__init__):
+(AppleDirectoryQuery.user_entry_for_dsid):
+(AppleDirectoryQuery.user_entry_for_attribute_value):
+(AppleDirectoryQuery.member_dsid_list_for_group_name):
+(RadarModel.Person.__init__):
+(RadarModel.CCMembership.__init__):
+(RadarModel.CollectionProperty.__init__):
+(RadarModel.CollectionProperty.items):
+(RadarModel.CollectionProperty.add):
+(RadarModel.DescriptionEntry.__init__):
+(RadarModel.CommentAuthor.__init__):
+(RadarModel.Event.__init__):
+(RadarModel.Tentpole.__init__):
+(RadarModel.MilestoneAssociations.__init__):
+(RadarModel.Keyword.__init__):
+(RadarModel.RadarGroup.__init__):
+(RadarModel.Attachment.__init__):
+(RadarModel.Attachment.content):
+(RadarModel.__init__):
+(RadarModel.related_radars):
+(RadarModel.keywords):
+(RadarModel.commit_changes):
+(RadarModel.milestone_associations):
+(RadarModel.relationships):
+(RadarModel.add_relationship):
+(RadarModel.delete_relationship):
+(RadarModel.remove_keyword):
+(RadarModel.add_keyword):
+(RadarClient.__init__):
+(RadarClient.current_user):
+(RadarClient.radar_for_id):
+(RadarClient.find_radars):
+(RadarClient.milestones_for_component):
+(RadarClient.find_components):
+(RadarClient.create_radar):
+(RadarClient.clone_radar):
+(RadarClient.keywords_for_name):
+(Radar.AuthenticationStrategyNarrative.__init__):
+(Radar.AuthenticationStrategyNarrative.username):
+(Radar.AuthenticationStrategySystemAccount.__init__):
+(Radar.AuthenticationStrategySystemAccount.username):
+(Radar.AuthenticationStrategySystemAccountOAuth.__init__):
+(Radar.AuthenticationStrategySystemAccountOAuth.username):
+(Radar.AuthenticationStrategySPNego.username):
+(Radar.AuthenticationStrategyAppleConnect.username):
+(Radar.ClientSystemIdentifier.__init__):
+(Radar.Component.__init__):
+(Radar.Component.get):
+(Radar.Component.__getitem__):
+(Radar.DiagnosisEntry.__init__):
+(Radar.Relationship.__init__):
+(Radar.exceptions.UnsuccessfulResponseException.__init__):
+(Radar.Milestone.__init__):
+(Radar.Milestone):
+(Radar.Category.__init__):
+(Radar.transform_user):
+(Radar.__init__):
+(Radar):
+(NoRadar.__init__):
+* Tools/Scripts/libraries/webkitbugspy/webkitbugspy/py.typed: Added.
+* Tools/Scripts/libraries/webkitbugspy/webkitbugspy/radar.py:
+(handle_access_exception):
+(handle_access_exception.try_func):
+(Tracker.Encoder.default):
+(Tracker):
+(Tracker.radarclient):
+(Tracker.__init__):
+(Tracker.client):
+(Tracker.authentication):
+(Tracker.parse_id):
+(Tracker.from_string):
+(Tracker.user):
+(Tracker.me):
+(Tracker.issue):
+(Tracker.populate):
+(Tracker._attachment_contents):
+(Tracker.set):
+(Tracker.add_comment):
+(Tracker.create_relationship):
+(Tracker.remove_relationship):
+(Tracker.unrelate):
+(Tracker.relate):
+(Tracker.projects):
+(Tracker.create):
+(Tracker.cc_radar):
+(Tracker.clone):
+(Tracker.search):
+(Tracker.handle_access_exception): Deleted.
+(Tracker.handle_access_exception.try_func): Deleted.
+* Tools/Scripts/libraries/webkitbugspy/webkitbugspy/tests/mypy_unittest.py: Copied from Tools/Scripts/libraries/webkitbugspy/setup.py.
+(TypeAnnotations):
+(TypeAnnotations.test_mypy):
+* Tools/Scripts/libraries/webkitbugspy/webkitbugspy/tests/radar_unittest.py:
+* Tools/Scripts/libraries/webkitbugspy/webkitbugspy/tracker.py:
+(Tracker):
+(Tracker.Encoder.default):
+(Tracker.Redaction.__init__):
+(Tracker.Redaction.__bool__):
+(Tracker.Redaction.__nonzero__):
+(Tracker.Redaction.__repr__):
+(Tracker.Redaction.__str__):
+(Tracker.Redaction.__eq__):
+(Tracker.Redaction.__ne__):
+(Tracker.from_json):
+(Tracker.register):
+(Tracker.instance):
+(Tracker.__init__):
+(Tracker.from_string):
+(Tracker.user):
+(Tracker.issues_to_ids):
+(Tracker.me):
+(Tracker.issue):
+(Tracker.populate):
+(Tracker.set):
+(Tracker.relate):
+(Tracker.unrelate):
+(Tracker.add_comment):
+(Tracker.add_attachment):
+(Tracker.projects):
+(Tracker.create):
+(Tracker.cc_radar):
+* Tools/Scripts/libraries/webkitbugspy/webkitbugspy/user.py:
+(User.Encoder.default):
+(User):
+(User.Mapping):
+(User.Mapping.__init__):
+(User.Mapping.add):
+(User.Mapping.create):
+(User.Mapping.__iter__):
+(User.__init__):
+(User._name_or_none):
+(User.name):
+(User.email):
+(User.__hash__):
+(User.__repr__):
+(User.__cmp__):
+(User.__eq__):
+(User.__ne__):
+(User.__lt__):
+(User.__le__):
+(User.__gt__):
+(User.__ge__):
+
+Canonical link: https://commits.webkit.org/324294@main
+---
+ .../libraries/webkitbugspy/MANIFEST.in        |   1 +
+ Tools/Scripts/libraries/webkitbugspy/mypy.ini |  60 +++++
+ Tools/Scripts/libraries/webkitbugspy/setup.py |   2 +-
+ .../webkitbugspy/webkitbugspy/__init__.py     |  15 +-
+ .../webkitbugspy/webkitbugspy/bugzilla.py     | 141 ++++++------
+ .../webkitbugspy/webkitbugspy/github.py       | 125 ++++++----
+ .../webkitbugspy/webkitbugspy/issue.py        | 215 +++++++++---------
+ .../webkitbugspy/mocks/__init__.py            |  13 ++
+ .../webkitbugspy/webkitbugspy/mocks/base.py   |  19 +-
+ .../webkitbugspy/mocks/bugzilla.py            |  73 +++---
+ .../webkitbugspy/webkitbugspy/mocks/github.py |  61 +++--
+ .../webkitbugspy/webkitbugspy/mocks/radar.py  | 175 +++++++-------
+ .../webkitbugspy/webkitbugspy/py.typed        |   0
+ .../webkitbugspy/webkitbugspy/radar.py        | 169 ++++++++------
+ .../webkitbugspy/tests/mypy_unittest.py       |  35 +++
+ .../webkitbugspy/tests/radar_unittest.py      |   2 +-
+ .../webkitbugspy/webkitbugspy/tracker.py      | 146 +++++++-----
+ .../webkitbugspy/webkitbugspy/user.py         |  64 +++---
+ 18 files changed, 812 insertions(+), 504 deletions(-)
+ create mode 100644 Tools/Scripts/libraries/webkitbugspy/mypy.ini
+ create mode 100644 Tools/Scripts/libraries/webkitbugspy/webkitbugspy/py.typed
+ create mode 100644 Tools/Scripts/libraries/webkitbugspy/webkitbugspy/tests/mypy_unittest.py
+
+diff --git a/Tools/Scripts/libraries/webkitbugspy/MANIFEST.in b/Tools/Scripts/libraries/webkitbugspy/MANIFEST.in
+index bb3ec5f0d4c70..edbc09c910cea 100644
+--- a/Tools/Scripts/libraries/webkitbugspy/MANIFEST.in
++++ b/Tools/Scripts/libraries/webkitbugspy/MANIFEST.in
+@@ -1 +1,2 @@
+ include README.md
++include webkitbugspy/py.typed
+diff --git a/Tools/Scripts/libraries/webkitbugspy/mypy.ini b/Tools/Scripts/libraries/webkitbugspy/mypy.ini
+new file mode 100644
+index 0000000000000..1a9fe2f1f8ec0
+--- /dev/null
++++ b/Tools/Scripts/libraries/webkitbugspy/mypy.ini
+@@ -0,0 +1,60 @@
++# Copyright (C) 2026 Apple Inc. All rights reserved.
++#
++# Redistribution and use in source and binary forms, with or without
++# modification, are permitted provided that the following conditions
++# are met:
++# 1.  Redistributions of source code must retain the above copyright
++#    notice, this list of conditions and the following disclaimer.
++# 2.  Redistributions in binary form must reproduce the above copyright
++#    notice, this list of conditions and the following disclaimer in the
++#    documentation and/or other materials provided with the distribution.
++#
++# THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS'' AND ANY
++# EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
++# WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++# DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS BE LIABLE FOR ANY
++# DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
++# (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
++# LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
++# ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++# (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
++# SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++
++[mypy]
++python_version = 3.9
++strict = True
++warn_unused_configs = True
++# Only report errors in the package being checked. Other libraries still provide their types.
++follow_imports = silent
++mypy_path = $MYPY_CONFIG_FILE_DIR:$MYPY_CONFIG_FILE_DIR/../webkitcorepy
++
++# Tests are checked with mypy's defaults, so unannotated tests aren't checked at all.
++[mypy-webkitbugspy.tests.*]
++disallow_untyped_defs = False
++disallow_incomplete_defs = False
++disallow_untyped_calls = False
++disallow_untyped_decorators = False
++check_untyped_defs = False
++warn_return_any = False
++disallow_any_generics = False
++disallow_subclassing_any = False
++implicit_reexport = True
++
++[mypy-webkitbugspy.mocks.*]
++warn_return_any = False
++disallow_any_generics = False
++disallow_subclassing_any = False
++
++[mypy-mypy.*]
++follow_imports = skip
++
++# Radar's client library is Apple-internal, and isn't available everywhere.
++[mypy-radarclient.*]
++ignore_missing_imports = True
++
++# These packages' types come from separate stub distributions, which AutoInstall doesn't
++# install. Treat them as untyped everywhere, even where their stubs happen to be installed.
++[mypy-requests.*,urllib3.*,yaml.*]
++follow_imports = skip
++follow_imports_for_stubs = True
++ignore_missing_imports = True
+diff --git a/Tools/Scripts/libraries/webkitbugspy/setup.py b/Tools/Scripts/libraries/webkitbugspy/setup.py
+index 9676439486b3a..2a20a60f8b9bc 100644
+--- a/Tools/Scripts/libraries/webkitbugspy/setup.py
++++ b/Tools/Scripts/libraries/webkitbugspy/setup.py
+@@ -30,7 +30,7 @@ def readme():
+ 
+ setup(
+     name='webkitbugspy',
+-    version='0.15.10',
++    version='0.15.11',
+     description='Library containing a shared API for various bug trackers.',
+     long_description=readme(),
+     long_description_content_type='text/markdown',
+diff --git a/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/__init__.py b/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/__init__.py
+index 103a24e31a213..318575fe70f92 100644
+--- a/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/__init__.py
++++ b/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/__init__.py
+@@ -20,6 +20,8 @@
+ # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ 
++from __future__ import annotations
++
+ import sys
+ 
+ if sys.version_info < (3, 9):  # noqa: UP036
+@@ -31,7 +33,7 @@
+ log = logging.getLogger('webkitbugspy')
+ 
+ 
+-def _maybe_add_library_path(path):
++def _maybe_add_library_path(path: str) -> None:
+     # Hopefully we're beside the required library, otherwise that library will need to be installed.
+     libraries_path = os.path.dirname(os.path.dirname(os.path.abspath(os.path.dirname(__file__))))
+     library_path = os.path.join(libraries_path, path)
+@@ -50,10 +52,19 @@ def _maybe_add_library_path(path):
+         "See https://github.com/WebKit/WebKit/tree/main/Tools/Scripts/libraries/webkitcorepy"
+     )
+ 
+-version = Version(0, 15, 10)
++version = Version(0, 15, 11)
+ 
+ from .user import User
+ from .issue import Issue
+ from .tracker import Tracker
+ 
+ name = 'webkitbugspy'
++
++__all__ = [
++    'Issue',
++    'Tracker',
++    'User',
++    'log',
++    'name',
++    'version',
++]
+diff --git a/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/bugzilla.py b/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/bugzilla.py
+index 6a4b8df9cd355..844eb31be8a4b 100644
+--- a/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/bugzilla.py
++++ b/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/bugzilla.py
+@@ -20,6 +20,8 @@
+ # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ 
++from __future__ import annotations
++
+ import base64
+ import calendar
+ import mimetypes
+@@ -27,6 +29,7 @@
+ import sys
+ import time
+ import webkitcorepy
++from typing import Any, TYPE_CHECKING
+ 
+ from .issue import Issue
+ from .tracker import Tracker as GenericTracker
+@@ -83,13 +86,13 @@ class Tracker(GenericTracker):
+     ]
+ 
+     @classmethod
+-    def check_security_keywords(cls, title, description):
++    def check_security_keywords(cls, title: str | None, description: str | None) -> list[str]:
+         """Return list of matched security keyword patterns."""
+         text = '{} {}'.format(title or '', description or '')
+         return [p for p in cls.SECURITY_KEYWORDS if re.search(p, text, re.IGNORECASE)]
+ 
+     @classmethod
+-    def prompt_security_classification(cls, matches, project, component):
++    def prompt_security_classification(cls, matches: list[str], project: str | None, component: str | None) -> tuple[str | None, str | None]:
+         """
+         If security keywords found and project is not already 'Security',
+         prompt user to confirm.  Returns (project, component).
+@@ -110,7 +113,7 @@ def prompt_security_classification(cls, matches, project, component):
+         return project, component
+ 
+     @classmethod
+-    def classify_from_radar(cls, radar_issue, project, component):
++    def classify_from_radar(cls, radar_issue: Issue | None, project: str | None, component: str | None) -> tuple[str | None, str | None, bool]:
+         """
+         If radar_issue is redacted (security-sensitive), override project and
+         component to 'Security'.  Always prints a notice when forcing Security.
+@@ -132,17 +135,17 @@ def classify_from_radar(cls, radar_issue, project, component):
+         return 'Security', 'Security', True
+ 
+     class BugzillaPageParser(HTMLParser):
+-        def __init__(self):
++        def __init__(self) -> None:
+             HTMLParser.__init__(self)
+-            self.data = {}
+-            self.current_value = None
++            self.data: dict[str, list[str]] = {}
++            self.current_value: str | None = None
+ 
+-        def handle_starttag(self, tag, attrs):
++        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+             if tag == 'span' and ('id', 'duplicates') in attrs:
+                 self.current_value = 'duplicates'
+                 self.data[self.current_value] = []
+ 
+-        def handle_data(self, data):
++        def handle_data(self, data: str) -> None:
+             if not self.current_value:
+                 return
+             data = data.rstrip().lstrip()
+@@ -150,21 +153,21 @@ def handle_data(self, data):
+                 return
+             self.data[self.current_value].append(data)
+ 
+-        def handle_endtag(self, tag):
++        def handle_endtag(self, tag: str) -> None:
+             if tag == 'span':
+                 self.current_value = None
+ 
+         @staticmethod
+-        def parse(html_text):
++        def parse(html_text: str) -> dict[str, list[str]]:
+             parser = Tracker.BugzillaPageParser()
+             parser.feed(html_text)
+             return parser.data
+ 
+     class Encoder(GenericTracker.Encoder):
+         @webkitcorepy.decorators.hybridmethod
+-        def default(context, obj):
++        def default(context: Any, obj: Any) -> Any:
+             if isinstance(obj, Tracker):
+-                result = dict(
++                result: dict[str, Any] = dict(
+                     type='bugzilla',
+                     url=obj.url,
+                     hide_title=obj.hide_title,
+@@ -178,11 +181,15 @@ def default(context, obj):
+                 raise TypeError('Cannot invoke parent class when classmethod')
+             return super(Tracker.Encoder, context).default(obj)
+ 
+-    def __init__(self, url, users=None, res=None, login_attempts=3, redact=None, radar_importer=None, hide_title=None, redact_exemption=None, timeout=None):
++    def __init__(
++        self, url: str, users: User.Mapping | None = None, res: list[re.Pattern[str]] | None = None, login_attempts: int = 3,
++        redact: dict[str, bool] | None = None, radar_importer: User | dict[str, Any] | None = None, hide_title: bool | None = None,
++        redact_exemption: dict[str, bool] | None = None, timeout: float | None = None,
++    ) -> None:
+         super(Tracker, self).__init__(users=users, redact=redact, redact_exemption=redact_exemption, hide_title=hide_title, timeout=timeout or self.DEFAULT_TIMEOUT)
+ 
+         self._logins_left = login_attempts + 1 if login_attempts else 1
+-        self._projects = None
++        self._projects: dict[str, dict[str, Any]] | None = None
+         self.session = requests.Session()
+         match = self.ROOT_RE.match(url)
+         if not match:
+@@ -193,12 +200,13 @@ def __init__(self, url, users=None, res=None, login_attempts=3, redact=None, rad
+             for template in self.RE_TEMPLATES
+         ] + (res or [])
+ 
++        self.radar_importer: User | None
+         if radar_importer:
+             self.radar_importer = User(**radar_importer) if isinstance(radar_importer, dict) else radar_importer
+         else:
+             self.radar_importer = None
+ 
+-    def user(self, name=None, username=None, email=None):
++    def user(self, name: str | None = None, username: int | str | None = None, email: str | None = None) -> User:
+         user = super(Tracker, self).user(name=name, username=username, email=email)
+         if user:
+             return user
+@@ -233,15 +241,15 @@ def user(self, name=None, username=None, email=None):
+             emails=[response[0]['name']],
+         )
+ 
+-    def from_string(self, string):
++    def from_string(self, string: str) -> Issue | None:
+         for regex in self._res:
+             match = regex.match(string)
+             if match:
+                 return self.issue(int(match.group('id')))
+         return None
+ 
+-    def credentials(self, required=True, validate=False):
+-        def validater(username, password):
++    def credentials(self, required: bool = True, validate: bool = False) -> tuple[str | None, str | None]:
++        def validater(username: str, password: str) -> bool:
+             quoted_username = requests.utils.quote(username)
+             response = self.session.get(
+                 '{}/rest/user/{}?login={}&password={}'.format(self.url, quoted_username, quoted_username, requests.utils.quote(password)),
+@@ -260,7 +268,7 @@ def validater(username, password):
+             validate_existing_credentials=validate
+         )
+ 
+-    def _login_arguments(self, required=False, query=None):
++    def _login_arguments(self, required: bool = False, query: str | None = None) -> str:
+         if not self._logins_left:
+             if required:
+                 raise RuntimeError('Exhausted login attempts')
+@@ -276,28 +284,28 @@ def _login_arguments(self, required=False, query=None):
+         )
+ 
+     @staticmethod
+-    def _error_code(response):
++    def _error_code(response: Any) -> Any:
+         try:
+             body = response.json()
+         except ValueError:
+             return None
+         return body.get('code') if isinstance(body, dict) else None
+ 
+-    def _count_failed_login(self, response):
++    def _count_failed_login(self, response: Any) -> None:
+         if response is None or response.status_code // 100 != 4 or not self._logins_left:
+             return
+         if self._error_code(response) in self.FAILED_LOGIN_CODES:
+             self._logins_left -= 1
+ 
+     @webkitcorepy.decorators.Memoize()
+-    def me(self):
++    def me(self) -> User:
+         username, _ = self.credentials(required=True)
+         return self.user(username=username)
+ 
+-    def issue(self, id):
++    def issue(self, id: int | str) -> Issue:
+         return Issue(id=int(id), tracker=self)
+ 
+-    def populate(self, issue, member=None):
++    def populate(self, issue: Issue, member: str | None = None) -> Issue | None:
+         issue._link = '{}/show_bug.cgi?id={}'.format(self.url, issue.id)
+         issue._labels = []
+         issue._classification = ''  # Bugzilla doesn't have a concept of "classification"
+@@ -381,7 +389,7 @@ def populate(self, issue, member=None):
+         if member in ('duplicates', 'references', 'see_also'):
+             issue._references = []
+             issue._related_links = []
+-            refs = set()
++            refs: set[str] = set()
+ 
+             for text in chain(
+                 (comment.content for comment in (reversed(issue.comments) or ()) if comment),
+@@ -417,10 +425,9 @@ def populate(self, issue, member=None):
+ 
+             # API doesn't allow us to access duplicates, we need to parse HTML instead
+             response = self.session.get('{url}/show_bug.cgi{query}'.format(
+-                    url=self.url, id=issue.id,
+-                    query=self._login_arguments(required=False, query='id={}'.format(issue.id)),
+-                ), timeout=self.timeout,
+-            )
++                url=self.url,
++                query=self._login_arguments(required=False, query='id={}'.format(issue.id)),
++            ), timeout=self.timeout)
+             self._count_failed_login(response)
+             issue._duplicates = []
+             data = self.BugzillaPageParser.parse(response.text) if response.status_code // 100 == 2 else {}
+@@ -456,7 +463,7 @@ def populate(self, issue, member=None):
+ 
+         return issue
+ 
+-    def _attachment_contents(self, attachment_id):
++    def _attachment_contents(self, attachment_id: int) -> bytes | None:
+         '''Download a single attachment's bytes, or None. Fetched lazily so that listing an issue's
+         attachments does not download every attachment's content.'''
+         response = self.session.get(
+@@ -472,9 +479,13 @@ def _attachment_contents(self, attachment_id):
+         data = response.json().get('attachments', {}).get(str(attachment_id), {}).get('data')
+         return base64.b64decode(data) if data is not None else None
+ 
+-
+-    def set(self, issue, assignee=None, opened=None, why=None, project=None, component=None, version=None, original=None, keywords=None, source_changes=None, state=None, substate=None, cc=None, see_also=None, **properties):
+-        update_dict = dict()
++    def set(
++        self, issue: Issue, assignee: User | None = None, opened: bool | None = None, why: str | None = None,
++        project: str | None = None, component: str | None = None, version: str | None = None, original: Issue | None = None,
++        keywords: list[str] | None = None, source_changes: list[str] | None = None, state: str | None = None, substate: str | None = None,
++        cc: list[str] | None = None, see_also: list[str] | None = None, **properties: Any,
++    ) -> Issue | None:
++        update_dict: dict[str, Any] = dict()
+ 
+         if properties:
+             raise TypeError("'{}' is an invalid property".format(list(properties.keys())[0]))
+@@ -519,7 +530,7 @@ def set(self, issue, assignee=None, opened=None, why=None, project=None, compone
+             if component and component not in components:
+                 raise ValueError("'{}' is not a recognized component of '{}'".format(component, project))
+ 
+-            versions = []
++            versions: list[str] = []
+             if component:
+                 versions = projects.get(project, {}).get('components', {}).get(component, {}).get('versions', [])
+             if not versions:
+@@ -579,7 +590,7 @@ def set(self, issue, assignee=None, opened=None, why=None, project=None, compone
+ 
+         return issue
+ 
+-    def add_comment(self, issue, text):
++    def add_comment(self, issue: Issue, text: str) -> Issue.Comment | None:
+         response = None
+         try:
+             response = self.session.post(
+@@ -602,11 +613,12 @@ def add_comment(self, issue, text):
+         )
+         if not issue._comments:
+             self.populate(issue, 'comments')
+-        issue._comments.append(result)
++        if issue._comments is not None:
++            issue._comments.append(result)
+ 
+         return result
+ 
+-    def add_attachment(self, issue, name, data, content_type=None, summary=None):
++    def add_attachment(self, issue: Issue, name: str, data: bytes, content_type: str | None = None, summary: str | None = None) -> Issue.Attachment:
+         content_type = content_type or mimetypes.guess_type(name)[0] or 'application/octet-stream'
+         response = self.session.post(
+             '{}/rest/bug/{}/attachment{}'.format(self.url, issue.id, self._login_arguments(required=True)),
+@@ -636,17 +648,17 @@ def add_attachment(self, issue, name, data, content_type=None, summary=None):
+ 
+     RELATIONS = ('depends_on', 'blocks', 'regressed_by', 'regressions')
+ 
+-    def related_issue_id(self, issue):
++    def related_issue_id(self, issue: Issue) -> int:
+         if isinstance(issue.tracker, Tracker):
+             return issue.id
+         else:
+             raise TypeError('Cannot relate issues of different types.')
+ 
+-    def _modify_relations(self, issue, action, relations):
++    def _modify_relations(self, issue: Issue, action: str, relations: dict[str, Issue | None]) -> Issue | None:
+         if invalid := [relation for relation in relations if relation not in self.RELATIONS]:
+             raise TypeError(f"'{invalid[0]}' is an invalid relation")
+ 
+-        update_dict = {'ids': [issue.id]}
++        update_dict: dict[str, Any] = {'ids': [issue.id]}
+         for relation, related in relations.items():
+             if related:
+                 update_dict[relation] = {action: [self.related_issue_id(related)]}
+@@ -679,14 +691,14 @@ def _modify_relations(self, issue, action, relations):
+                 existing.remove(related)
+         return issue
+ 
+-    def relate(self, issue, **relations):
++    def relate(self, issue: Issue, **relations: Any) -> Issue | None:
+         return self._modify_relations(issue, 'add', relations)
+ 
+-    def unrelate(self, issue, **relations):
++    def unrelate(self, issue: Issue, **relations: Any) -> Issue | None:
+         return self._modify_relations(issue, 'remove', relations)
+ 
+     @property
+-    def projects(self):
++    def projects(self) -> dict[str, dict[str, Any]]:
+         if self._projects is not None:
+             return self._projects
+         response = self.session.get(
+@@ -698,7 +710,7 @@ def projects(self):
+             sys.stderr.write("Failed to retrieve project list'\n")
+             return dict()
+ 
+-        result = dict()
++        result: dict[str, dict[str, Any]] = dict()
+         complete = True
+         for id in response.json().get('ids', []):
+             id_response = self.session.get(
+@@ -728,7 +740,7 @@ def projects(self):
+             self._projects = result
+         return result
+ 
+-    def valid_keywords(self):
++    def valid_keywords(self) -> dict[str, str]:
+         response = self.session.get(
+             '{}/rest/field/bug/{}{}'.format(self.url, 'keywords', self._login_arguments(required=False)),
+             timeout=self.timeout,
+@@ -740,9 +752,9 @@ def valid_keywords(self):
+         return {value.get('name', ''): value.get('description', '') for value in response.json().get('fields')[0].get('values', [])}
+ 
+     def create(
+-        self, title, description,
+-        project=None, component=None, version=None, assign=True, keywords=None
+-    ):
++        self, title: str, description: str,
++        project: str | None = None, component: str | None = None, version: str | None = None, assign: bool = True, keywords: list[str] | None = None
++    ) -> Issue | None:
+         if not title:
+             raise ValueError('Must define title to create bug')
+         if not description:
+@@ -791,7 +803,7 @@ def create(
+         if len(title) > self.MAX_SUMMARY_LENGTH:
+             title = title[:self.MAX_SUMMARY_LENGTH - 3] + '...'
+ 
+-        params = dict(
++        params: dict[str, Any] = dict(
+             summary=title,
+             description=description,
+             product=project,
+@@ -820,7 +832,7 @@ def create(
+             return None
+         return self.issue(response.json()['id'])
+ 
+-    def cc_radar(self, issue, block=False, timeout=None, radar=None):
++    def cc_radar(self, issue: Issue, block: bool = False, timeout: float | None = None, radar: Issue | None = None) -> Issue | None:
+         if not self.radar_importer:
+             sys.stderr.write('No radar importer specified\n')
+             return None
+@@ -834,7 +846,7 @@ def cc_radar(self, issue, block=False, timeout=None, radar=None):
+ 
+         keyword_to_add = None
+         comment_to_make = None
+-        user_to_cc = self.radar_importer.name if self.radar_importer not in (issue.watchers or []) else None
++        user_to_cc: str | bool | None = self.radar_importer.name if self.radar_importer not in (issue.watchers or []) else None
+         if radar and isinstance(radar.tracker, RadarTracker):
+             if radar not in (issue.references or []):
+                 comment_to_make = '<rdar://problem/{}>'.format(radar.id)
+@@ -850,28 +862,28 @@ def cc_radar(self, issue, block=False, timeout=None, radar=None):
+                         self.radar_importer.name,
+                         tracked_bug,
+                     ))
+-                    response = webkitcorepy.Terminal.choose(
++                    choice = webkitcorepy.Terminal.choose(
+                         f'Double-check you have the correct bug ({issue.link}).\nWould you like to overwrite {tracked_bug.link} with {radar.link}?',
+                         options=('Yes', 'Skip CC', 'Exit'), default='Exit',
+                     )
+-                    if response == 'Skip CC':
++                    if choice == 'Skip CC':
+                         print(f'Skipping CC for {issue.link}')
+                         return None
+-                    if response == 'Exit':
++                    if choice == 'Exit':
+                         raise ValueError('Radar is tracking a different bug')
+                     user_to_cc = True
+                 elif 'InRadar' not in (issue.keywords or []):
+                     sys.stderr.write("{} already CCed but no Radar was imported\n".format(
+                         self.radar_importer.name,
+                     ))
+-                    response = webkitcorepy.Terminal.choose(
++                    choice = webkitcorepy.Terminal.choose(
+                         f'Would you like to CC {radar.link}?',
+                         options=('Yes', 'Skip CC', 'Exit'), default='Exit',
+                     )
+-                    if response == 'Skip CC':
++                    if choice == 'Skip CC':
+                         print(f'Skipping CC for {issue.link}')
+                         return None
+-                    if response == 'Exit':
++                    if choice == 'Exit':
+                         raise ValueError("Radar Importer is already CC'd")
+                     user_to_cc = True
+ 
+@@ -880,7 +892,7 @@ def cc_radar(self, issue, block=False, timeout=None, radar=None):
+             log.info('CCing {}'.format(self.radar_importer.name))
+             response = None
+             try:
+-                data = dict(ids=[issue.id])
++                data: dict[str, Any] = dict(ids=[issue.id])
+                 if user_to_cc:
+                     data['cc'] = dict(add=[self.radar_importer.username])
+                 if comment_to_make:
+@@ -900,11 +912,12 @@ def cc_radar(self, issue, block=False, timeout=None, radar=None):
+             elif radar and isinstance(radar.tracker, RadarTracker):
+                 if comment_to_make:
+                     issue._references = None
+-                    issue._comments.append(Issue.Comment(
+-                        user=self.me(),
+-                        timestamp=int(time.time()),
+-                        content=comment_to_make,
+-                    ))
++                    if issue._comments is not None:
++                        issue._comments.append(Issue.Comment(
++                            user=self.me(),
++                            timestamp=int(time.time()),
++                            content=comment_to_make,
++                        ))
+                 return radar
+             else:
+                 expecting_import = True
+@@ -928,7 +941,7 @@ def cc_radar(self, issue, block=False, timeout=None, radar=None):
+ 
+         return None
+ 
+-    def group_members(self, group_name):
++    def group_members(self, group_name: str) -> list[tuple[str, str | None]] | None:
+         query_params = 'names={}&membership=1'.format(requests.utils.quote(group_name))
+         response = self.session.get(
+             '{}/rest/group{}'.format(
+diff --git a/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/github.py b/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/github.py
+index 6f9a3b7817d1e..10de04815d41b 100644
+--- a/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/github.py
++++ b/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/github.py
+@@ -20,11 +20,14 @@
+ # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ 
++from __future__ import annotations
++
+ import calendar
+ import re
+ import sys
+ import time
+ import webkitcorepy
++from typing import Any, TYPE_CHECKING
+ 
+ from .issue import Issue
+ from .tracker import Tracker as GenericTracker
+@@ -32,6 +35,10 @@
+ from datetime import datetime
+ from webkitbugspy import User
+ 
++if TYPE_CHECKING:
++    from requests.models import Response
++    from requests.sessions import Session
++
+ requests = webkitcorepy.CallByNeed(lambda: __import__('requests'))
+ HTTPBasicAuth = webkitcorepy.CallByNeed(lambda: __import__('requests.auth', fromlist=['HTTPBasicAuth']).HTTPBasicAuth)
+ 
+@@ -64,9 +71,9 @@ class Tracker(GenericTracker):
+ 
+     class Encoder(GenericTracker.Encoder):
+         @webkitcorepy.decorators.hybridmethod
+-        def default(context, obj):
++        def default(context: Any, obj: Any) -> Any:
+             if isinstance(obj, Tracker):
+-                result = dict(
++                result: dict[str, Any] = dict(
+                     type='github',
+                     url=obj.url,
+                     hide_title=obj.hide_title,
+@@ -79,12 +86,12 @@ def default(context, obj):
+             return super(Tracker.Encoder, context).default(obj)
+ 
+     def __init__(
+-            self, url, users=None, res=None,
+-            component_color=DEFAULT_COMPONENT_COLOR,
+-            version_color=DEFAULT_VERSION_COLOR,
+-            session=None, redact=None, hide_title=None,
+-            redact_exemption=None,
+-    ):
++            self, url: str, users: User.Mapping | None = None, res: list[re.Pattern[str]] | None = None,
++            component_color: str = DEFAULT_COMPONENT_COLOR,
++            version_color: str = DEFAULT_VERSION_COLOR,
++            session: Session | None = None, redact: dict[str, bool] | None = None, hide_title: bool | None = None,
++            redact_exemption: dict[str, bool] | None = None,
++    ) -> None:
+         super(Tracker, self).__init__(users=users, redact=redact, hide_title=hide_title, redact_exemption=redact_exemption)
+ 
+         self.session = session or requests.Session()
+@@ -105,15 +112,15 @@ def __init__(
+         self.owner = match.group('owner')
+         self.name = match.group('repository')
+ 
+-    def from_string(self, string):
++    def from_string(self, string: str) -> Issue | None:
+         for regex in self._res:
+             match = regex.match(string)
+             if match:
+                 return self.issue(int(match.group('id')))
+         return None
+ 
+-    def credentials(self, required=True, validate=False, save_in_keyring=None):
+-        def validater(username, access_token):
++    def credentials(self, required: bool = True, validate: bool = False, save_in_keyring: bool | None = None) -> tuple[str | None, str | None]:
++        def validater(username: str, access_token: str) -> bool:
+             if '@' in username:
+                 sys.stderr.write("Provided username contains an '@' symbol. Please make sure to enter your GitHub username, not an email associated with the account\n")
+                 return False
+@@ -137,7 +144,7 @@ def validater(username, access_token):
+         hostname = self.url.split('/')[2]
+         token_url = 'https://{}/settings/tokens/new'.format(hostname)
+ 
+-        def prompt():
++        def prompt() -> str:
+             result = "GitHub's API\nProvide {} username and access token to create and update pull requests".format(hostname)
+             if webkitcorepy.Terminal.open_url(
+                 '{}?scopes=repo,workflow&description={}%20Local%20Automation'.format(token_url, self.name),
+@@ -161,14 +168,14 @@ def prompt():
+         )
+ 
+     @classmethod
+-    def decode_json(cls, response):
++    def decode_json(cls, response: Response) -> Any:
+         try:
+             return response.json()
+         except ValueError:
+             return {}
+ 
+     @classmethod
+-    def api_error_hint(cls, response) -> str:
++    def api_error_hint(cls, response: Response) -> str:
+         status_code = response.status_code
+         if status_code in (403, 429) and (
+             response.headers.get('x-ratelimit-remaining') == '0'
+@@ -181,7 +188,10 @@ def api_error_hint(cls, response) -> str:
+             return cls.SERVER_ERROR_PROMPT
+         return ''
+ 
+-    def request(self, path=None, params=None, method='GET', headers=None, authenticated=None, paginate=True, json=None, error_message=None):
++    def request(
++        self, path: str | None = None, params: dict[str, Any] | None = None, method: str = 'GET', headers: dict[str, str] | None = None,
++        authenticated: bool | None = None, paginate: bool = True, json: Any = None, error_message: str | None = None,
++    ) -> Any:
+         headers = {key: value for key, value in headers.items()} if headers else dict()
+         headers['Accept'] = headers.get('Accept', self.ACCEPT_HEADER)
+ 
+@@ -225,7 +235,7 @@ def request(self, path=None, params=None, method='GET', headers=None, authentica
+             result += response.json()
+         return result
+ 
+-    def user(self, name=None, username=None, email=None):
++    def user(self, name: str | None = None, username: int | str | None = None, email: str | None = None) -> User | None:
+         user = super(Tracker, self).user(name=name, username=username, email=email)
+         if user:
+             return user
+@@ -253,14 +263,14 @@ def user(self, name=None, username=None, email=None):
+         )
+ 
+     @webkitcorepy.decorators.Memoize()
+-    def me(self):
++    def me(self) -> User | None:
+         username, _ = self.credentials(required=True)
+         return self.user(username=username)
+ 
+-    def issue(self, id):
++    def issue(self, id: int | str) -> Issue:
+         return Issue(id=int(id), tracker=self)
+ 
+-    def populate(self, issue, member=None):
++    def populate(self, issue: Issue, member: str | None = None) -> Issue:
+         issue._link = '{}/issues/{}'.format(self.url, issue.id)
+         issue._project = self.name
+         issue._keywords = []  # We don't yet have a defined idiom for "keywords" in GitHub Issues
+@@ -294,26 +304,28 @@ def populate(self, issue, member=None):
+ 
+         if member == 'watchers':
+             issue._watchers = []
+-            refs = set()
++            usernames: set[int | str | None] = set()
+             response = self.request(path='issues/{}'.format(issue.id))
+             if response:
+                 for assignee in response['assignees']:
+                     watcher = self.user(username=assignee['login'])
+-                    if not watcher or watcher.username in refs:
++                    if not watcher or watcher.username in usernames:
+                         continue
+-                    refs.add(watcher.username)
++                    usernames.add(watcher.username)
+                     issue._watchers.append(watcher)
+             else:
+                 sys.stderr.write("Failed to fetch '{}'\n".format(issue.link))
+ 
+             for text in [issue.description] + [comment.content for comment in issue.comments]:
++                if not text:
++                    continue
+                 for match in self.USERNAME_RE.findall(text):
+-                    if match[1] in refs:
++                    if match[1] in usernames:
+                         continue
+                     user = self.user(username=match[1])
+                     if not user:
+                         continue
+-                    refs.add(user.username)
++                    usernames.add(user.username)
+                     issue._watchers.append(user)
+ 
+         if member == 'comments':
+@@ -338,6 +350,8 @@ def populate(self, issue, member=None):
+             refs = set()
+ 
+             for text in [issue.description] + [comment.content for comment in issue.comments]:
++                if not text:
++                    continue
+                 for match in self.ISSUE_LINK_RE.findall(text):
+                     candidate = self.issue(int(match))
+                     if candidate.link in refs or candidate.id == issue.id:
+@@ -346,11 +360,11 @@ def populate(self, issue, member=None):
+                     refs.add(candidate.link)
+ 
+                 for match in self.REFERENCE_RE.findall(text):
+-                    candidate = GenericTracker.from_string(match[0])
+-                    if not candidate or candidate.link in refs or candidate.id == issue.id:
++                    referenced = GenericTracker.from_string(match[0])
++                    if not referenced or referenced.link in refs or referenced.id == issue.id:
+                         continue
+-                    issue._references.append(candidate)
+-                    refs.add(candidate.link)
++                    issue._references.append(referenced)
++                    refs.add(referenced.link)
+ 
+             response = self.request(path='issues/{}/timeline'.format(issue.id))
+             if response:
+@@ -368,8 +382,13 @@ def populate(self, issue, member=None):
+ 
+         return issue
+ 
+-    def set(self, issue, assignee=None, opened=None, why=None, project=None, component=None, version=None, labels=None, original=None, source_changes=None, state=None, substate=None, see_also=None, **properties):
+-        update_dict = dict()
++    def set(
++        self, issue: Issue, assignee: User | None = None, opened: bool | None = None, why: str | None = None,
++        project: str | None = None, component: str | None = None, version: str | None = None, labels: list[str] | None = None,
++        original: Issue | None = None, source_changes: list[str] | None = None, state: str | None = None, substate: str | None = None,
++        see_also: list[str] | None = None, **properties: Any,
++    ) -> Issue | Issue.Comment | None:
++        update_dict: dict[str, Any] = dict()
+ 
+         if properties:
+             raise TypeError("'{}' is an invalid property".format(list(properties.keys())[0]))
+@@ -378,6 +397,8 @@ def set(self, issue, assignee=None, opened=None, why=None, project=None, compone
+             if not isinstance(assignee, User):
+                 raise TypeError("Must assign to '{}', not '{}'".format(User, type(assignee)))
+             issue._assignee = self.user(name=assignee.name, username=assignee.username, email=assignee.email)
++            if not issue._assignee:
++                return None
+             assignees = [issue._assignee.username]
+             if self.add_assignees(issue, assignees) != assignees:
+                 return None
+@@ -405,7 +426,7 @@ def set(self, issue, assignee=None, opened=None, why=None, project=None, compone
+             if version and version not in versions:
+                 raise ValueError("'{}' is not a recognized version of '{}'".format(version, project))
+ 
+-            labels = (labels or issue.labels)
++            labels = (labels or issue.labels or [])
+             index = 0
+             while index < len(labels):
+                 label = labels[index]
+@@ -466,13 +487,14 @@ def set(self, issue, assignee=None, opened=None, why=None, project=None, compone
+             sys.stderr.write('GitHub does not support the see_also field at this time\n')
+             return None
+ 
+-        if issue and original:
+-            issue = self.add_comment(issue, 'Duplicate of #{}'.format(original.id))
+-        if issue and why:
+-            issue = self.add_comment(issue, why)
+-        return issue
++        result: Issue | Issue.Comment | None = issue
++        if result and original:
++            result = self.add_comment(issue, 'Duplicate of #{}'.format(original.id))
++        if result and why:
++            result = self.add_comment(issue, why)
++        return result
+ 
+-    def add_assignees(self, issue, assignees):
++    def add_assignees(self, issue: Issue, assignees: list[int | str | None]) -> list[str]:
+         response = self.request(
+             'issues/{id}/assignees'.format(id=issue.id),
+             method='POST',
+@@ -490,7 +512,7 @@ def add_assignees(self, issue, assignees):
+             sys.stderr.write('Could not assign {} to issue'.format(missed_assignees))
+         return response_assignees
+ 
+-    def add_comment(self, issue, text):
++    def add_comment(self, issue: Issue, text: str) -> Issue.Comment | None:
+         data = self.request(
+             'issues/{id}/comments'.format(id=issue.id),
+             method='POST',
+@@ -505,7 +527,7 @@ def add_comment(self, issue, text):
+         if tm:
+             tm = int(calendar.timegm(datetime.strptime(tm, '%Y-%m-%dT%H:%M:%SZ').timetuple()))
+         else:
+-            tm = time.time()
++            tm = int(time.time())
+ 
+         result = Issue.Comment(
+             user=self.user(username=data.get('user', {}).get('login')),
+@@ -520,7 +542,7 @@ def add_comment(self, issue, text):
+ 
+     @property
+     @webkitcorepy.decorators.Memoize()
+-    def labels(self):
++    def labels(self) -> dict[str, dict[str, Any]]:
+         response = self.request('labels')
+         result = {}
+         for label in response:
+@@ -533,8 +555,8 @@ def labels(self):
+         return result
+ 
+     @property
+-    def projects(self):
+-        result = dict(
++    def projects(self) -> dict[str, dict[str, Any]]:
++        result: dict[str, Any] = dict(
+             versions=[],
+             components=dict(),
+         )
+@@ -550,10 +572,10 @@ def projects(self):
+         return {}
+ 
+     def create(
+-        self, title, description,
+-        project=None, component=None, version=None,
+-        labels=None, assign=True,
+-    ):
++        self, title: str, description: str,
++        project: str | None = None, component: str | None = None, version: str | None = None,
++        labels: list[str] | None = None, assign: bool = True,
++    ) -> Issue | None:
+         if not title:
+             raise ValueError('Must define title to create issue')
+         if not description:
+@@ -597,14 +619,17 @@ def create(
+             if label not in self.labels:
+                 raise ValueError("'{}' is not a recognized label in '{}'".format(label, self.url))
+ 
+-        data = dict(
++        data: dict[str, Any] = dict(
+             title=title,
+             body=description,
+         )
+         if labels:
+             data['labels'] = labels
+         if assign:
+-            data['assignee'] = self.me().username
++            me = self.me()
++            if not me:
++                raise RuntimeError('Failed to determine the current GitHub user')
++            data['assignee'] = me.username
+ 
+         response = self.request(
+             'issues',
+@@ -618,7 +643,7 @@ def create(
+ 
+         return self.issue(response['number'])
+ 
+-    def parse_error(self, json):
++    def parse_error(self, json: dict[str, Any]) -> str:
+         message = json.get('message', 'Empty Message')
+         error_messages = []
+         for error in json.get('errors', []):
+@@ -654,6 +679,6 @@ def parse_error(self, json):
+ 
+         return 'Error Message: {}\n{}'.format(message, ''.join(error_messages))
+ 
+-    def cc_radar(self, issue, block=False, timeout=None, radar=None):
++    def cc_radar(self, issue: Issue, block: bool = False, timeout: float | None = None, radar: Issue | None = None) -> None:
+         sys.stderr.write('No radar CC implemented for GitHub Issues\n')
+         return None
+diff --git a/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/issue.py b/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/issue.py
+index 3fade10af1a9f..aced610b329a5 100644
+--- a/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/issue.py
++++ b/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/issue.py
+@@ -20,7 +20,10 @@
+ # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ 
++from __future__ import annotations
++
+ import sys
++from typing import Any, Callable
+ 
+ from .tracker import Tracker
+ from .user import User
+@@ -30,7 +33,7 @@
+ 
+ class Issue(object):
+     class Comment(object):
+-        def __init__(self, user, timestamp, content):
++        def __init__(self, user: User | None, timestamp: int | str | None, content: str | None) -> None:
+             if user and not isinstance(user, User):
+                 raise TypeError("Expected 'user' to be of type {}, got '{}'".format(User, user))
+             else:
+@@ -40,13 +43,13 @@ def __init__(self, user, timestamp, content):
+                 timestamp = int(timestamp)
+             if timestamp and not isinstance(timestamp, int):
+                 raise TypeError("Expected 'timestamp' to be of type int, got '{}'".format(timestamp))
+-            self.timestamp = timestamp
++            self.timestamp = timestamp if isinstance(timestamp, int) else None
+ 
+             if content and not isinstance(content, string_utils.basestring):
+                 raise ValueError("Expected 'content' to be a string, got '{}'".format(content))
+             self.content = content
+ 
+-        def __repr__(self):
++        def __repr__(self) -> str:
+             return '({} @ {}) {}'.format(
+                 self.user,
+                 datetime.fromtimestamp(self.timestamp, timezone.utc) if self.timestamp else '-',
+@@ -56,129 +59,134 @@ def __repr__(self):
+     class Attachment(object):
+         PATCH_SUFFIXES = ('.patch', '.diff')
+ 
+-        def __init__(self, name, content_type=None, contents=None):
++        def __init__(self, name: str, content_type: str | None = None, contents: bytes | Callable[..., Any] | str | None = None) -> None:
+             self.name = name
+             self.content_type = content_type
+             self._contents = contents
+ 
+-        def __repr__(self):
++        def __repr__(self) -> str:
+             return self.name or '<unnamed attachment>'
+ 
+         @property
+-        def is_patch(self):
++        def is_patch(self) -> bool:
+             return bool(self.name) and self.name.lower().endswith(self.PATCH_SUFFIXES)
+ 
+-        def contents(self):
++        def contents(self) -> bytes | str | None:
+             '''The attachment's bytes, retrieved and cached on first access. `contents` passed to the
+             constructor may be the bytes themselves or a zero-argument callable that fetches them, so
+             that a tracker can defer downloading until a caller actually wants the data. Returns None
+             if the content could not be retrieved (for example, a locked radar attachment).'''
+-            if callable(self._contents):
+-                self._contents = self._contents()
+-            return self._contents
+-
+-    def __init__(self, id, tracker):
++            contents = self._contents
++            if callable(contents):
++                contents = self._contents = contents()
++            return contents
++
++    # Trackers fill in an issue's properties as they're accessed, and any may remain None if the
++    # tracker doesn't know them.
++    def __init__(self, id: int | str, tracker: Tracker) -> None:
+         self.id = int(id)
+         self.tracker = tracker
+-        self._original = None
+-        self._duplicates = None
+-        self._related = None
+-
+-        self._link = None
+-        self._title = None
+-        self._timestamp = None
+-        self._modified = None
+-        self._creator = None
+-        self._description = None
+-        self._opened = None
+-        self._state = None
+-        self._substate = None
+-        self._assignee = None
+-        self._watchers = None
+-        self._comments = None
+-        self._references = None
+-        self._related_links = None
+-
+-        self._labels = None
+-        self._project = None
+-        self._component = None
+-        self._version = None
+-        self._milestone = None
+-        self._keywords = None
+-        self._classification = None
+-
+-        self._source_changes = None
+-
+-        self._attachments = None
++        self._original: Issue | None = None
++        self._duplicates: list[Issue] | None = None
++        self._related: dict[str, list[Issue]] | None = None
++
++        self._link: str | None = None
++        self._title: str | None = None
++        self._timestamp: int | None = None
++        self._modified: int | None = None
++        self._creator: User | None = None
++        self._description: str | None = None
++        self._opened: bool | None = None
++        self._state: str | None = None
++        self._substate: str | None = None
++        self._assignee: User | None = None
++        self._watchers: list[User] | None = None
++        self._comments: list[Issue.Comment] | None = None
++        self._references: list[Issue] | None = None
++        self._related_links: list[str] | None = None
++
++        self._labels: list[str] | None = None
++        self._project: str | None = None
++        self._component: str | None = None
++        self._version: str | None = None
++        self._milestone: str | None = None
++        self._keywords: list[str] | None = None
++        self._classification: str | None = None
++
++        self._source_changes: list[str] | None = None
++
++        self._attachments: list[Issue.Attachment] | None = None
+ 
+         self.tracker.populate(self, None)
+ 
+-    def __str__(self):
++    def __str__(self) -> str:
+         return '{} {}'.format(self.link, self.title)
+ 
+     @property
+-    def link(self):
++    def link(self) -> str:
+         if self._link is None:
+             self.tracker.populate(self, 'link')
++        # Trackers always know an issue's link.
++        assert self._link is not None
+         return self._link
+ 
+     @property
+-    def title(self):
++    def title(self) -> str | None:
+         if self._title is None:
+             self.tracker.populate(self, 'title')
+         return self._title
+ 
+     @property
+-    def timestamp(self):
++    def timestamp(self) -> int | None:
+         if self._timestamp is None:
+             self.tracker.populate(self, 'timestamp')
+         return self._timestamp
+ 
+     @property
+-    def modified(self):
++    def modified(self) -> int | None:
+         if self._modified is None:
+             self.tracker.populate(self, 'modified')
+         return self._modified
+ 
+     @property
+-    def creator(self):
++    def creator(self) -> User | None:
+         if self._creator is None:
+             self.tracker.populate(self, 'creator')
+         return self._creator
+ 
+     @property
+-    def description(self):
++    def description(self) -> str | None:
+         if self._description is None:
+             self.tracker.populate(self, 'description')
+         return self._description
+ 
+     @property
+-    def state(self):
++    def state(self) -> str | None:
+         if self._state is None:
+             self.tracker.populate(self, 'state')
+         return self._state
+ 
+     @property
+-    def substate(self):
++    def substate(self) -> str | None:
+         if self._substate is None:
+             self.tracker.populate(self, 'substate')
+         return self._substate
+ 
+-    def set_state(self, state, substate=None):
++    def set_state(self, state: str, substate: str | None = None) -> bool:
+         return bool(self.tracker.set(self, state=state, substate=substate))
+ 
+     @property
+-    def opened(self):
++    def opened(self) -> bool | None:
+         if self._opened is None:
+             self.tracker.populate(self, 'opened')
+         return self._opened
+ 
+-    def open(self, why=None):
++    def open(self, why: str | None = None) -> bool:
+         if self.opened:
+             return False
+         return bool(self.tracker.set(self, opened=True, why=why))
+ 
+-    def close(self, why=None, original=None):
++    def close(self, why: str | None = None, original: Issue | None = None) -> bool:
+         if not self.opened:
+             return False
+         if original and (self.tracker.NAME != original.tracker.NAME or getattr(self.tracker, 'url', None) != getattr(original.tracker, 'url', None)):
+@@ -186,132 +194,132 @@ def close(self, why=None, original=None):
+         return bool(self.tracker.set(self, opened=False, why=why, original=original))
+ 
+     @property
+-    def original(self):
++    def original(self) -> Issue | None:
+         if self._opened is None:
+             self.tracker.populate(self, 'opened')
+         return self._original
+ 
+     @property
+-    def duplicates(self):
++    def duplicates(self) -> list[Issue] | None:
+         if self._duplicates is None:
+             self.tracker.populate(self, 'duplicates')
+         return self._duplicates
+ 
+     @property
+-    def related(self):
++    def related(self) -> dict[str, list[Issue]] | None:
+         if self._related is None:
+             self.tracker.populate(self, 'related')
+         return self._related
+ 
+-    def relate(self, **relations):
++    def relate(self, **relations: Issue | list[Issue] | None) -> Issue | Issue.Comment | None:
+         return self.tracker.relate(self, **relations)
+ 
+-    def unrelate(self, **relations):
++    def unrelate(self, **relations: Issue | list[Issue] | None) -> Issue | Issue.Comment | None:
+         return self.tracker.unrelate(self, **relations)
+ 
+     @property
+-    def assignee(self):
++    def assignee(self) -> User | None:
+         if self._assignee is None:
+             self.tracker.populate(self, 'assignee')
+         return self._assignee
+ 
+-    def assign(self, assignee, why=None):
++    def assign(self, assignee: User | None, why: str | None = None) -> User | None:
+         self.tracker.set(self, assignee=assignee, why=why)
+         return self.assignee
+ 
+     @property
+-    def watchers(self):
++    def watchers(self) -> list[User] | None:
+         if self._watchers is None:
+             self.tracker.populate(self, 'watchers')
+         return self._watchers
+ 
+     @property
+-    def comments(self):
++    def comments(self) -> list[Issue.Comment]:
+         if self._comments is None:
+             self.tracker.populate(self, 'comments')
+         return self._comments or []
+ 
+     @property
+-    def references(self):
++    def references(self) -> list[Issue]:
+         if self._references is None:
+             self.tracker.populate(self, 'references')
+         return self._references or []
+ 
+     @property
+-    def related_links(self):
++    def related_links(self) -> list[str] | None:
+         if self._related_links is None:
+             self.tracker.populate(self, 'see_also')
+         return self._related_links
+ 
+-    def add_related_links(self, see_also):
++    def add_related_links(self, see_also: list[str]) -> Issue | Issue.Comment | None:
+         return self.tracker.set(self, see_also=see_also)
+ 
+-    def add_comment(self, text):
++    def add_comment(self, text: str) -> Issue.Comment | None:
+         return self.tracker.add_comment(self, text)
+ 
+     @property
+-    def labels(self):
++    def labels(self) -> list[str] | None:
+         if self._labels is None:
+             self.tracker.populate(self, 'labels')
+         return self._labels
+ 
+-    def set_labels(self, labels):
++    def set_labels(self, labels: list[str]) -> Issue | Issue.Comment | None:
+         return self.tracker.set(self, labels=labels)
+ 
+     @property
+-    def project(self):
++    def project(self) -> str | None:
+         if self._project is None:
+             self.tracker.populate(self, 'project')
+         return self._project
+ 
+     @property
+-    def component(self):
++    def component(self) -> str | None:
+         if self._component is None:
+             self.tracker.populate(self, 'component')
+         return self._component
+ 
+     @property
+-    def version(self):
++    def version(self) -> str | None:
+         if self._version is None:
+             self.tracker.populate(self, 'version')
+         return self._version
+ 
+     @property
+-    def milestone(self):
++    def milestone(self) -> str | None:
+         if self._milestone is None:
+             self.tracker.populate(self, 'milestone')
+         return self._milestone or None
+ 
+     @property
+-    def keywords(self):
++    def keywords(self) -> list[str] | None:
+         if self._keywords is None:
+             self.tracker.populate(self, 'keywords')
+         return self._keywords
+ 
+-    def set_keywords(self, keywords):
++    def set_keywords(self, keywords: list[str]) -> Issue | Issue.Comment | None:
+         return self.tracker.set(self, keywords=keywords)
+ 
+     @property
+-    def classification(self):
++    def classification(self) -> str | None:
+         if self._classification is None:
+             self.tracker.populate(self, 'classification')
+         return self._classification
+ 
+     @property
+-    def source_changes(self):
++    def source_changes(self) -> list[str] | None:
+         if self._source_changes is None:
+             self.tracker.populate(self, 'source_changes')
+         return self._source_changes
+ 
+     @property
+-    def attachments(self):
++    def attachments(self) -> list[Issue.Attachment] | None:
+         '''The issue's attachments, or None if the tracker has no concept of attachments.'''
+         if self._attachments is None:
+             self.tracker.populate(self, 'attachments')
+         return self._attachments
+ 
+     @property
+-    def patches(self):
++    def patches(self) -> list[Issue.Attachment] | None:
+         '''The subset of `attachments` that look like patches, or None if the tracker has no concept
+         of attachments.'''
+         attachments = self.attachments
+@@ -319,31 +327,32 @@ def patches(self):
+             return None
+         return [attachment for attachment in attachments if attachment.is_patch]
+ 
+-    def add_attachment(self, name, data, content_type=None, summary=None):
++    def add_attachment(self, name: str, data: bytes, content_type: str | None = None, summary: str | None = None) -> Issue.Attachment:
+         '''Attaches `data` (bytes) as `name`; `content_type` is guessed from the name and `summary` defaults to the name.
+         Returns the new attachment; raises RuntimeError, carrying the tracker's message, if the tracker refuses it.'''
+         return self.tracker.add_attachment(self, name, data, content_type=content_type, summary=summary)
+ 
+-    def add_source_change(self, line):
++    def add_source_change(self, line: str) -> Issue | Issue.Comment | None:
+         parts = line.split(', ')
+         parts[-1] = parts[-1][:12]
+         search_for = ', '.join(parts) if parts[-1] else line
+ 
+-        for change in self.source_changes:
++        source_changes = self.source_changes or []
++        for change in source_changes:
+             if change.startswith(search_for):
+                 sys.stderr.write("'{}' is already a registered source change\n".format(line))
+                 return None
+-        return self.tracker.set(self, source_changes=self.source_changes + [line])
++        return self.tracker.set(self, source_changes=source_changes + [line])
+ 
+     @property
+-    def _redaction_match(self):
++    def _redaction_match(self) -> str:
+         result = ''
+         for member in ('title', 'project', 'component', 'version', 'classification'):
+             result += ';{}:{}'.format(member, getattr(self, member, ''))
+         return '{};keywords:{}'.format(result, ','.join(self.keywords or []))
+ 
+     @property
+-    def redacted(self):
++    def redacted(self) -> Tracker.Redaction:
+         match_string = self._redaction_match
+ 
+         for key, value in self.tracker._redact_exemption.items():
+@@ -354,21 +363,21 @@ def redacted(self):
+                     reason="is a {}".format(self.tracker.NAME) if key.pattern == '.*' else "matches '{}'".format(key.pattern),
+                 )
+ 
+-        match_strings = {self.link: match_string}
++        match_strings: dict[str, str | None] = {self.link: match_string}
+         duplicates = self.duplicates or []
+         originals = [self.original] if self.original else []
+         for related_issue in duplicates + originals:
+-            match_string = related_issue._redaction_match
++            related_match_string: str | None = related_issue._redaction_match
+             for key, value in self.tracker._redact_exemption.items():
+-                if key.search(match_string) and value:
+-                    match_string = None
++                if related_match_string and key.search(related_match_string) and value:
++                    related_match_string = None
+                     break
+-            if match_string:
+-                match_strings[related_issue.link] = match_string
++            if related_match_string:
++                match_strings[related_issue.link] = related_match_string
+ 
+         for m_link, m_string in match_strings.items():
+             for key, value in self.tracker._redact.items():
+-                if key.search(m_string):
++                if m_string is not None and key.search(m_string):
+                     if key.pattern == '.*':
+                         reason = "is a {}".format(self.tracker.NAME)
+                     elif m_link != self.link:
+@@ -381,36 +390,36 @@ def redacted(self):
+                     )
+         return self.tracker.Redaction(redacted=False)
+ 
+-    def set_component(self, project=None, component=None, version=None):
++    def set_component(self, project: str | None = None, component: str | None = None, version: str | None = None) -> Issue | Issue.Comment | None:
+         return self.tracker.set(self, project=project, component=component, version=version)
+ 
+-    def cc_radar(self, block=False, timeout=None, radar=None):
++    def cc_radar(self, block: bool = False, timeout: float | None = None, radar: Issue | None = None) -> Issue | None:
+         return self.tracker.cc_radar(self, block=block, timeout=timeout, radar=radar)
+ 
+-    def __hash__(self):
++    def __hash__(self) -> int:
+         return hash(self.link)
+ 
+-    def __cmp__(self, other):
++    def __cmp__(self, other: object) -> int:
+         if not isinstance(other, Issue):
+             raise ValueError('Cannot compare {} with {}'.format(Issue, type(other)))
+         if self.link == other.link:
+             return 0
+         return 1 if self.link > other.link else -1
+ 
+-    def __eq__(self, other):
++    def __eq__(self, other: object) -> bool:
+         return self.__cmp__(other) == 0
+ 
+-    def __ne__(self, other):
++    def __ne__(self, other: object) -> bool:
+         return self.__cmp__(other) != 0
+ 
+-    def __lt__(self, other):
++    def __lt__(self, other: Issue) -> bool:
+         return self.__cmp__(other) < 0
+ 
+-    def __le__(self, other):
++    def __le__(self, other: Issue) -> bool:
+         return self.__cmp__(other) <= 0
+ 
+-    def __gt__(self, other):
++    def __gt__(self, other: Issue) -> bool:
+         return self.__cmp__(other) > 0
+ 
+-    def __ge__(self, other):
++    def __ge__(self, other: Issue) -> bool:
+         return self.__cmp__(other) >= 0
+diff --git a/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/mocks/__init__.py b/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/mocks/__init__.py
+index 29049813bf067..1fd18a794bee7 100644
+--- a/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/mocks/__init__.py
++++ b/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/mocks/__init__.py
+@@ -20,7 +20,20 @@
+ # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ 
++from __future__ import annotations
++
+ from .bugzilla import Bugzilla
+ from .data import ISSUES, USERS, PROJECTS, MILESTONES
+ from .github import GitHub
+ from .radar import Radar, NoRadar
++
++__all__ = [
++    'Bugzilla',
++    'GitHub',
++    'ISSUES',
++    'MILESTONES',
++    'NoRadar',
++    'PROJECTS',
++    'Radar',
++    'USERS',
++]
+diff --git a/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/mocks/base.py b/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/mocks/base.py
+index 9a72319e70fc3..ad4814c4d2da7 100644
+--- a/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/mocks/base.py
++++ b/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/mocks/base.py
+@@ -19,31 +19,42 @@
+ # CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++from __future__ import annotations
++
+ import copy
++from typing import Any, Iterable
+ 
+ from webkitbugspy import User
+ 
+ 
+ class Base(object):
+     @classmethod
+-    def transform_user(cls, user):
++    def transform_user(cls, user: User) -> User:
+         return User(
+             name=user.name,
+             username=user.username,
+             emails=user.emails,
+         )
+ 
+-    def __init__(self, users=None, issues=None, projects=None):
++    def __init__(self, users: User.Mapping | Iterable[User] | None = None, issues: Iterable[dict[str, Any]] | None = None, projects: dict[str, dict[str, Any]] | None = None) -> None:
+         self.users = User.Mapping()
+         for user in users or []:
+             self.users.add(type(self).transform_user(user))
+ 
+         self.projects = projects or dict()
+-        self.issues = {}
++        # Issues are described by the same untyped, JSON-like dictionaries as the test data.
++        self.issues: dict[int, Any] = {}
+         for issue in issues or []:
+             self.add(issue)
+ 
+-    def add(self, bug_data):
++    def _fixture_user(self, key: str | int | None) -> User:
++        # Mocks only refer to users which are part of their test data.
++        user = self.users[key]
++        if not user:
++            raise KeyError(key)
++        return user
++
++    def add(self, bug_data: dict[str, Any]) -> int:
+         if not isinstance(bug_data, dict):
+             raise ValueError('Expected bug data to be dictionary')
+ 
+diff --git a/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/mocks/bugzilla.py b/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/mocks/bugzilla.py
+index 6874e378f92d5..d2a0b6362a52a 100644
+--- a/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/mocks/bugzilla.py
++++ b/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/mocks/bugzilla.py
+@@ -20,11 +20,14 @@
+ # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ 
++from __future__ import annotations
++
+ import base64
+ import json
+ import re
+ import time
+ import urllib
++from typing import Any, Iterable, TYPE_CHECKING
+ 
+ from .base import Base
+ 
+@@ -32,25 +35,32 @@
+ from webkitbugspy.mocks.radar import Radar as RadarMock
+ from webkitcorepy import mocks, string_utils
+ 
++if TYPE_CHECKING:
++    from webkitcorepy.mocks.environment import Environment
++    from webkitcorepy.mocks.requests_ import Response
++
+ 
+ class Bugzilla(Base, mocks.Requests):
+     top = None
+     CREDENTIAL_RE = re.compile(r'\??login=(?P<login>\S+)\&password=(?P<password>\S+)\&?$')
+ 
+     @classmethod
+-    def time_string(cls, timestamp):
++    def time_string(cls, timestamp: int) -> str:
+         from datetime import datetime, timedelta, timezone
+         return datetime.fromtimestamp(timestamp - timedelta(hours=7).seconds, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+ 
+     @classmethod
+-    def transform_user(cls, user):
++    def transform_user(cls, user: User) -> User:
+         return User(
+             name=user.name,
+             username=user.email,
+             emails=user.emails,
+         )
+ 
+-    def __init__(self, hostname='bugs.example.com', users=None, issues=None, environment=None, projects=None):
++    def __init__(
++        self, hostname: str = 'bugs.example.com', users: User.Mapping | Iterable[User] | None = None, issues: Iterable[dict[str, Any]] | None = None,
++        environment: Environment | None = None, projects: dict[str, dict[str, Any]] | None = None,
++    ) -> None:
+         Base.__init__(self, users=users, issues=issues, projects=projects)
+         mocks.Requests.__init__(self, hostname)
+         self._comment_count = 1
+@@ -64,16 +74,15 @@ def __init__(self, hostname='bugs.example.com', users=None, issues=None, environ
+         for issue in self.issues.values():
+             self._comment_count += (1 + len(issue.get('comments', [])))
+ 
+-    def __enter__(self):
++    def __enter__(self) -> Bugzilla:
+         self._environment.__enter__()
+         return super(Bugzilla, self).__enter__()
+ 
+-    def __exit__(self, *args, **kwargs):
+-        result = super(Bugzilla, self).__exit__(*args, **kwargs)
++    def __exit__(self, *args: Any, **kwargs: Any) -> None:
++        super(Bugzilla, self).__exit__(*args, **kwargs)
+         self._environment.__exit__(*args, **kwargs)
+-        return result
+ 
+-    def _user(self, url, username):
++    def _user(self, url: str, username: str) -> Response:
+         user = self.users[username]
+         if not user:
+             return mocks.Response(
+@@ -93,7 +102,7 @@ def _user(self, url, username):
+             )],
+         ), url=url)
+ 
+-    def _user_for_credentials(self, credentials):
++    def _user_for_credentials(self, credentials: str | None) -> User | None:
+         if not credentials:
+             return None
+         match = self.CREDENTIAL_RE.match(credentials)
+@@ -101,7 +110,7 @@ def _user_for_credentials(self, credentials):
+             return None
+         return self.users.get(match.group('login'))
+ 
+-    def _issue(self, url, id, credentials=None, data=None):
++    def _issue(self, url: str, id: int, credentials: str | None = None, data: Any = None) -> Response:
+         user = self._user_for_credentials(credentials)
+ 
+         if id not in self.issues:
+@@ -169,7 +178,7 @@ def _issue(self, url, id, credentials=None, data=None):
+                 'regressions': 'regressed_by',
+             }
+ 
+-            def related_for(number, relation):
++            def related_for(number: int, relation: str) -> list[int]:
+                 related = self.issues[number].setdefault('related', {key: [] for key in INVERSE})
+                 return related.setdefault(relation, [])
+ 
+@@ -236,7 +245,7 @@ def related_for(number, relation):
+                 status='REOPENED' if issue['opened'] else 'RESOLVED',
+                 resolution='' if issue['opened'] else 'FIXED',
+                 dupe_of=issue['original']['id'] if issue.get('original', None) else None,
+-                creator=self.users[issue['creator'].name].username,
++                creator=self._fixture_user(issue['creator'].name).username,
+                 product=issue.get('project'),
+                 component=issue.get('component'),
+                 version=issue.get('version'),
+@@ -247,18 +256,18 @@ def related_for(number, relation):
+                 keywords=issue.get('keywords', []),
+                 creator_detail=dict(
+                     email=issue['creator'].email,
+-                    name=self.users[issue['creator'].name].username,
++                    name=self._fixture_user(issue['creator'].name).username,
+                     real_name=issue['creator'].name,
+-                ), assigned_to=self.users[issue['assignee'].name].username,
++                ), assigned_to=self._fixture_user(issue['assignee'].name).username,
+                 assigned_to_detail=dict(
+                     email=issue['assignee'].email,
+-                    name=self.users[issue['assignee'].name].username,
++                    name=self._fixture_user(issue['assignee'].name).username,
+                     real_name=issue['assignee'].name,
+-                ), cc=[self.users[user.name].username for user in issue.get('watchers', [])],
++                ), cc=[self._fixture_user(user.name).username for user in issue.get('watchers', [])],
+                 cc_detail=[
+                     dict(
+                         email=user.email,
+-                        name=self.users[user.name].username,
++                        name=self._fixture_user(user.name).username,
+                         real_name=user.name,
+                     ) for user in issue.get('watchers', [])
+                 ], see_also=[
+@@ -267,7 +276,7 @@ def related_for(number, relation):
+             )],
+         ), url=url)
+ 
+-    def _see_also(self, url, id):
++    def _see_also(self, url: str, id: int) -> Response:
+         if id not in self.issues:
+             return mocks.Response(
+                 url=url,
+@@ -289,7 +298,7 @@ def _see_also(self, url, id):
+             )],
+         ), url=url)
+ 
+-    def _attachment_records(self):
++    def _attachment_records(self) -> list[tuple[int, int, dict[str, Any]]]:
+         records = []
+         global_id = 0
+         for bug_id in sorted(self.issues.keys()):
+@@ -298,7 +307,7 @@ def _attachment_records(self):
+                 records.append((global_id, bug_id, attachment))
+         return records
+ 
+-    def _attachment_json(self, attachment_id, bug_id, attachment, include_data=True):
++    def _attachment_json(self, attachment_id: int, bug_id: int, attachment: dict[str, Any], include_data: bool = True) -> dict[str, Any]:
+         result = dict(
+             id=attachment_id,
+             bug_id=bug_id,
+@@ -311,7 +320,7 @@ def _attachment_json(self, attachment_id, bug_id, attachment, include_data=True)
+             result['data'] = base64.b64encode(string_utils.encode(attachment.get('data', b''))).decode('ascii')
+         return result
+ 
+-    def _attachments(self, url, id, query=None):
++    def _attachments(self, url: str, id: int, query: str | None = None) -> Response:
+         if id not in self.issues:
+             return mocks.Response(
+                 url=url,
+@@ -332,7 +341,7 @@ def _attachments(self, url, id, query=None):
+             ]},
+         ), url=url)
+ 
+-    def _attachment(self, url, attachment_id):
++    def _attachment(self, url: str, attachment_id: int) -> Response:
+         for record_id, bug_id, attachment in self._attachment_records():
+             if record_id == attachment_id:
+                 return mocks.Response.fromJson(dict(
+@@ -340,7 +349,7 @@ def _attachment(self, url, attachment_id):
+                 ), url=url)
+         return mocks.Response.create404(url)
+ 
+-    def _post_attachment(self, url, id, credentials, data):
++    def _post_attachment(self, url: str, id: int, credentials: str | None, data: dict[str, Any]) -> Response:
+         user = self._user_for_credentials(credentials)
+ 
+         if not user:
+@@ -384,7 +393,7 @@ def _post_attachment(self, url, id, credentials, data):
+             url=url,
+         )
+ 
+-    def _comments(self, url, id):
++    def _comments(self, url: str, id: int) -> Response:
+         if id not in self.issues:
+             return mocks.Response(
+                 url=url,
+@@ -402,7 +411,7 @@ def _comments(self, url, id):
+             bugs={str(id): dict(comments=[
+                 dict(
+                     bug_id=id,
+-                    creator=self.users[issue['creator'].name].username,
++                    creator=self._fixture_user(issue['creator'].name).username,
+                     creation_time=self.time_string(issue['timestamp']),
+                     time=self.time_string(issue['timestamp']),
+                     text=issue['description'],
+@@ -410,7 +419,7 @@ def _comments(self, url, id):
+             ] + [
+                 dict(
+                     bug_id=id,
+-                    creator=self.users[comment.user.name].username,
++                    creator=self._fixture_user(comment.user.name).username,
+                     creation_time=self.time_string(comment.timestamp),
+                     time=self.time_string(comment.timestamp),
+                     text=comment.content,
+@@ -418,7 +427,7 @@ def _comments(self, url, id):
+             ])},
+         ), url=url)
+ 
+-    def _post_comment(self, url, id, credentials, data):
++    def _post_comment(self, url: str, id: int, credentials: str | None, data: dict[str, Any]) -> Response:
+         comment = data.get('comment', None)
+         user = self._user_for_credentials(credentials)
+ 
+@@ -440,7 +449,7 @@ def _post_comment(self, url, id, credentials, data):
+             url=url,
+         )
+ 
+-    def _product_details(self, url, id):
++    def _product_details(self, url: str, id: int) -> Response:
+         for name, product in self.projects.items():
+             if product['id'] != id:
+                 continue
+@@ -466,7 +475,7 @@ def _product_details(self, url, id):
+             url=url,
+         )
+ 
+-    def _fields(self, url, id):
++    def _fields(self, url: str, id: str) -> Response:
+         return mocks.Response.fromJson(
+             dict(fields=[dict(
+                 id=10,
+@@ -477,7 +486,7 @@ def _fields(self, url, id):
+             )]), url=url
+         )
+ 
+-    def _create(self, url, credentials, data):
++    def _create(self, url: str, credentials: str | None, data: dict[str, Any]) -> Response:
+         user = self._user_for_credentials(credentials)
+         assignee = self.users.get(data['assigned_to']) if 'assigned_to' in data else None
+         if not user:
+@@ -539,7 +548,7 @@ def _create(self, url, credentials, data):
+             url=url,
+         )
+ 
+-    def _bug_html(self, url, id):
++    def _bug_html(self, url: str, id: int) -> Response:
+         if id not in self.issues:
+             return mocks.Response(
+                 url=url,
+@@ -575,7 +584,7 @@ def _bug_html(self, url, id):
+             text=html + '</body>\n</html>\n',
+         )
+ 
+-    def request(self, method, url, data=None, params=None, auth=None, json=None, **kwargs):
++    def request(self, method: str, url: str, data: Any = None, params: Any = None, auth: Any = None, json: Any = None, **kwargs: Any) -> Response:
+         if not url.startswith('http://') and not url.startswith('https://'):
+             return mocks.Response.create404(url)
+ 
+diff --git a/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/mocks/github.py b/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/mocks/github.py
+index 9e58ec94307cd..b38adb110ed99 100644
+--- a/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/mocks/github.py
++++ b/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/mocks/github.py
+@@ -20,15 +20,23 @@
+ # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ 
++from __future__ import annotations
++
+ import json
+ import re
+ import time
++from typing import Any, Iterable, TYPE_CHECKING
+ 
+ from .base import Base
+ 
+ from webkitbugspy import User, Issue, github
+ from webkitcorepy import mocks
+ 
++if TYPE_CHECKING:
++    from requests.auth import HTTPBasicAuth
++    from webkitcorepy.mocks.environment import Environment
++    from webkitcorepy.mocks.requests_ import Response
++
+ 
+ class GitHub(Base, mocks.Requests):
+     top = None
+@@ -45,7 +53,9 @@ class GitHub(Base, mocks.Requests):
+     }
+ 
+     @classmethod
+-    def transform_user(cls, user):
++    def transform_user(cls, user: User) -> User:
++        # GitHub users in the test data all have emails, whose names are their usernames.
++        assert user.email
+         return User(
+             name=user.name,
+             username=user.email.split('@')[0],
+@@ -53,11 +63,14 @@ def transform_user(cls, user):
+         )
+ 
+     @classmethod
+-    def time_string(cls, timestamp):
++    def time_string(cls, timestamp: float | int) -> str:
+         from datetime import datetime, timedelta, timezone
+         return datetime.fromtimestamp(timestamp - timedelta(hours=7).seconds, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+ 
+-    def __init__(self, hostname='github.example.com/WebKit/WebKit', users=None, issues=None, environment=None, projects=None, labels=None):
++    def __init__(
++        self, hostname: str = 'github.example.com/WebKit/WebKit', users: User.Mapping | Iterable[User] | None = None, issues: Iterable[dict[str, Any]] | None = None,
++        environment: Environment | None = None, projects: dict[str, dict[str, Any]] | None = None, labels: dict[str, dict[str, str]] | None = None,
++    ) -> None:
+         hostname, repo = hostname.split('/', 1)
+         self.api_remote = 'api.{hostname}/repos/{repo}'.format(hostname=hostname, repo=repo)
+ 
+@@ -74,16 +87,16 @@ def __init__(self, hostname='github.example.com/WebKit/WebKit', users=None, issu
+ 
+         self.labels = labels or self.DEFAULT_LABELS
+ 
+-    def __enter__(self):
++    def __enter__(self) -> GitHub:
+         self._environment.__enter__()
+         return super(GitHub, self).__enter__()
+ 
+-    def __exit__(self, *args, **kwargs):
++    def __exit__(self, *args: Any, **kwargs: Any) -> None:
+         result = super(GitHub, self).__exit__(*args, **kwargs)
+         self._environment.__exit__(*args, **kwargs)
+         return result
+ 
+-    def _user(self, url, username):
++    def _user(self, url: str, username: int | str | None) -> Response:
+         user = self.users.get(username)
+         if not user:
+             return mocks.Response.create404(url)
+@@ -93,7 +106,7 @@ def _user(self, url, username):
+             email=user.email,
+         ), url=url)
+ 
+-    def _labels_for_issue(self, issue):
++    def _labels_for_issue(self, issue: dict[str, Any]) -> list[Any]:
+         ref_labels = self._labels(None).json()
+         labels = issue.get('labels', [])
+ 
+@@ -111,7 +124,7 @@ def _labels_for_issue(self, issue):
+                 labels.append(ref)
+         return labels
+ 
+-    def _issue(self, url, id, data=None):
++    def _issue(self, url: str, id: int, data: dict[str, Any] | None = None) -> Response:
+         if id not in self.issues:
+             return mocks.Response(
+                 url=url,
+@@ -137,17 +150,17 @@ def _issue(self, url, id, data=None):
+         return mocks.Response.fromJson(dict(
+             title=issue['title'],
+             body=issue['description'],
+-            user=dict(login=self.users[issue['creator'].name].username),
++            user=dict(login=self._fixture_user(issue['creator'].name).username),
+             created_at=self.time_string(issue['timestamp']),
+             updated_at=self.time_string(issue['modified' if issue.get('modified') else 'timestamp']),
+             state='opened' if issue['opened'] else 'closed',
+             labels=self._labels_for_issue(issue),
+             milestone=dict(title=issue['milestone']) if issue.get('milestone') else None,
+-            assignee=dict(login=self.users[issue['assignee'].name].username) if issue['assignee'] else None,
+-            assignees=[dict(login=self.users[user.name].username) for user in issue.get('watchers', [])],
++            assignee=dict(login=self._fixture_user(issue['assignee'].name).username) if issue['assignee'] else None,
++            assignees=[dict(login=self._fixture_user(user.name).username) for user in issue.get('watchers', [])],
+         ))
+ 
+-    def _comments(self, url, id):
++    def _comments(self, url: str, id: int) -> Response:
+         if id not in self.issues:
+             return mocks.Response(
+                 url=url,
+@@ -160,12 +173,12 @@ def _comments(self, url, id):
+             dict(
+                 body=comment.content,
+                 created_at=self.time_string(comment.timestamp),
+-                user=dict(login=self.users[comment.user.name].username),
++                user=dict(login=self._fixture_user(comment.user.name).username),
+ 
+             ) for comment in issue['comments']
+         ])
+ 
+-    def _post_comment(self, url, id, credentials, data):
++    def _post_comment(self, url: str, id: int, credentials: HTTPBasicAuth | None, data: dict[str, Any]) -> Response:
+         user = self.users.get(credentials.username) if credentials else None
+         body = data.get('body')
+ 
+@@ -188,7 +201,7 @@ def _post_comment(self, url, id, credentials, data):
+             ),
+         )
+ 
+-    def _timelines(self, url, id):
++    def _timelines(self, url: str, id: int) -> Response:
+         if id not in self.issues:
+             return mocks.Response(
+                 url=url,
+@@ -201,7 +214,7 @@ def _timelines(self, url, id):
+             dict(
+                 body=comment.content,
+                 created_at=self.time_string(comment.timestamp),
+-                actor=dict(login=self.users[comment.user.name].username),
++                actor=dict(login=self._fixture_user(comment.user.name).username),
+             ) for comment in issue['comments']
+         ] + [
+             dict(
+@@ -210,7 +223,7 @@ def _timelines(self, url, id):
+             ) for reference in issue.get('references', [])
+         ], url=url)
+ 
+-    def _labels(self, url):
++    def _labels(self, url: str | None) -> Response:
+         result = [dict(
+             name=name,
+             color=details['color'],
+@@ -232,7 +245,7 @@ def _labels(self, url):
+ 
+         return mocks.Response.fromJson(list(sorted(result, key=lambda v: v['name'])), url=url)
+ 
+-    def _create(self, url, credentials, data):
++    def _create(self, url: str, credentials: HTTPBasicAuth | None, data: dict[str, Any]) -> Response:
+         user = self.users.get(credentials.username) if credentials else None
+         assignee = self.users.get(data['assignee']) if 'assignee' in data else None
+ 
+@@ -268,17 +281,17 @@ def _create(self, url, credentials, data):
+             number=id,
+             title=issue['title'],
+             body=issue['description'],
+-            user=dict(login=self.users[issue['creator'].name].username),
++            user=dict(login=self._fixture_user(issue['creator'].name).username),
+             created_at=self.time_string(issue['timestamp']),
+             updated_at=self.time_string(issue['modified' if issue.get('modified') else 'timestamp']),
+             state='opened' if issue['opened'] else 'closed',
+             milestone=None,
+             labels=self._labels_for_issue(issue),
+-            assignee=dict(login=self.users[issue['assignee'].name].username) if issue['assignee'] else None,
+-            assignees=[dict(login=self.users[user.name].username) for user in issue.get('watchers', [])],
++            assignee=dict(login=self._fixture_user(issue['assignee'].name).username) if issue['assignee'] else None,
++            assignees=[dict(login=self._fixture_user(user.name).username) for user in issue.get('watchers', [])],
+         ), url=url)
+ 
+-    def _add_assignees(self, url, id, credentials, data):
++    def _add_assignees(self, url: str, id: int, credentials: HTTPBasicAuth | None, data: dict[str, Any]) -> Response:
+         if id not in self.issues:
+             return mocks.Response(
+                 url=url,
+@@ -298,7 +311,7 @@ def _add_assignees(self, url, id, credentials, data):
+         return mocks.Response.fromJson(dict(
+             title=issue['title'],
+             body=issue['description'],
+-            user=dict(login=self.users[issue['creator'].name].username),
++            user=dict(login=self._fixture_user(issue['creator'].name).username),
+             created_at=self.time_string(issue['timestamp']),
+             updated_at=self.time_string(issue['modified' if issue.get('modified') else 'timestamp']),
+             state='opened' if issue['opened'] else 'closed',
+@@ -307,7 +320,7 @@ def _add_assignees(self, url, id, credentials, data):
+             assignees=[dict(login=assignee) for assignee in issue['assignees']],
+         ))
+ 
+-    def request(self, method, url, data=None, params=None, auth=None, json=None, **kwargs):
++    def request(self, method: str, url: str, data: Any = None, params: dict[str, Any] | None = None, auth: HTTPBasicAuth | None = None, json: Any = None, **kwargs: Any) -> Response:
+         if not url.startswith('http://') and not url.startswith('https://'):
+             return mocks.Response.create404(url)
+ 
+diff --git a/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/mocks/radar.py b/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/mocks/radar.py
+index b936316aff1d0..f55bbf329ce5b 100644
+--- a/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/mocks/radar.py
++++ b/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/mocks/radar.py
+@@ -20,12 +20,15 @@
+ # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ 
++from __future__ import annotations
++
+ import calendar
+ import os
+ import re
+ import time
+ from datetime import datetime, timezone
+ from unittest.mock import patch
++from typing import Any, Callable, Iterable, Iterator
+ 
+ from webkitcorepy import string_utils
+ from webkitcorepy.mocks import ContextStack
+@@ -36,7 +39,7 @@
+ 
+ 
+ class AppleDirectoryUserEntry(object):
+-    def __init__(self, user):
++    def __init__(self, user: User) -> None:
+         self.first_name = lambda: user.name.split(' ', 1)[0]
+         self.last_name = lambda: user.name.split(' ', 1)[1]
+         self.email = lambda: user.email
+@@ -44,13 +47,13 @@ def __init__(self, user):
+ 
+ 
+ class AppleDirectoryQuery(object):
+-    def __init__(self, parent):
++    def __init__(self, parent: Radar) -> None:
+         self.parent = parent
+ 
+-    def user_entry_for_dsid(self, dsid):
++    def user_entry_for_dsid(self, dsid: int) -> AppleDirectoryUserEntry | None:
+         return self.user_entry_for_attribute_value('dsid', dsid)
+ 
+-    def user_entry_for_attribute_value(self, name, value):
++    def user_entry_for_attribute_value(self, name: str, value: int | str) -> AppleDirectoryUserEntry | None:
+         if name not in ('cn', 'dsid', 'mail', 'uid'):
+             raise ValueError("'{}' is not a valid user attribute value".format(name))
+         found = self.parent.users.get(value)
+@@ -64,13 +67,17 @@ def user_entry_for_attribute_value(self, name, value):
+             return None
+         return AppleDirectoryUserEntry(found)
+ 
+-    def member_dsid_list_for_group_name(self, name):
++    def member_dsid_list_for_group_name(self, name: str) -> list[int | str | None]:
+         return [user.username for user in self.parent.users]
+ 
+ 
+ class RadarModel(object):
+     class Person(object):
+-        def __init__(self, user):
++        def __init__(self, user: User | dict[str, Any]) -> None:
++            self.firstName: str | None
++            self.lastName: str | None
++            self.email: str | None
++            self.dsid: int | str | None
+             if isinstance(user, dict):
+                 self.firstName = user.get('firstName')
+                 self.lastName = user.get('lastName')
+@@ -83,24 +90,24 @@ def __init__(self, user):
+                 self.dsid = user.username
+ 
+     class CCMembership(object):
+-        def __init__(self, user):
++        def __init__(self, user: User) -> None:
+             self.person = RadarModel.Person(user)
+ 
+     class CollectionProperty(object):
+-        def __init__(self, model, *properties):
++        def __init__(self, model: RadarModel, *properties: Any) -> None:
+             self.model = model
+             self._properties = list(properties)
+ 
+-        def items(self, type=None):
++        def items(self, type: str | None = None) -> Iterator[Any]:
+             for property in self._properties:
+                 yield property
+ 
+-        def add(self, item):
++        def add(self, item: Radar.DiagnosisEntry) -> None:
+             from datetime import datetime, timedelta, timezone
+ 
+             username = self.model.client.authentication_strategy.username()
+             if username:
+-                by = RadarModel.CommentAuthor(self.model.client.parent.users['{}@APPLECONNECT.APPLE.COM'.format(username)])
++                by = RadarModel.CommentAuthor(self.model.client.parent._fixture_user('{}@APPLECONNECT.APPLE.COM'.format(username)))
+             else:
+                 by = None
+ 
+@@ -111,24 +118,24 @@ def add(self, item):
+             ))
+ 
+     class DescriptionEntry(object):
+-        def __init__(self, text):
++        def __init__(self, text: str) -> None:
+             self.text = text
+ 
+     class CommentAuthor(object):
+-        def __init__(self, user):
++        def __init__(self, user: User) -> None:
+             self.name = user.name
+             self.email = user.email
+ 
+     class Event(object):
+-        def __init__(self, name):
++        def __init__(self, name: str) -> None:
+             self.name = name
+ 
+     class Tentpole(object):
+-        def __init__(self, args):
++        def __init__(self, args: dict[str, str]) -> None:
+             self.name = args['name']
+ 
+     class MilestoneAssociations(object):
+-        def __init__(self, milestone):
++        def __init__(self, milestone: Radar.Milestone) -> None:
+             self.isCategoryRequired = milestone._isCategoryRequired
+             self.categories = milestone._categories
+             self.isEventRequired = milestone._isEventRequired
+@@ -137,26 +144,26 @@ def __init__(self, milestone):
+             self.tentpoles = milestone._tentpoles
+ 
+     class Keyword(object):
+-        def __init__(self, name, isClosed=False):
++        def __init__(self, name: str, isClosed: bool = False) -> None:
+             self.name = name
+             self.isClosed = isClosed
+ 
+     class RadarGroup(object):
+-        def __init__(self, name):
++        def __init__(self, name: str) -> None:
+             self.name = name
+ 
+     class Attachment(object):
+-        def __init__(self, file_name, data=b'', locked=False):
++        def __init__(self, file_name: str, data: bytes = b'', locked: bool = False) -> None:
+             self.fileName = file_name
+             self._data = data if isinstance(data, bytes) else string_utils.encode(data)
+             self.locked = locked
+ 
+-        def content(self, client=None):
++        def content(self, client: RadarClient | None = None) -> bytes:
+             if self.locked:
+                 raise Radar.exceptions.AttachmentLockedException("'{}' is locked".format(self.fileName))
+             return self._data
+ 
+-    def __init__(self, client, issue, additional_fields=None):
++    def __init__(self, client: RadarClient, issue: dict[str, Any], additional_fields: list[str] | None = None) -> None:
+         from datetime import datetime, timedelta, timezone
+ 
+         additional_fields = additional_fields or []
+@@ -175,8 +182,9 @@ def __init__(self, client, issue, additional_fields=None):
+         else:
+             self.state = 'Analyze' if issue['opened'] else 'Verify'
+         self.duplicateOfProblemID = issue['original']['id'] if issue.get('original', None) else None
+-        self.related = list()
+-        self.unrelated = list()
++        self.related: list[Radar.Relationship] = list()
++        self.unrelated: list[Radar.Relationship] = list()
++        self.substate: str | None
+         if issue.get('substate'):
+             self.substate = issue['substate']
+         else:
+@@ -213,7 +221,8 @@ def __init__(self, client, issue, additional_fields=None):
+         tentpole = issue.get('tentpole')
+         self.tentpole = RadarModel.Tentpole(dict(name=tentpole)) if tentpole else None
+ 
+-        components = []
++        components: list[Radar.Component] = []
++        self.component: Radar.Component | None
+         if issue.get('project') and issue.get('component') and issue.get('version'):
+             components = self.client.find_components(dict(
+                 name=dict(eq='{} {}'.format(issue['project'], issue['component'])),
+@@ -227,22 +236,24 @@ def __init__(self, client, issue, additional_fields=None):
+         if 'sourceChanges' in additional_fields:
+             self.sourceChanges = issue.get('sourceChanges', None)
+ 
+-    def related_radars(self):
++    def related_radars(self) -> Iterator[RadarModel]:
+         for reference in self._issue.get('references', []):
+             ref = self.client.radar_for_id(reference)
+             if ref:
+                 yield ref
+ 
+-    def keywords(self):
++    def keywords(self) -> list[RadarModel.Keyword]:
+         return [self.client.parent.keywords[keyword] for keyword in self._issue.get('keywords', [])]
+ 
+-    def commit_changes(self):
++    def commit_changes(self) -> None:
+         self.client.parent.request_count += 1
+ 
+         # Anything without someone who added it was made by the current user
+         for entry in self.diagnosis.items():
+             if not entry.addedBy:
+-                entry.addedBy = self.CommentAuthor(self.client.parent.users[self.client.current_user().email])
++                current_user = self.client.current_user()
++                assert current_user is not None
++                entry.addedBy = self.CommentAuthor(self.client.parent._fixture_user(current_user.email))
+ 
+         self.client.parent.issues[self.id]['comments'] = [
+             Issue.Comment(
+@@ -303,10 +314,10 @@ def commit_changes(self):
+         if getattr(self, 'sourceChanges', None):
+             self.client.parent.issues[self.id]['sourceChanges'] = self.sourceChanges
+ 
+-    def milestone_associations(self, milestone=None):
++    def milestone_associations(self, milestone: Radar.Milestone | None = None) -> RadarModel.MilestoneAssociations:
+         return RadarModel.MilestoneAssociations(milestone or self.milestone)
+ 
+-    def relationships(self, relationships=None):
++    def relationships(self, relationships: list[str] | None = None) -> list[Radar.Relationship]:
+         if not relationships:
+             if not self.client.parent.issues[self.id].get('related'):
+                 self.client.parent.issues[self.id]['related'] = list()
+@@ -323,35 +334,35 @@ def relationships(self, relationships=None):
+             ))
+         return result
+ 
+-    def add_relationship(self, relationship):
++    def add_relationship(self, relationship: Radar.Relationship) -> None:
+         self.related.append(relationship)
+ 
+-    def delete_relationship(self, relationship):
++    def delete_relationship(self, relationship: Radar.Relationship) -> None:
+         self.unrelated.append(relationship)
+ 
+-    def remove_keyword(self, keyword):
+-        if keyword.name in self._issue.get('keywords') or []:
++    def remove_keyword(self, keyword: RadarModel.Keyword) -> None:
++        if keyword.name in (self._issue.get('keywords') or []):
+             self._issue['keywords'].remove(keyword.name)
+ 
+-    def add_keyword(self, keyword):
++    def add_keyword(self, keyword: RadarModel.Keyword) -> None:
+         self._issue['keywords'] = self._issue.get('keywords') or []
+         if keyword.name not in self._issue['keywords']:
+             self._issue['keywords'].append(keyword.name)
+ 
+ 
+ class RadarClient(object):
+-    def __init__(self, parent, authentication_strategy):
++    def __init__(self, parent: Radar, authentication_strategy: Any) -> None:
+         self.parent = parent
+         self.authentication_strategy = authentication_strategy
+ 
+-    def current_user(self):
++    def current_user(self) -> RadarModel.Person | None:
+         username = self.authentication_strategy.username() or os.environ.get('RADAR_USERNAME')
+         user = self.parent.users.get(f'{username}@APPLECONNECT.APPLE.COM') or self.parent.users.get(username)
+         if not user:
+             return None
+         return RadarModel.Person(Radar.transform_user(user))
+ 
+-    def radar_for_id(self, problem_id, additional_fields=None):
++    def radar_for_id(self, problem_id: int, additional_fields: list[str] | None = None) -> RadarModel:
+         self.parent.request_count += 1
+ 
+         found = self.parent.issues.get(problem_id)
+@@ -359,7 +370,7 @@ def radar_for_id(self, problem_id, additional_fields=None):
+             raise Radar.exceptions.RadarAccessDeniedResponseException('Unable to access radar')
+         return RadarModel(self, found, additional_fields=additional_fields)
+ 
+-    def find_radars(self, query, return_find_results_directly=False):
++    def find_radars(self, query: dict[str, Any], return_find_results_directly: bool = False) -> list[RadarModel]:
+         self.parent.request_count += 1
+ 
+         result = []
+@@ -379,14 +390,14 @@ def find_radars(self, query, return_find_results_directly=False):
+                 result.append(r)
+         return result
+ 
+-    def milestones_for_component(self, component, include_access_groups=False):
++    def milestones_for_component(self, component: Radar.Component, include_access_groups: bool = False) -> list[Radar.Milestone]:
+         self.parent.request_count += 1
+         return list(self.parent.milestones.values())
+ 
+-    def find_components(self, request_data):
++    def find_components(self, request_data: dict[str, Any]) -> list[Radar.Component]:
+         self.parent.request_count += 1
+ 
+-        filters = []
++        filters: list[Callable[..., Any]] = []
+         for key in ('name', 'version'):
+             if key in request_data:
+                 key_data = request_data[key]
+@@ -412,7 +423,7 @@ def find_components(self, request_data):
+                     result.append(Radar.Component(component_name, component_details['description'], version))
+         return result
+ 
+-    def create_radar(self, request_data):
++    def create_radar(self, request_data: dict[str, Any]) -> RadarModel:
+         self.parent.request_count += 1
+ 
+         if not all((
+@@ -440,7 +451,9 @@ def create_radar(self, request_data):
+         while id in self.parent.issues.keys():
+             id += 1
+ 
+-        user = self.parent.users[self.current_user().email]
++        current_user = self.current_user()
++        assert current_user is not None
++        user = self.parent._fixture_user(current_user.email)
+         issue = dict(
+             id=id,
+             title=request_data['title'],
+@@ -459,7 +472,7 @@ def create_radar(self, request_data):
+ 
+         return self.radar_for_id(id)
+ 
+-    def clone_radar(self, problem_id, reason_text, component=None):
++    def clone_radar(self, problem_id: int, reason_text: str, component: dict[str, str] | None = None) -> RadarModel:
+         self.parent.request_count += 1
+ 
+         original = self.radar_for_id(problem_id)
+@@ -469,6 +482,7 @@ def clone_radar(self, problem_id, reason_text, component=None):
+         if not isinstance(reason_text, str) and not isinstance(reason_text, string_utils.unicode):
+             raise ValueError("Expected reason_text to be '{}' not '{}'".format(str, type(reason_text)))
+         if not component:
++            assert original.component is not None
+             component = dict(name=original.component.name.strip(), version=original.component.version)
+         description = 'Reason for clone:\n{}\n\n<original text - begin>\n\n{}'.format(
+             reason_text,
+@@ -482,7 +496,7 @@ def clone_radar(self, problem_id, reason_text, component=None):
+             reproducible='Always',
+         ))
+ 
+-    def keywords_for_name(self, keyword_name, additional_fields=None):
++    def keywords_for_name(self, keyword_name: str, additional_fields: Any = None) -> list[RadarModel.Keyword]:
+         self.parent.request_count += 1
+ 
+         return [
+@@ -498,52 +512,52 @@ class Radar(Base, ContextStack):
+     Tentpole = RadarModel.Tentpole
+ 
+     class AuthenticationStrategyNarrative(object):
+-        def __init__(self, __):
++        def __init__(self, __: Any) -> None:
+             pass
+ 
+-        def username(self):
++        def username(self) -> str | None:
+             return None
+ 
+     class AuthenticationStrategySystemAccount(object):
+-        def __init__(self, username, __, ___, ____):
++        def __init__(self, username: str, __: Any, ___: Any, ____: Any) -> None:
+             self._username = username
+ 
+-        def username(self):
++        def username(self) -> str | None:
+             return self._username
+ 
+     class AuthenticationStrategySystemAccountOAuth(object):
+-        def __init__(self, __, ___, ____, _____):
++        def __init__(self, __: Any, ___: Any, ____: Any, _____: Any) -> None:
+             pass
+ 
+-        def username(self):
++        def username(self) -> str | None:
+             return None
+ 
+     class AuthenticationStrategySPNego(object):
+-        def username(self):
++        def username(self) -> str | None:
+             return os.environ.get('RADAR_USERNAME')
+ 
+     class AuthenticationStrategyAppleConnect(object):
+-        def username(self):
++        def username(self) -> str | None:
+             return None
+ 
+     class ClientSystemIdentifier(object):
+-        def __init__(self, name, version):
++        def __init__(self, name: str, version: str) -> None:
+             pass
+ 
+     class Component(object):
+-        def __init__(self, name, description, version):
++        def __init__(self, name: str, description: str, version: str) -> None:
+             self.name = name
+             self.description = description
+             self.version = version
+ 
+-        def get(self, item, default=None):
++        def get(self, item: str, default: str | None = None) -> Any:
+             return getattr(self, item, default)
+ 
+-        def __getitem__(self, item):
++        def __getitem__(self, item: str) -> Any:
+             return getattr(self, item)
+ 
+     class DiagnosisEntry(object):
+-        def __init__(self, text=None, addedAt=None, addedBy=None):
++        def __init__(self, text: str | None = None, addedAt: datetime | None = None, addedBy: RadarModel.CommentAuthor | None = None) -> None:
+             self.text = text
+             self.addedAt = addedAt or datetime.fromtimestamp(int(time.time()), timezone.utc)
+             self.addedBy = addedBy
+@@ -573,15 +587,15 @@ class Relationship(object):
+         }
+         inverse_map.update({v: k for k, v in list(inverse_map.items())})
+ 
+-        def __init__(self, type, radar, related_radar=None):
++        def __init__(self, type: str, radar: RadarModel, related_radar: RadarModel | None = None) -> None:
+             self.type = type
+             self.radar = radar
+             self.related_radar = related_radar
+-            self.related_radar_id = related_radar.id if related_radar else None
++            self.related_radar_id: Any = related_radar.id if related_radar else None
+ 
+     class exceptions(object):
+         class UnsuccessfulResponseException(Exception):
+-            def __init__(self, message='', code=None, reason=None):
++            def __init__(self, message: str = '', code: int | None = None, reason: str | None = None) -> None:
+                 super().__init__(message)
+                 self.code = code
+                 self.reason = reason or message
+@@ -597,14 +611,14 @@ class RetryPolicy(object):
+ 
+     class Milestone(object):
+         def __init__(
+-            self, name,
+-            isClosed=False,
+-            isRestricted=False, restrictedAccessGroups=None,
+-            isProtected=False, protectedAccessGroups=None,
+-            isCategoryRequired=False, categories=None,
+-            isEventRequired=False, events=None,
+-            isTentpoleRequired=False, tentpoles=None,
+-        ):
++            self, name: str | dict[str, str],
++            isClosed: bool = False,
++            isRestricted: bool = False, restrictedAccessGroups: list[str] | None = None,
++            isProtected: bool = False, protectedAccessGroups: list[str] | None = None,
++            isCategoryRequired: bool = False, categories: list[str] | None = None,
++            isEventRequired: bool = False, events: list[str] | None = None,
++            isTentpoleRequired: bool = False, tentpoles: list[str] | None = None,
++        ) -> None:
+             self.name = name['name'] if isinstance(name, dict) else name
+             self.isClosed = isClosed
+             self.isRestricted = isRestricted
+@@ -622,26 +636,33 @@ def __init__(
+             self._tentpoles = [RadarModel.Tentpole(dict(name=tentpole)) for tentpole in (tentpoles or [])]
+ 
+     class Category(object):
+-        def __init__(self, name):
++        def __init__(self, name: str | dict[str, str]) -> None:
+             self.name = name['name'] if isinstance(name, dict) else name
+ 
+     @classmethod
+-    def transform_user(cls, user):
++    def transform_user(cls, user: User) -> User:
++        # Radar users in the test data all have emails, from which DSIDs are derived.
++        assert user.email
+         return User(
+             name=user.name,
+             username=sum(bytearray(string_utils.encode(user.email))) % 1000,
+             emails=user.emails + [user.email.split('@')[0] + '@APPLECONNECT.APPLE.COM'],
+         )
+ 
+-    def __init__(self, users=None, issues=None, projects=None, milestones=None):
++    def __init__(
++        self, users: User.Mapping | None = None, issues: Iterable[dict[str, Any]] | None = None,
++        projects: dict[str, dict[str, Any]] | None = None, milestones: Iterable[dict[str, Any]] | None = None,
++    ) -> None:
+         Base.__init__(self, users=users, issues=issues, projects=projects)
+         ContextStack.__init__(self, Radar)
+ 
+         self.users = User.Mapping()
+         for name in sorted([user.name for user in users or []]):
+-            self.users.add(self.transform_user(users[name]))
++            user = users[name] if users else None
++            assert user is not None
++            self.users.add(self.transform_user(user))
+ 
+-        self.keywords = {}
++        self.keywords: dict[str, RadarModel.Keyword] = {}
+         for issue in issues or []:
+             for keyword in issue.get('keywords') or []:
+                 self.keywords[keyword] = RadarModel.Keyword(keyword)
+@@ -649,7 +670,7 @@ def __init__(self, users=None, issues=None, projects=None, milestones=None):
+         self.issues = {}
+         for issue in issues or []:
+             self.add(issue)
+-        self.milestones = {}
++        self.milestones: dict[str, Radar.Milestone] = {}
+         for kwargs in milestones or []:
+             ms = Radar.Milestone(**kwargs)
+             self.milestones[ms.name] = ms
+@@ -665,7 +686,7 @@ def __init__(self, users=None, issues=None, projects=None, milestones=None):
+ class NoRadar(ContextStack):
+     top = None
+ 
+-    def __init__(self):
++    def __init__(self) -> None:
+         super(NoRadar, self).__init__(NoRadar)
+ 
+         self.patches.append(patch('webkitbugspy.radar.Tracker.radarclient', new=lambda s=None: None))
+diff --git a/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/py.typed b/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/py.typed
+new file mode 100644
+index 0000000000000..e69de29bb2d1d
+diff --git a/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/radar.py b/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/radar.py
+index 328a570e0a56c..93eb0a47f7a9a 100644
+--- a/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/radar.py
++++ b/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/radar.py
+@@ -20,13 +20,17 @@
+ # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ 
++from __future__ import annotations
++
+ import calendar
++import functools
+ import os
+ import re
+ import subprocess
+ import sys
+ import time
+ import webkitcorepy
++from typing import Any, Callable, TypeVar, cast
+ 
+ from urllib.parse import urlparse
+ 
+@@ -34,6 +38,24 @@
+ from webkitbugspy import Issue, Tracker as GenericTracker, User, name as library_name, version as library_version
+ 
+ 
++F = TypeVar('F', bound=Callable[..., Any])
++
++
++def handle_access_exception(func: F) -> F:
++    '''Report Radar access errors instead of raising them. Wrapped methods return None if access to a
++    radar is denied. Other errors from Radar reach the caller.'''
++
++    @functools.wraps(func)
++    def try_func(self: Tracker, *args: Any, **kwargs: Any) -> Any:
++        try:
++            return func(self, *args, **kwargs)
++        except self.radarclient().exceptions.RadarAccessDeniedResponseException as e:
++            sys.stderr.write(f'{e.code} Permission Denied\n')
++            sys.stderr.write(f'{e.reason}\n')
++        return None
++    return cast(F, try_func)
++
++
+ class Priority(object):
+     SHOW_STOPPER = 1
+     EXPECTED = 2
+@@ -90,7 +112,7 @@ class Tracker(GenericTracker):
+ 
+     class Encoder(GenericTracker.Encoder):
+         @decorators.hybridmethod
+-        def default(context, obj):
++        def default(context: Any, obj: Any) -> Any:
+             if isinstance(obj, Tracker):
+                 return dict(
+                     type='radar',
+@@ -101,39 +123,33 @@ def default(context, obj):
+                 raise TypeError('Cannot invoke parent class when classmethod')
+             return super(Tracker.Encoder, context).default(obj)
+ 
+-
++    # radarclient is Apple-internal, and not available everywhere.
+     @staticmethod
+-    def radarclient():
++    def radarclient() -> Any:
+         try:
+             import radarclient
+             return radarclient
+         except ImportError:
+             return None
+ 
+-    def handle_access_exception(func):
+-        def try_func(self, *args, **kwargs):
+-            try:
+-                return func(self, *args, **kwargs)
+-            except self.radarclient().exceptions.RadarAccessDeniedResponseException as e:
+-                sys.stderr.write(f'{e.code} Permission Denied\n')
+-                sys.stderr.write(f'{e.reason}\n')
+-        return try_func
+-
+-    def __init__(self, users=None, authentication=None, project=None, projects=None, redact=None, hide_title=None, redact_exemption=None):
++    def __init__(
++        self, users: User.Mapping | None = None, authentication: Any = None, project: str | None = None, projects: list[str] | None = None,
++        redact: dict[str, bool] | None = None, hide_title: bool | None = None, redact_exemption: dict[str, bool] | None = None,
++    ) -> None:
+         hide_title = True if hide_title is None else hide_title
+         super(Tracker, self).__init__(users=users, redact=redact, redact_exemption=redact_exemption, hide_title=hide_title)
+         self._projects = [project] if project else (projects or [])
+ 
+-        self._keywords = dict()
+-        self._invalid_keywords = set()
++        self._keywords: dict[str, Any] = dict()
++        self._invalid_keywords: set[str] = set()
+ 
+         self.library = self.radarclient()
+ 
+         self._authentication = authentication
+-        self._client = None
++        self._client: Any = None
+ 
+     @property
+-    def client(self):
++    def client(self) -> Any:
+         if self._client:
+             return self._client
+ 
+@@ -144,7 +160,7 @@ def client(self):
+             )
+         return self._client
+ 
+-    def authentication(self):
++    def authentication(self) -> Any:
+         if self._authentication:
+             return self._authentication
+ 
+@@ -171,7 +187,7 @@ def authentication(self):
+         return self._authentication
+ 
+     @classmethod
+-    def parse_id(cls, string):
++    def parse_id(cls, string: str) -> str | list[str] | None:
+         """Parse a radar URL string and return the numeric ID(s) as strings.
+ 
+         Returns a single ID string for one ID, a list of ID strings for
+@@ -222,7 +238,7 @@ def parse_id(cls, string):
+             return ids[0]
+         return ids
+ 
+-    def from_string(self, string):
++    def from_string(self, string: str) -> Issue | None:
+         result = type(self).parse_id(string)
+         if result is None:
+             return None
+@@ -230,7 +246,7 @@ def from_string(self, string):
+             result = result[0]
+         return self.issue(int(result))
+ 
+-    def user(self, name=None, username=None, email=None):
++    def user(self, name: str | None = None, username: int | str | None = None, email: str | None = None) -> User:
+         user = super(Tracker, self).user(name=name, username=username, email=email)
+         if user:
+             return user
+@@ -249,7 +265,8 @@ def user(self, name=None, username=None, email=None):
+                 pass
+             if not found:
+                 return self.users.create(
+-                    name=name or username,
++                    # Users without names are named by their DSID.
++                    name=name or username,  # type: ignore[arg-type]
+                     username=None,
+                     emails=[email],
+                 )
+@@ -263,7 +280,7 @@ def user(self, name=None, username=None, email=None):
+         )
+ 
+     @decorators.Memoize()
+-    def me(self):
++    def me(self) -> User | None:
+         if self.client:
+             user = self.client.current_user()
+             if user:
+@@ -274,11 +291,11 @@ def me(self):
+                 )
+         return None
+ 
+-    def issue(self, id):
++    def issue(self, id: int | str) -> Issue:
+         return Issue(id=int(id), tracker=self)
+ 
+     @handle_access_exception
+-    def populate(self, issue, member=None):
++    def populate(self, issue: Issue, member: str | None = None) -> Issue | None:
+         issue._link = 'rdar://{}'.format(issue.id)
+         issue._labels = []
+         issue._related_links = []  # We don't yet have a defined idiom for "related links" in radar
+@@ -326,6 +343,7 @@ def populate(self, issue, member=None):
+                 issue._source_changes = radar.sourceChanges.splitlines()
+ 
+         if member == 'attachments':
++            assert issue._attachments is not None  # Set at the top of populate()
+             for attachment in radar.attachments.items():
+                 issue._attachments.append(Issue.Attachment(
+                     name=attachment.fileName,
+@@ -340,13 +358,13 @@ def populate(self, issue, member=None):
+ 
+         if member == 'watchers':
+             issue._watchers = []
+-            for member in radar.cc_memberships.items():
+-                if member.person.dsid == radar.originator.dsid:
++            for membership in radar.cc_memberships.items():
++                if membership.person.dsid == radar.originator.dsid:
+                     continue
+                 issue._watchers.append(self.user(
+-                    name='{} {}'.format(member.person.firstName, member.person.lastName),
+-                    username=member.person.dsid,
+-                    email=member.person.email,
++                    name='{} {}'.format(membership.person.firstName, membership.person.lastName),
++                    username=membership.person.dsid,
++                    email=membership.person.email,
+                 ))
+ 
+         if member == 'comments':
+@@ -362,9 +380,11 @@ def populate(self, issue, member=None):
+ 
+         if member == 'references':
+             issue._references = []
+-            refs = set()
++            refs: set[str] = set()
+ 
+             for text in [issue.description] + [comment.content for comment in issue.comments]:
++                if not text:
++                    continue
+                 for match in self.REFERENCE_RE.findall(text):
+                     candidate = GenericTracker.from_string(match[0]) or self.from_string(match[0])
+                     if not candidate or candidate.link in refs or candidate.id == issue.id:
+@@ -373,21 +393,22 @@ def populate(self, issue, member=None):
+                     refs.add(candidate.link)
+ 
+             for r in radar.related_radars():
+-                candidate = self.issue(r.id)
+-                if candidate.link in refs or candidate.id == issue.id:
++                related = self.issue(r.id)
++                if related.link in refs or related.id == issue.id:
+                     continue
+-                issue._references.append(candidate)
+-                refs.add(candidate.link)
++                issue._references.append(related)
++                refs.add(related.link)
+ 
+         if radar.component and member in ('project', 'component', 'version'):
+             issue._project = ''
+-            issue._component = radar.component.get('name', '')
++            component: str = radar.component.get('name', '')
+             issue._version = radar.component.get('version', 'All')
+             for project in self._projects:
+-                if issue._component.startswith(project):
++                if component.startswith(project):
+                     issue._project = project
+-                    issue._component = issue._component[len(project):].lstrip()
++                    component = component[len(project):].lstrip()
+                     break
++            issue._component = component
+ 
+         if member == 'duplicates':
+             issue._duplicates = []
+@@ -402,16 +423,22 @@ def populate(self, issue, member=None):
+ 
+         return issue
+ 
+-    def _attachment_contents(self, attachment):
++    def _attachment_contents(self, attachment: Any) -> bytes | None:
+         '''Download an attachment's bytes, or None if it is locked.'''
+         try:
+-            return attachment.content(client=self.client)
++            contents: bytes = attachment.content(client=self.client)
++            return contents
+         except self.radarclient().exceptions.AttachmentLockedException:
+             sys.stderr.write("'{}' is locked and cannot be downloaded\n".format(attachment.fileName))
+             return None
+ 
+     @handle_access_exception
+-    def set(self, issue, assignee=None, opened=None, why=None, project=None, component=None, version=None, original=None, keywords=None, source_changes=None, state=None, substate=None, resolution=None, see_also=None, **properties):
++    def set(
++        self, issue: Issue, assignee: User | None = None, opened: bool | None = None, why: str | None = None,
++        project: str | None = None, component: str | None = None, version: str | None = None, original: Issue | None = None,
++        keywords: list[str] | None = None, source_changes: list[str] | None = None, state: str | None = None, substate: str | None = None,
++        resolution: str | None = None, see_also: list[str] | None = None, **properties: Any,
++    ) -> Issue | Issue.Comment | None:
+         if not self.client or not self.library:
+             sys.stderr.write('radarclient inaccessible on this machine\n')
+             return None
+@@ -432,6 +459,8 @@ def set(self, issue, assignee=None, opened=None, why=None, project=None, compone
+             if not isinstance(assignee, User):
+                 raise TypeError("Must assign to '{}', not '{}'".format(User, type(assignee)))
+             issue._assignee = self.user(name=assignee.name, username=assignee.username, email=assignee.email)
++            # Radar users are identified by DSID.
++            assert issue._assignee.username is not None
+             radar.assignee = self.library.Person({'dsid': int(issue._assignee.username)})
+             did_change = True
+ 
+@@ -509,7 +538,8 @@ def set(self, issue, assignee=None, opened=None, why=None, project=None, compone
+             issue._version = version
+ 
+         if keywords is not None:
+-            for keyword in keywords + issue.keywords:
++            current_keywords = issue.keywords or []
++            for keyword in keywords + current_keywords:
+                 if keyword not in self._invalid_keywords and keyword not in self._keywords:
+                     candidates = self.client.keywords_for_name(keyword)
+                     for candidate in candidates:
+@@ -519,11 +549,11 @@ def set(self, issue, assignee=None, opened=None, why=None, project=None, compone
+                 self._invalid_keywords.add(keyword)
+                 raise ValueError("'{}' is not a valid keyword".format(keyword))
+ 
+-            for word in issue.keywords:
++            for word in current_keywords:
+                 if word not in keywords:
+                     radar.remove_keyword(self._keywords[word])
+             for word in keywords:
+-                if word not in issue.keywords:
++                if word not in current_keywords:
+                     radar.add_keyword(self._keywords[word])
+             did_change = True
+             issue._keywords = keywords
+@@ -541,7 +571,7 @@ def set(self, issue, assignee=None, opened=None, why=None, project=None, compone
+         return self.add_comment(issue, why) if why else issue
+ 
+     @handle_access_exception
+-    def add_comment(self, issue, text):
++    def add_comment(self, issue: Issue, text: str) -> Issue.Comment | None:
+         if not self.client or not self.library:
+             sys.stderr.write('radarclient inaccessible on this machine\n')
+             return None
+@@ -563,12 +593,13 @@ def add_comment(self, issue, text):
+         )
+         if not issue._comments:
+             self.populate(issue, 'comments')
+-        issue._comments.append(result)
++        if issue._comments is not None:
++            issue._comments.append(result)
+ 
+         return result
+ 
+     @handle_access_exception
+-    def create_relationship(self, issue, issue2, relationship):
++    def create_relationship(self, issue: Issue, issue2: Issue, relationship: str) -> None:
+         if relationship not in self.RELATIONSHIP_TYPES:
+             sys.stderr.write('{} is not a valid relationship type.'.format(relationship))
+             return None
+@@ -609,7 +640,7 @@ def create_relationship(self, issue, issue2, relationship):
+         return None
+ 
+     @handle_access_exception
+-    def remove_relationship(self, issue, issue2, relationship):
++    def remove_relationship(self, issue: Issue, issue2: Issue, relationship: str) -> Issue | None:
+         if relationship not in self.RELATIONSHIP_TYPES:
+             sys.stderr.write(f'{relationship} is not a valid relationship type.')
+             return None
+@@ -644,8 +675,11 @@ def remove_relationship(self, issue, issue2, relationship):
+         return issue
+ 
+     @handle_access_exception
+-    def unrelate(self, issue, related_to=None, blocked_by=None, blocking=None, parent_of=None, subtask_of=None,
+-                 cause_of=None, caused_by=None, duplicate_of=None, original_of=None, **relations):
++    def unrelate(
++        self, issue: Issue, related_to: Issue | None = None, blocked_by: Issue | None = None, blocking: Issue | None = None,
++        parent_of: Issue | None = None, subtask_of: Issue | None = None, cause_of: Issue | None = None, caused_by: Issue | None = None,
++        duplicate_of: Issue | None = None, original_of: Issue | None = None, **relations: Any,
++    ) -> Issue | None:
+         if relations:
+             raise TypeError(f"'{list(relations.keys())[0]}' is an invalid relation")
+ 
+@@ -664,8 +698,11 @@ def unrelate(self, issue, related_to=None, blocked_by=None, blocking=None, paren
+                 self.remove_relationship(issue, related, relationship)
+         return issue
+ 
+-    def relate(self, issue, related_to=None, blocked_by=None, blocking=None, parent_of=None, subtask_of=None,
+-               cause_of=None, caused_by=None, duplicate_of=None, original_of=None, **relations):
++    def relate(
++        self, issue: Issue, related_to: Issue | None = None, blocked_by: Issue | None = None, blocking: Issue | None = None,
++        parent_of: Issue | None = None, subtask_of: Issue | None = None, cause_of: Issue | None = None, caused_by: Issue | None = None,
++        duplicate_of: Issue | None = None, original_of: Issue | None = None, **relations: Any,
++    ) -> Issue | None:
+         if relations:
+             raise TypeError("'{}' is an invalid relation".format(list(relations.keys())[0]))
+ 
+@@ -700,8 +737,8 @@ def relate(self, issue, related_to=None, blocked_by=None, blocking=None, parent_
+     @property
+     @webkitcorepy.decorators.Memoize()
+     @handle_access_exception
+-    def projects(self):
+-        result = dict()
++    def projects(self) -> dict[str, dict[str, Any]]:
++        result: dict[str, dict[str, Any]] = dict()
+         for project in self._projects:
+             result[project] = dict(
+                 components=dict(),
+@@ -725,11 +762,11 @@ def projects(self):
+ 
+     @handle_access_exception
+     def create(
+-        self, title, description,
+-        project=None, component=None, version=None,
+-        classification=None, reproducible=None,
+-        assign=True, keywords=None,
+-    ):
++        self, title: str, description: str,
++        project: str | None = None, component: str | None = None, version: str | None = None,
++        classification: str | None = None, reproducible: str | None = None,
++        assign: bool = True, keywords: list[str] | None = None,
++    ) -> Issue | None:
+         if not title:
+             raise ValueError('Must define title to create bug')
+         if not description:
+@@ -800,16 +837,16 @@ def create(
+             result.assign(self.me())
+         return result
+ 
+-    def cc_radar(self, issue, block=False, timeout=None, radar=None):
++    def cc_radar(self, issue: Issue, block: bool = False, timeout: float | None = None, radar: Issue | None = None) -> Issue:
+         # cc-ing radar is a no-op for radar
+         return issue
+ 
+     @handle_access_exception
+     def clone(
+-        self, issue, reason,
+-        project=None, component=None, version=None,
+-        assign=True,
+-    ):
++        self, issue: Issue, reason: str,
++        project: str | None = None, component: str | None = None, version: str | None = None,
++        assign: bool = True,
++    ) -> Issue | None:
+         if not reason:
+             raise ValueError('Reason must be provided for a clone')
+         if not self.client or not self.library:
+@@ -824,7 +861,7 @@ def clone(
+             name = '{} {}'.format(project, component) if component else project
+             clone = self.client.clone_radar(
+                 issue.id, reason_text=reason,
+-                component=dict(name=name.strip(), version=version),
++                component=dict(name=(name or '').strip(), version=version),
+             )
+         except self.library.exceptions.UnsuccessfulResponseException as e:
+             sys.stderr.write('Failed to clone {}:\n'.format(issue))
+@@ -837,7 +874,7 @@ def clone(
+         return result
+ 
+     @handle_access_exception
+-    def search(self, query):
++    def search(self, query: dict[str, Any]) -> list[Issue]:
+         if not query or len(query) == 0:
+             raise ValueError('Query must be provided')
+ 
+diff --git a/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/tests/mypy_unittest.py b/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/tests/mypy_unittest.py
+new file mode 100644
+index 0000000000000..3b7e69cd82b0f
+--- /dev/null
++++ b/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/tests/mypy_unittest.py
+@@ -0,0 +1,35 @@
++# Copyright (C) 2026 Apple Inc. All rights reserved.
++#
++# Redistribution and use in source and binary forms, with or without
++# modification, are permitted provided that the following conditions
++# are met:
++# 1.  Redistributions of source code must retain the above copyright
++#    notice, this list of conditions and the following disclaimer.
++# 2.  Redistributions in binary form must reproduce the above copyright
++#    notice, this list of conditions and the following disclaimer in the
++#    documentation and/or other materials provided with the distribution.
++#
++# THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS'' AND ANY
++# EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
++# WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++# DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS BE LIABLE FOR ANY
++# DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
++# (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
++# LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
++# ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++# (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
++# SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++
++import os
++import unittest
++
++from webkitcorepy.testing import run_mypy
++
++
++class TypeAnnotations(unittest.TestCase):
++    longMessage = False
++
++    def test_mypy(self):
++        library = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++        status, output = run_mypy(os.path.join(library, 'mypy.ini'), 'webkitbugspy')
++        self.assertEqual(status, 0, output)
+diff --git a/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/tests/radar_unittest.py b/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/tests/radar_unittest.py
+index d7d8f87a685b4..1f90e5e5037ce 100644
+--- a/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/tests/radar_unittest.py
++++ b/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/tests/radar_unittest.py
+@@ -27,7 +27,7 @@
+ from webkitbugspy import Issue, Tracker, User, radar, mocks
+ from webkitcorepy import mocks as wkmocks, OutputCapture
+ 
+-RELATED_BLANK = {'related-to': [], 'blocked-by': [], 'blocking': [], 'parent-of': [], 'subtask-of': [], 'cause-of': [], 'caused-by': [], 'duplicate-of': [], 'original-of': [], 'clone-of': [], 'cloned-to': []}
++RELATED_BLANK: dict[str, list[Issue]] = {'related-to': [], 'blocked-by': [], 'blocking': [], 'parent-of': [], 'subtask-of': [], 'cause-of': [], 'caused-by': [], 'duplicate-of': [], 'original-of': [], 'clone-of': [], 'cloned-to': []}
+ 
+ ATTACHMENT_ISSUES = [
+     dict(
+diff --git a/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/tracker.py b/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/tracker.py
+index 2a0d431e0896e..ecc38023e248d 100644
+--- a/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/tracker.py
++++ b/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/tracker.py
+@@ -20,31 +20,42 @@
+ # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ 
++from __future__ import annotations
++
+ import json
+ import re
++from typing import TYPE_CHECKING, Any, ClassVar, Iterable, overload
+ 
+ from .user import User
+ 
+ from webkitcorepy import decorators, string_utils
+ 
++if TYPE_CHECKING:
++    from .issue import Issue
++
+ 
+ class Tracker(object):
+     REFERENCE_RE = re.compile(r'^<?((https|http|rdar|radar)://[^\s><,\'\"}{\]\[)(]*[^\s><,\'\"}{\]\[)(\.\?])>?', re.MULTILINE)
+ 
+-    _trackers = []
++    _trackers: list[Tracker] = []
++
++    # Each kind of tracker names itself.
++    NAME: ClassVar[str]
+ 
+     class Encoder(json.JSONEncoder):
+-        def default(self, obj):
++        def default(self, obj: Any) -> Any:
+             if isinstance(obj, dict):
+                 return {key: self.default(value) for key, value in obj.items()}
+             if isinstance(obj, list):
+                 return [self.default(value) for value in obj]
+             if not isinstance(obj, Tracker):
+                 return super(Tracker.Encoder, self).default(obj)
+-            return obj.Encoder.default(obj)
++            # Each kind of tracker's Encoder.default is a hybridmethod, so it can be called on the class.
++            encoder: Any = obj.Encoder
++            return encoder.default(obj)
+ 
+     class Redaction(object):
+-        def __init__(self, redacted=False, reason=None, exemption=False):
++        def __init__(self, redacted: bool = False, reason: str | None = None, exemption: bool = False) -> None:
+             self.redacted = redacted
+             self.reason = reason
+             self.exemption = exemption
+@@ -52,13 +63,13 @@ def __init__(self, redacted=False, reason=None, exemption=False):
+             if self.exemption and not self.reason:
+                 raise ValueError('Must define a reason for an redact exemption')
+ 
+-        def __bool__(self):
++        def __bool__(self) -> bool:
+             return self.redacted
+ 
+-        def __nonzero__(self):
++        def __nonzero__(self) -> bool:
+             return self.redacted
+ 
+-        def __repr__(self):
++        def __repr__(self) -> str:
+             if self.exemption:
+                 return '{} and is exempt from redaction'.format(self.reason)
+             if not self.redacted:
+@@ -67,10 +78,10 @@ def __repr__(self):
+                 return '{} and is thus redacted'.format(self.reason)
+             return 'is redacted for an unknown reason'
+ 
+-        def __str__(self):
++        def __str__(self) -> str:
+             return self.__repr__()
+ 
+-        def __eq__(self, other):
++        def __eq__(self, other: object) -> bool:
+             if isinstance(other, str):
+                 return str(self) == other
+             elif isinstance(other, bool):
+@@ -79,65 +90,87 @@ def __eq__(self, other):
+                 return self.redacted == other.redacted and self.exemption == other.exemption and self.reason == other.reason
+             return False
+ 
+-        def __ne__(self, other):
++        def __ne__(self, other: object) -> bool:
+             return not self.__eq__(other)
+ 
++    @overload
+     @classmethod
+-    def from_json(cls, data):
++    def from_json(cls, data: list[Any] | tuple[Any, ...]) -> list[Tracker]:
++        ...
++
++    @overload
++    @classmethod
++    def from_json(cls, data: dict[str, Any]) -> Tracker:
++        ...
++
++    # JSON strings may describe a tracker, or a list of them.
++    @overload
++    @classmethod
++    def from_json(cls, data: str) -> Tracker | list[Tracker]:
++        ...
++
++    @classmethod
++    def from_json(cls, data: str | dict[str, Any] | list[Any] | tuple[Any, ...]) -> Tracker | list[Tracker]:
+         from . import bugzilla, github, radar
+ 
+-        data = data if isinstance(data, (dict, list, tuple)) else json.loads(data)
+-        if isinstance(data, (list, tuple)):
+-            return [cls.from_json(datum) for datum in data]
++        decoded: Any = data if isinstance(data, (dict, list, tuple)) else json.loads(data)
++        if isinstance(decoded, (list, tuple)):
++            trackers: list[Any] = [cls.from_json(datum) for datum in decoded]
++            return trackers
+ 
+-        if data.get('type') not in ('bugzilla', 'github', 'radar'):
+-            raise TypeError("'{}' is not a recognized tracker type".format(data.get('type')))
++        if decoded.get('type') not in ('bugzilla', 'github', 'radar'):
++            raise TypeError("'{}' is not a recognized tracker type".format(decoded.get('type')))
+ 
+-        unpacked = dict(
+-            redact=data.get('redact'),
+-            redact_exemption=data.get('redact_exemption'),
+-            hide_title=data.get('hide_title'),
++        unpacked: dict[str, Any] = dict(
++            redact=decoded.get('redact'),
++            redact_exemption=decoded.get('redact_exemption'),
++            hide_title=decoded.get('hide_title'),
+         )
+-        if data.get('type') in ('bugzilla', 'github'):
+-            unpacked['url'] = data.get('url')
+-            unpacked['res'] = [re.compile(r) for r in data.get('res', [])]
+-        if data.get('type') == 'bugzilla':
+-            unpacked['radar_importer'] = data.get('radar_importer')
+-
+-        if data.get('type') == 'radar':
+-            unpacked['project'] = data.get('project', None)
+-            unpacked['projects'] = data.get('projects', [])
+-            unpacked['project'] = data.get('project', None)
+-
+-        return dict(
++        if decoded.get('type') in ('bugzilla', 'github'):
++            unpacked['url'] = decoded.get('url')
++            unpacked['res'] = [re.compile(r) for r in decoded.get('res', [])]
++        if decoded.get('type') == 'bugzilla':
++            unpacked['radar_importer'] = decoded.get('radar_importer')
++
++        if decoded.get('type') == 'radar':
++            unpacked['project'] = decoded.get('project', None)
++            unpacked['projects'] = decoded.get('projects', [])
++            unpacked['project'] = decoded.get('project', None)
++
++        types: dict[str, type[Tracker]] = dict(
+             bugzilla=bugzilla.Tracker,
+             github=github.Tracker,
+             radar=radar.Tracker,
+-        )[data['type']](**unpacked)
++        )
++        return types[decoded['type']](**unpacked)
+ 
+     @classmethod
+-    def register(cls, tracker):
++    def register(cls, tracker: Tracker) -> Tracker:
+         if tracker not in cls._trackers:
+             setattr(cls, str(type(tracker)).split('.')[-2], tracker)
+             cls._trackers.append(tracker)
+         return tracker
+ 
+     @classmethod
+-    def instance(cls):
++    def instance(cls) -> Tracker | None:
+         if cls._trackers:
+             return cls._trackers[0]
+         return None
+ 
+-    def __init__(self, users=None, redact=None, hide_title=None, redact_exemption=None, timeout=None):
++    def __init__(self, users: User.Mapping | None = None, redact: dict[str, bool] | None = None, hide_title: bool | None = None, redact_exemption: dict[str, bool] | None = None, timeout: float | None = None) -> None:
+         self.users = users or User.Mapping()
+         self.hide_title = False if hide_title is None else hide_title
+-        self.timeout = timeout
++        self.timeout: float | None = timeout
++
++        # Set below, by name.
++        self._redact: dict[re.Pattern[str], bool]
++        self._redact_exemption: dict[re.Pattern[str], bool]
+ 
+         for name, rvalue in (('redact', redact), ('redact_exemption', redact_exemption)):
+             if rvalue is None:
+                 setattr(self, '_{}'.format(name), {re.compile('.*'): False})
+             elif isinstance(rvalue, dict):
+-                attribute = {}
++                attribute: dict[re.Pattern[str], bool] = {}
+                 for key, value in rvalue.items():
+                     if not isinstance(key, string_utils.basestring):
+                         raise ValueError("'{}' is not a string, only strings allowed in redaction mapping".format(key))
+@@ -147,7 +180,7 @@ def __init__(self, users=None, redact=None, hide_title=None, redact_exemption=No
+                 raise ValueError("Expected redaction mapping to be of type dict, got '{}'".format(type(redact)))
+ 
+     @decorators.hybridmethod
+-    def from_string(context, string):
++    def from_string(context: Tracker | type[Tracker], string: str) -> Issue | None:
+         if not isinstance(context, type):
+             raise NotImplementedError()
+         for tracker in context._trackers:
+@@ -156,48 +189,53 @@ def from_string(context, string):
+                 return issue
+         return None
+ 
+-    def user(self, name=None, username=None, email=None):
++    def user(self, name: str | None = None, username: int | str | None = None, email: str | None = None) -> User | None:
+         if not name and not username and not email:
+             raise TypeError('No name, username or email defined for user')
+         for key in [name, username, email]:
+-            if key and self.users.get(key):
+-                return self.users.get(key)
++            user = self.users.get(key) if key else None
++            if user:
++                return user
+         return None
+ 
+-    def issues_to_ids(self, issues):
++    def issues_to_ids(self, issues: Iterable[Issue | int | str]) -> list[str]:
+         raise NotImplementedError()
+ 
+     @decorators.Memoize()
+-    def me(self):
++    def me(self) -> User | None:
+         raise NotImplementedError()
+ 
+-    def issue(self, id):
++    def issue(self, id: int) -> Issue:
+         raise NotImplementedError()
+ 
+-    def populate(self, issue, member=None):
++    def populate(self, issue: Issue, member: str | None = None) -> Issue | None:
+         raise NotImplementedError()
+ 
+-    def set(self, issue, **properties):
++    # Returns the updated issue, the comment explaining the change, or None if the change failed.
++    def set(self, issue: Issue, **properties: Any) -> Issue | Issue.Comment | None:
+         raise NotImplementedError()
+ 
+-    def relate(self, issue, **relations):
++    def relate(self, issue: Issue, **relations: Any) -> Issue | Issue.Comment | None:
+         raise NotImplementedError()
+ 
+-    def unrelate(self, issue, **relations):
++    def unrelate(self, issue: Issue, **relations: Any) -> Issue | Issue.Comment | None:
+         raise NotImplementedError()
+ 
+-    def add_comment(self, issue, text):
++    def add_comment(self, issue: Issue, text: str) -> Issue.Comment | None:
+         raise NotImplementedError()
+ 
+-    def add_attachment(self, issue, name, data, content_type=None, summary=None):
++    def add_attachment(self, issue: Issue, name: str, data: bytes, content_type: str | None = None, summary: str | None = None) -> Issue.Attachment:
+         raise NotImplementedError()
+ 
+     @property
+-    def projects(self):
++    def projects(self) -> dict[str, dict[str, Any]]:
+         raise NotImplementedError()
+ 
+-    def create(self, title, description, **kwargs):
++    def create(
++        self, title: str, description: str, *,
++        project: str | None = None, component: str | None = None, version: str | None = None, assign: bool = True,
++    ) -> Issue | None:
+         raise NotImplementedError()
+ 
+-    def cc_radar(self, issue, block=False, timeout=None, radar=None):
++    def cc_radar(self, issue: Issue, block: bool = False, timeout: float | None = None, radar: Issue | None = None) -> Issue | None:
+         raise NotImplementedError()
+diff --git a/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/user.py b/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/user.py
+index 4bf011a01e774..3d7d48199545d 100644
+--- a/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/user.py
++++ b/Tools/Scripts/libraries/webkitbugspy/webkitbugspy/user.py
+@@ -20,7 +20,10 @@
+ # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ 
++from __future__ import annotations
++
+ import json
++from typing import Any, Iterator, Optional, Sequence, Union
+ 
+ from collections import defaultdict
+ from webkitcorepy import string_utils
+@@ -29,7 +32,7 @@
+ class User(object):
+     class Encoder(json.JSONEncoder):
+ 
+-        def default(self, obj):
++        def default(self, obj: Any) -> Any:
+             if isinstance(obj, dict):
+                 return {key: self.default(value) for key, value in obj.items()}
+             if isinstance(obj, list):
+@@ -37,7 +40,7 @@ def default(self, obj):
+             if not isinstance(obj, User):
+                 return super(User.Encoder, self).default(obj)
+ 
+-            result = {}
++            result: dict[str, Any] = {}
+             if obj._name:
+                 result['name'] = obj._name
+             if obj.emails:
+@@ -47,17 +50,19 @@ def default(self, obj):
+ 
+             return result
+ 
+-    class Mapping(defaultdict):
+-        def __init__(self):
++    # Maps each of a user's names, usernames and emails to that user.
++    class Mapping(defaultdict[Union[str, int, None], Optional['User']]):
++        def __init__(self) -> None:
+             super(User.Mapping, self).__init__(lambda: None)
+ 
+-        def add(self, user):
++        def add(self, user: User) -> User:
+             return self.create(name=user._name, username=user.username, emails=user.emails)
+ 
+-        def create(self, name=None, username=None, emails=None):
++        def create(self, name: str | None = None, username: int | str | None = None, emails: Sequence[str | None] | None = None) -> User:
+             matched_key = None
+             user = None
+-            for key in [name, username] + (emails or []):
++            keys: list[str | int | None] = [name, username, *(emails or [])]
++            for key in keys:
+                 if not key:
+                     continue
+                 candidate = self.get(key)
+@@ -77,33 +82,33 @@ def create(self, name=None, username=None, emails=None):
+                 if username:
+                     user.username = username
+                 for email in emails or []:
+-                    if email not in user.emails:
++                    if email and email not in user.emails:
+                         user.emails.append(email)
+             else:
+                 user = User(name=name, username=username, emails=emails)
+ 
+-            for key in [name, username] + (emails or []):
++            for key in keys:
+                 self[key] = user
+ 
+             return user
+ 
+-        def __iter__(self):
++        # Iterating over a mapping yields each of its users once, rather than its keys.
++        def __iter__(self) -> Iterator[User]:  # type: ignore[override]
+             yielded = set()
+             for user in self.values():
+-                if hash(user) in yielded:
++                if user is None or hash(user) in yielded:
+                     continue
+                 yielded.add(hash(user))
+                 yield user
+ 
+-    def __init__(self, name=None, username=None, emails=None):
++    def __init__(self, name: str | None = None, username: int | str | None = None, emails: Sequence[str | None] | None = None) -> None:
+         self._name = name
+-        self.emails = list(filter(string_utils.decode, emails or []))
++        self.emails: list[str] = [email for email in emails or [] if email]
+         self.username = username
+-        if not self.name:
++        if not self._name_or_none():
+             raise TypeError('Not enough arguments to define user')
+ 
+-    @property
+-    def name(self):
++    def _name_or_none(self) -> str | None:
+         if self._name:
+             return self._name
+         if self.username and isinstance(self.username, string_utils.basestring):
+@@ -115,12 +120,19 @@ def name(self):
+         return None
+ 
+     @property
+-    def email(self):
++    def name(self) -> str:
++        name = self._name_or_none()
++        # Users can't be created without something to call them by.
++        assert name is not None
++        return name
++
++    @property
++    def email(self) -> str | None:
+         if not self.emails:
+             return None
+         return self.emails[0]
+ 
+-    def __hash__(self):
++    def __hash__(self) -> int:
+         if self.username:
+             return hash(self.username)
+         if self._name:
+@@ -129,7 +141,7 @@ def __hash__(self):
+             return hash(self.email)
+         return 0
+ 
+-    def __repr__(self):
++    def __repr__(self) -> str:
+         address = None
+         for candidate in [self.username, self.email]:
+             if isinstance(candidate, string_utils.basestring) and candidate != self.name:
+@@ -139,7 +151,7 @@ def __repr__(self):
+             return self.name
+         return u'{} <{}>'.format(self.name, address)
+ 
+-    def __cmp__(self, other):
++    def __cmp__(self, other: object) -> int:
+         if isinstance(other, str):
+             ref_value = other
+         elif isinstance(other, User):
+@@ -152,20 +164,20 @@ def __cmp__(self, other):
+             return 0
+         return 1 if str(self.username or self.name or '') > ref_value else -1
+ 
+-    def __eq__(self, other):
++    def __eq__(self, other: object) -> bool:
+         return self.__cmp__(other) == 0
+ 
+-    def __ne__(self, other):
++    def __ne__(self, other: object) -> bool:
+         return self.__cmp__(other) != 0
+ 
+-    def __lt__(self, other):
++    def __lt__(self, other: User | str | None) -> bool:
+         return self.__cmp__(other) < 0
+ 
+-    def __le__(self, other):
++    def __le__(self, other: User | str | None) -> bool:
+         return self.__cmp__(other) <= 0
+ 
+-    def __gt__(self, other):
++    def __gt__(self, other: User | str | None) -> bool:
+         return self.__cmp__(other) > 0
+ 
+-    def __ge__(self, other):
++    def __ge__(self, other: User | str | None) -> bool:
+         return self.__cmp__(other) >= 0

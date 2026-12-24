@@ -1,0 +1,272 @@
+From 0e1e9be41815083e321c6a18e62954ff6521c331 Mon Sep 17 00:00:00 2001
+From: Roberto Rodriguez <roberto_rodriguez2@apple.com>
+Date: Fri, 30 Oct 2026 22:15:35 -0700
+Subject: [PATCH] Fix cross-site info leak via CSP blockedURI for object and
+ embed navigations with redirects
+ https://bugs.webkit.org/show_bug.cgi?id=311521 rdar://174027380
+
+Reviewed by Anne van Kesteren.
+
+SecurityPolicyViolationEvent's blockedURI exposes the post-redirect destination
+URL when object-src blocks redirected navigation. This allows malicious pages to
+learn cross-origin redirect targets by observing violation events, since the
+PolicyChecker path does not pass the original request URL to CSP violation reporting.
+
+Pass the original request URL from the navigation policy checker through to
+allowObjectFromSource so violation reports use the original request URL instead of
+the redirect destination.
+
+Tests: imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/embed-src-multihop-redirect.sub.html
+       imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/embed-src-redirect.sub.html
+       imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/object-src-multihop-redirect.sub.html
+       imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/object-src-redirect.sub.html
+
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/embed-src-multihop-redirect.sub-expected.txt: Added.
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/embed-src-multihop-redirect.sub.html: Added.
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/embed-src-redirect.sub-expected.txt: Added.
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/embed-src-redirect.sub.html: Added.
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/object-src-multihop-redirect.sub-expected.txt: Added.
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/object-src-multihop-redirect.sub.html: Added.
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/object-src-redirect.sub-expected.txt: Added.
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/object-src-redirect.sub.html: Added.
+* Source/WebCore/loader/PolicyChecker.cpp:
+(WebCore::isAllowedByContentSecurityPolicy):
+(WebCore::PolicyChecker::checkNavigationPolicy):
+
+Originally-landed-as: 316606.736@safari-7625-branch (0dcb288b19dc). rdar://191059863
+Canonical link: https://commits.webkit.org/325351@main
+---
+ ...bed-src-multihop-redirect.sub-expected.txt |  4 +++
+ .../embed-src-multihop-redirect.sub.html      | 31 +++++++++++++++++++
+ .../embed-src-redirect.sub-expected.txt       |  4 +++
+ .../embed-src-redirect.sub.html               | 28 +++++++++++++++++
+ ...ect-src-multihop-redirect.sub-expected.txt |  3 ++
+ .../object-src-multihop-redirect.sub.html     | 31 +++++++++++++++++++
+ .../object-src-redirect.sub-expected.txt      |  3 ++
+ .../object-src-redirect.sub.html              | 28 +++++++++++++++++
+ Source/WebCore/loader/PolicyChecker.cpp       |  8 +++--
+ 9 files changed, 137 insertions(+), 3 deletions(-)
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/embed-src-multihop-redirect.sub-expected.txt
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/embed-src-multihop-redirect.sub.html
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/embed-src-redirect.sub-expected.txt
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/embed-src-redirect.sub.html
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/object-src-multihop-redirect.sub-expected.txt
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/object-src-multihop-redirect.sub.html
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/object-src-redirect.sub-expected.txt
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/object-src-redirect.sub.html
+
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/embed-src-multihop-redirect.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/embed-src-multihop-redirect.sub-expected.txt
+new file mode 100644
+index 0000000000000..264ad802f2c8d
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/embed-src-multihop-redirect.sub-expected.txt
+@@ -0,0 +1,4 @@
++
++
++PASS The blocked URI in the security policy violation event for an embed element should be the original URI, not an intermediate one, after more than one redirect.
++
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/embed-src-multihop-redirect.sub.html b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/embed-src-multihop-redirect.sub.html
+new file mode 100644
+index 0000000000000..0e0151a69fff8
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/embed-src-multihop-redirect.sub.html
+@@ -0,0 +1,31 @@
++<!doctype html>
++<meta http-equiv="content-security-policy" content="object-src 'self'; script-src 'self' 'unsafe-inline';">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<body></body>
++<script>
++  async_test(t => {
++    // Two hops are needed. With a single hop the original request URL and the previously
++    // requested URL are the same value, so a report naming either one would pass.
++    const target = "http://{{hosts[alt][]}}:{{ports[http][0]}}/content-security-policy/support/postmessage-fail.html";
++    const secondHop = window.origin + "/common/redirect.py?location=" + encodeURIComponent(target);
++    const url = window.origin + "/common/redirect.py?location=" + encodeURIComponent(secondHop);
++
++    // Receiving 'FAIL' from the target means object-src was not enforced after the redirect.
++    window.addEventListener('message', t.step_func((e) => {
++      if (e.data === 'FAIL')
++        assert_unreached("object-src should have blocked the redirect target, but the embed loaded it.");
++    }));
++
++    window.addEventListener('securitypolicyviolation', t.step_func_done((e) => {
++      assert_equals(e.violatedDirective, "object-src");
++      assert_equals(e.blockedURI, url);
++    }));
++
++    const embed = document.createElement('embed');
++    embed.type = 'text/html';
++    embed.src = url;
++    document.body.appendChild(embed);
++  }, "The blocked URI in the security policy violation event for an embed element should be the original URI, not an intermediate one, after more than one redirect.");
++</script>
++</html>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/embed-src-redirect.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/embed-src-redirect.sub-expected.txt
+new file mode 100644
+index 0000000000000..52aeccd05b07b
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/embed-src-redirect.sub-expected.txt
+@@ -0,0 +1,4 @@
++
++
++PASS The blocked URI in the security policy violation event for an embed element should be the original URI before redirects.
++
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/embed-src-redirect.sub.html b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/embed-src-redirect.sub.html
+new file mode 100644
+index 0000000000000..14de01ea6b480
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/embed-src-redirect.sub.html
+@@ -0,0 +1,28 @@
++<!doctype html>
++<meta http-equiv="content-security-policy" content="object-src 'self'; script-src 'self' 'unsafe-inline';">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<body></body>
++<script>
++  async_test(t => {
++    const target = "http://{{hosts[alt][]}}:{{ports[http][0]}}/content-security-policy/support/postmessage-fail.html";
++    const url = window.origin + "/common/redirect.py?location=" + encodeURIComponent(target);
++
++    // Receiving 'FAIL' from the target means object-src was not enforced after the redirect.
++    window.addEventListener('message', t.step_func((e) => {
++      if (e.data === 'FAIL')
++        assert_unreached("object-src should have blocked the redirect target, but the embed loaded it.");
++    }));
++
++    window.addEventListener('securitypolicyviolation', t.step_func_done((e) => {
++      assert_equals(e.violatedDirective, "object-src");
++      assert_equals(e.blockedURI, url);
++    }));
++
++    const embed = document.createElement('embed');
++    embed.type = 'text/html';
++    embed.src = url;
++    document.body.appendChild(embed);
++  }, "The blocked URI in the security policy violation event for an embed element should be the original URI before redirects.");
++</script>
++</html>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/object-src-multihop-redirect.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/object-src-multihop-redirect.sub-expected.txt
+new file mode 100644
+index 0000000000000..ddf1d192de1eb
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/object-src-multihop-redirect.sub-expected.txt
+@@ -0,0 +1,3 @@
++
++PASS The blocked URI in the security policy violation event for an object element should be the original URI, not an intermediate one, after more than one redirect.
++
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/object-src-multihop-redirect.sub.html b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/object-src-multihop-redirect.sub.html
+new file mode 100644
+index 0000000000000..b730a44073741
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/object-src-multihop-redirect.sub.html
+@@ -0,0 +1,31 @@
++<!doctype html>
++<meta http-equiv="content-security-policy" content="object-src 'self'; script-src 'self' 'unsafe-inline';">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<body></body>
++<script>
++  async_test(t => {
++    // Two hops are needed. With a single hop the original request URL and the previously
++    // requested URL are the same value, so a report naming either one would pass.
++    const target = "http://{{hosts[alt][]}}:{{ports[http][0]}}/content-security-policy/support/postmessage-fail.html";
++    const secondHop = window.origin + "/common/redirect.py?location=" + encodeURIComponent(target);
++    const url = window.origin + "/common/redirect.py?location=" + encodeURIComponent(secondHop);
++
++    // Receiving 'FAIL' from the target means object-src was not enforced after the redirect.
++    window.addEventListener('message', t.step_func((e) => {
++      if (e.data === 'FAIL')
++        assert_unreached("object-src should have blocked the redirect target, but the object loaded it.");
++    }));
++
++    window.addEventListener('securitypolicyviolation', t.step_func_done((e) => {
++      assert_equals(e.violatedDirective, "object-src");
++      assert_equals(e.blockedURI, url);
++    }));
++
++    const obj = document.createElement('object');
++    obj.type = 'text/html';
++    obj.data = url;
++    document.body.appendChild(obj);
++  }, "The blocked URI in the security policy violation event for an object element should be the original URI, not an intermediate one, after more than one redirect.");
++</script>
++</html>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/object-src-redirect.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/object-src-redirect.sub-expected.txt
+new file mode 100644
+index 0000000000000..7d1c6dadaf136
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/object-src-redirect.sub-expected.txt
+@@ -0,0 +1,3 @@
++
++PASS The blocked URI in the security policy violation event for an object element should be the original URI before redirects.
++
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/object-src-redirect.sub.html b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/object-src-redirect.sub.html
+new file mode 100644
+index 0000000000000..0a7d1a23c27ca
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/object-src-redirect.sub.html
+@@ -0,0 +1,28 @@
++<!doctype html>
++<meta http-equiv="content-security-policy" content="object-src 'self'; script-src 'self' 'unsafe-inline';">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<body></body>
++<script>
++  async_test(t => {
++    const target = "http://{{hosts[alt][]}}:{{ports[http][0]}}/content-security-policy/support/postmessage-fail.html";
++    const url = window.origin + "/common/redirect.py?location=" + encodeURIComponent(target);
++
++    // Receiving 'FAIL' from the target means object-src was not enforced after the redirect.
++    window.addEventListener('message', t.step_func((e) => {
++      if (e.data === 'FAIL')
++        assert_unreached("object-src should have blocked the redirect target, but the object loaded it.");
++    }));
++
++    window.addEventListener('securitypolicyviolation', t.step_func_done((e) => {
++      assert_equals(e.violatedDirective, "object-src");
++      assert_equals(e.blockedURI, url);
++    }));
++
++    const obj = document.createElement('object');
++    obj.type = 'text/html';
++    obj.data = url;
++    document.body.appendChild(obj);
++  }, "The blocked URI in the security policy violation event for an object element should be the original URI before redirects.");
++</script>
++</html>
+diff --git a/Source/WebCore/loader/PolicyChecker.cpp b/Source/WebCore/loader/PolicyChecker.cpp
+index dc6fa9d6635ee..90388028a09e2 100644
+--- a/Source/WebCore/loader/PolicyChecker.cpp
++++ b/Source/WebCore/loader/PolicyChecker.cpp
+@@ -84,7 +84,7 @@
+ 
+ namespace WebCore {
+ 
+-static bool isAllowedByContentSecurityPolicy(const URL& url, const Element* ownerElement, bool didReceiveRedirectResponse)
++static bool isAllowedByContentSecurityPolicy(const URL& url, const Element* ownerElement, bool didReceiveRedirectResponse, const URL& originalRequestURL)
+ {
+     if (!ownerElement)
+         return true;
+@@ -97,7 +97,7 @@ static bool isAllowedByContentSecurityPolicy(const URL& url, const Element* owne
+     Ref ownerElementDocument = ownerElement->document();
+     ASSERT(ownerElementDocument->contentSecurityPolicy());
+     if (is<HTMLPlugInElement>(ownerElement))
+-        return protect(ownerElementDocument->contentSecurityPolicy())->allowObjectFromSource(url, ownerElementDocument->currentParserSourcePosition(), redirectResponseReceived);
++        return protect(ownerElementDocument->contentSecurityPolicy())->allowObjectFromSource(url, ownerElementDocument->currentParserSourcePosition(), redirectResponseReceived, originalRequestURL);
+     return protect(ownerElementDocument->contentSecurityPolicy())->allowChildFrameFromSource(url, ownerElementDocument->currentParserSourcePosition(), redirectResponseReceived);
+ }
+ 
+@@ -181,9 +181,11 @@ void PolicyChecker::checkNavigationPolicy(ResourceRequest&& request, const Resou
+     }
+ 
+     RefPtr frameOwnerElement = frame->ownerElement();
++    // The original request URL regardless of number of redirect hops.
++    URL originalRequestURL = loader->originalRequest().url();
+     // Only cross-document navigations are subject to the navigation CSP check; same-document (fragment) navigations aren't fetched.
+     if (isSameDocumentNavigation == IsSameDocumentNavigation::No
+-        && !isAllowedByContentSecurityPolicy(request.url(), frameOwnerElement.get(), !redirectResponse.isNull())) {
++        && !isAllowedByContentSecurityPolicy(request.url(), frameOwnerElement.get(), !redirectResponse.isNull(), originalRequestURL)) {
+         if (frameOwnerElement) {
+             // Fire a load event (even though we were blocked by CSP) as timing attacks would otherwise
+             // reveal that the frame was blocked. This way, it looks like any other cross-origin page load.

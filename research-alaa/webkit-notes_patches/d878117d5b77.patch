@@ -1,0 +1,211 @@
+From d878117d5b773fb1151dabcb11e8617390f3c74d Mon Sep 17 00:00:00 2001
+From: Anthony Tarbinian <atar137h@gmail.com>
+Date: Fri, 23 Oct 2026 23:59:48 -0700
+Subject: [PATCH] [Site Isolation]
+ http/tests/security/mixedContent/secure-page-navigates-to-basic-auth-secure-page-via-insecure-redirect.https.html
+ is a flaky failure (TIMEOUT) https://bugs.webkit.org/show_bug.cgi?id=325036
+ rdar://188224969
+
+Reviewed by Sihui Liu.
+
+318189@main changed notifyDone() to send ResolveNotifyDone with
+WKBundlePagePostSynchronousMessageForTesting instead of                                                             WKBundlePostSynchronousMessage. This made notifyDone() depend on
+InjectedBundle::page() returning the WebPage the UI process currently
+associates with the WebPageProxy.
+
+In this test, a cross-site navigation is redirected back to the original site.
+With site isolation, the new load commits in a new WebPage in the original
+web process, while the old WebPage stays alive until the UI process closes it.
+
+During this time, InjectedBundle::page() returns the old WebPage, because it
+picks the first page with a local main frame. notifyDone() therefore sends
+ResolveNotifyDone from the old WebPage. The UI process stopped receiving
+messages for that page's identifier when the new page committed, so the message
+is dropped and the test times out.
+
+This patch fixes this by preferring the page which committed the most recently
+out of pages with the same WebPageProxyIdentifier.
+
+To find which page committed the most recently, I added a shared counter which
+increments whenever a page commits a load. Since the counter is a local
+static, the latest page to commit will have the highest counter value.
+
+This fixes http/tests/security/mixedContent/secure-page-navigates-to-basic-auth-secure-page-via-insecure-redirect.https.html with site isolation enabled
+
+Also added a new test, which is a minimal verison of the failing test. It recreates
+the situation where a single web process holds onto two WebPages and makes sure
+that notifyDone() reaches the active page.
+
+* LayoutTests/http/tests/site-isolation/notify-done-after-process-swap-back-to-original-process.https-expected.txt: Added.
+* LayoutTests/http/tests/site-isolation/notify-done-after-process-swap-back-to-original-process.https.html: Added.
+* LayoutTests/http/tests/site-isolation/resources/notify-done-while-parsing.html: Added.
+* LayoutTests/platform/ios/TestExpectations:
+* Source/WebKit/WebProcess/InjectedBundle/API/c/WKBundlePage.cpp:
+(WKBundlePageGetWebPageProxyIdentifierForTesting):
+* Source/WebKit/WebProcess/InjectedBundle/API/c/WKBundlePagePrivate.h:
+* Tools/WebKitTestRunner/InjectedBundle/InjectedBundle.cpp:
+(WTR::InjectedBundle::page const):
+* Tools/WebKitTestRunner/InjectedBundle/InjectedBundlePage.cpp:
+(WTR::InjectedBundlePage::didCommitLoadForFrame):
+* Tools/WebKitTestRunner/InjectedBundle/InjectedBundlePage.h:
+(WTR::InjectedBundlePage::mainFrameCommitOrder const):
+
+Canonical link: https://commits.webkit.org/324600@main
+---
+ ...swap-back-to-original-process.https-expected.txt |  1 +
+ ...process-swap-back-to-original-process.https.html |  9 +++++++++
+ .../resources/notify-done-while-parsing.html        |  6 ++++++
+ LayoutTests/platform/ios/TestExpectations           |  2 --
+ .../InjectedBundle/API/c/WKBundlePage.cpp           |  5 +++++
+ .../InjectedBundle/API/c/WKBundlePagePrivate.h      |  1 +
+ .../InjectedBundle/InjectedBundle.cpp               | 13 ++++++++++++-
+ .../InjectedBundle/InjectedBundlePage.cpp           |  5 +++++
+ .../InjectedBundle/InjectedBundlePage.h             |  2 ++
+ 9 files changed, 41 insertions(+), 3 deletions(-)
+ create mode 100644 LayoutTests/http/tests/site-isolation/notify-done-after-process-swap-back-to-original-process.https-expected.txt
+ create mode 100644 LayoutTests/http/tests/site-isolation/notify-done-after-process-swap-back-to-original-process.https.html
+ create mode 100644 LayoutTests/http/tests/site-isolation/resources/notify-done-while-parsing.html
+
+diff --git a/LayoutTests/http/tests/site-isolation/notify-done-after-process-swap-back-to-original-process.https-expected.txt b/LayoutTests/http/tests/site-isolation/notify-done-after-process-swap-back-to-original-process.https-expected.txt
+new file mode 100644
+index 0000000000000..b5d6f9587b4ed
+--- /dev/null
++++ b/LayoutTests/http/tests/site-isolation/notify-done-after-process-swap-back-to-original-process.https-expected.txt
+@@ -0,0 +1 @@
++PASS if notifyDone() was not lost.
+diff --git a/LayoutTests/http/tests/site-isolation/notify-done-after-process-swap-back-to-original-process.https.html b/LayoutTests/http/tests/site-isolation/notify-done-after-process-swap-back-to-original-process.https.html
+new file mode 100644
+index 0000000000000..5616d360e5a82
+--- /dev/null
++++ b/LayoutTests/http/tests/site-isolation/notify-done-after-process-swap-back-to-original-process.https.html
+@@ -0,0 +1,9 @@
++<!-- webkit-test-runner [ SiteIsolationEnabled=true ] -->
++<!DOCTYPE html>
++<script>
++if (window.testRunner) {
++    testRunner.dumpAsText();
++    testRunner.waitUntilDone();
++}
++location.href = "http://127.0.0.1:8000/resources/redirect.py?url=https://127.0.0.1:8443/site-isolation/resources/notify-done-while-parsing.html";
++</script>
+diff --git a/LayoutTests/http/tests/site-isolation/resources/notify-done-while-parsing.html b/LayoutTests/http/tests/site-isolation/resources/notify-done-while-parsing.html
+new file mode 100644
+index 0000000000000..e3f2173643802
+--- /dev/null
++++ b/LayoutTests/http/tests/site-isolation/resources/notify-done-while-parsing.html
+@@ -0,0 +1,6 @@
++<!DOCTYPE html>
++<p>PASS if notifyDone() was not lost.</p>
++<script>
++if (window.testRunner)
++    testRunner.notifyDone();
++</script>
+diff --git a/LayoutTests/platform/ios/TestExpectations b/LayoutTests/platform/ios/TestExpectations
+index 6f8266e0cf754..83c963f09501d 100644
+--- a/LayoutTests/platform/ios/TestExpectations
++++ b/LayoutTests/platform/ios/TestExpectations
+@@ -10329,8 +10329,6 @@ webkit.org/b/325029 [ Release ] http/wpt/user-activation/bless.html [ Pass Failu
+ webkit.org/b/325029 [ Release ] http/wpt/user-activation/bless-edge-cases.sub.html [ Pass Failure ]
+ webkit.org/b/325029 [ Release ] http/wpt/user-activation/bless-nested.sub.html [ Pass Failure ]
+ 
+-webkit.org/b/325036 [ Release ] http/tests/security/mixedContent/secure-page-navigates-to-basic-auth-secure-page-via-insecure-redirect.https.html [ Pass Timeout ]
+-
+ webkit.org/b/325037 [ Debug ] imported/w3c/web-platform-tests/editing/crashtests/inserthtml-in-li-in-option.html [ Pass Crash ]
+ 
+ # webkit.org/b/324372 [ EWS UAT ] [ iOS 27 ] 11X fast/text-extraction/ (layout-tests) are constant timeouts
+diff --git a/Source/WebKit/WebProcess/InjectedBundle/API/c/WKBundlePage.cpp b/Source/WebKit/WebProcess/InjectedBundle/API/c/WKBundlePage.cpp
+index a5a1c1a6c9c73..6636b03120841 100644
+--- a/Source/WebKit/WebProcess/InjectedBundle/API/c/WKBundlePage.cpp
++++ b/Source/WebKit/WebProcess/InjectedBundle/API/c/WKBundlePage.cpp
+@@ -681,6 +681,11 @@ bool WKBundlePageIsSuspended(WKBundlePageRef pageRef)
+     return WebKit::toImpl(pageRef)->isSuspended();
+ }
+ 
++uint64_t WKBundlePageGetWebPageProxyIdentifierForTesting(WKBundlePageRef pageRef)
++{
++    return WebKit::toImpl(pageRef)->webPageProxyIdentifier().toUInt64();
++}
++
+ void WKBundlePageAddUserScript(WKBundlePageRef pageRef, WKStringRef source, _WKUserScriptInjectionTime injectionTime, WKUserContentInjectedFrames injectedFrames)
+ {
+     protect(WebKit::toImpl(pageRef))->addUserScript(WebKit::toWTFString(source), WebKit::InjectedBundleScriptWorld::normalWorldSingleton(), WebKit::toUserContentInjectedFrames(injectedFrames), WebKit::toUserScriptInjectionTime(injectionTime));
+diff --git a/Source/WebKit/WebProcess/InjectedBundle/API/c/WKBundlePagePrivate.h b/Source/WebKit/WebProcess/InjectedBundle/API/c/WKBundlePagePrivate.h
+index 8eb1c82b66fad..8f1bf8fe70b42 100644
+--- a/Source/WebKit/WebProcess/InjectedBundle/API/c/WKBundlePagePrivate.h
++++ b/Source/WebKit/WebProcess/InjectedBundle/API/c/WKBundlePagePrivate.h
+@@ -100,6 +100,7 @@ WK_EXPORT WKArrayRef WKBundlePageCopyContextMenuAtPointInWindow(WKBundlePageRef,
+ WK_EXPORT void WKBundlePageInsertNewlineInQuotedContent(WKBundlePageRef page);
+ 
+ WK_EXPORT bool WKBundlePageIsSuspended(WKBundlePageRef page);
++WK_EXPORT uint64_t WKBundlePageGetWebPageProxyIdentifierForTesting(WKBundlePageRef page);
+ 
+ // UserContent API (compatible with Modern API, for WKTR)
+ WK_EXPORT void WKBundlePageAddUserScript(WKBundlePageRef page, WKStringRef source, _WKUserScriptInjectionTime injectionTime, WKUserContentInjectedFrames injectedFrames);
+diff --git a/Tools/WebKitTestRunner/InjectedBundle/InjectedBundle.cpp b/Tools/WebKitTestRunner/InjectedBundle/InjectedBundle.cpp
+index 03360b9b6b8a3..d5b4557dcd34e 100644
+--- a/Tools/WebKitTestRunner/InjectedBundle/InjectedBundle.cpp
++++ b/Tools/WebKitTestRunner/InjectedBundle/InjectedBundle.cpp
+@@ -163,6 +163,7 @@ InjectedBundlePage* InjectedBundle::page() const
+ {
+     // With site isolation, the process may contain RemotePages whose main frames are remote.
+     // Prefer pages with a local main frame, as those are the actual test pages.
++    InjectedBundlePage* result = nullptr;
+     for (auto& page : m_pages) {
+         if (WKBundlePageIsSuspended(page->page()))
+             continue;
+@@ -177,8 +178,18 @@ InjectedBundlePage* InjectedBundle::page() const
+         if (isPageRemote)
+             continue;
+ 
+-        return page.get();
++        if (!result) {
++            result = page.get();
++            continue;
++        }
++
++        bool isSameWebPageProxy = WKBundlePageGetWebPageProxyIdentifierForTesting(page->page()) == WKBundlePageGetWebPageProxyIdentifierForTesting(result->page());
++        bool committedMoreRecently = page->mainFrameCommitOrder() > result->mainFrameCommitOrder();
++        if (isSameWebPageProxy && committedMoreRecently)
++            result = page.get();
+     }
++    if (result)
++        return result;
+     return m_pages[0].get();
+ }
+ 
+diff --git a/Tools/WebKitTestRunner/InjectedBundle/InjectedBundlePage.cpp b/Tools/WebKitTestRunner/InjectedBundle/InjectedBundlePage.cpp
+index 92c9d26d9bf21..22d95570028ae 100644
+--- a/Tools/WebKitTestRunner/InjectedBundle/InjectedBundlePage.cpp
++++ b/Tools/WebKitTestRunner/InjectedBundle/InjectedBundlePage.cpp
+@@ -432,6 +432,11 @@ void InjectedBundlePage::didFailProvisionalLoadWithErrorForFrame(WKBundleFrameRe
+ 
+ void InjectedBundlePage::didCommitLoadForFrame(WKBundleFrameRef frame)
+ {
++    if (WKBundleFrameIsMainFrame(frame)) {
++        static uint64_t mainFrameCommitCount;
++        m_mainFrameCommitOrder = ++mainFrameCommitCount;
++    }
++
+     RefPtr testRunner = InjectedBundle::singleton().testRunner();
+     if (!testRunner)
+         return;
+diff --git a/Tools/WebKitTestRunner/InjectedBundle/InjectedBundlePage.h b/Tools/WebKitTestRunner/InjectedBundle/InjectedBundlePage.h
+index 41b01fb1a8c30..bbfce24f9a653 100644
+--- a/Tools/WebKitTestRunner/InjectedBundle/InjectedBundlePage.h
++++ b/Tools/WebKitTestRunner/InjectedBundle/InjectedBundlePage.h
+@@ -40,6 +40,7 @@ class InjectedBundlePage {
+     ~InjectedBundlePage();
+ 
+     WKBundlePageRef page() const { return m_page; }
++    uint64_t mainFrameCommitOrder() const { return m_mainFrameCommitOrder; }
+ 
+     WKBundleFrameRef topLoadingFrame() { return m_topLoadingFrame; }
+     void setTopLoadingFrame(WKBundleFrameRef frame) { m_topLoadingFrame = frame; }
+@@ -128,6 +129,7 @@ class InjectedBundlePage {
+     WKBundleFrameRef m_topLoadingFrame { nullptr };
+     WKRetainPtr<WKBundleScriptWorldRef> m_world;
+     bool m_didCommitMainFrameLoad { false };
++    uint64_t m_mainFrameCommitOrder { 0 };
+ };
+ 
+ } // namespace WTR

@@ -1,0 +1,39 @@
+From 64fab9f8afe268ed1eb4513411d23331e63292d8 Mon Sep 17 00:00:00 2001
+From: Anne van Kesteren <annevk@annevk.nl>
+Date: Wed, 11 Nov 2026 22:22:37 -0800
+Subject: [PATCH] REGRESSION(326484@main): Heap allocate the UI process's
+ ContentSecurityPolicy https://bugs.webkit.org/show_bug.cgi?id=331229
+ rdar://192541762
+
+Reviewed by Zak Ridouh.
+
+326484@main parses the CSP sandbox flags of a navigation response with a
+ContentSecurityPolicy on the stack, which 326459@main no longer allows. In
+Debug builds every navigation response with a Content-Security-Policy header
+asserts in the UI process.
+
+* Source/WebKit/UIProcess/WebPageProxy.cpp:
+(WebKit::sandboxFlagsFromContentSecurityPolicy):
+
+Canonical link: https://commits.webkit.org/326488@main
+---
+ Source/WebKit/UIProcess/WebPageProxy.cpp | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
+index 2b65268864421..07efa87e7b6ae 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.cpp
++++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
+@@ -7108,9 +7108,9 @@ static SandboxFlags sandboxFlagsFromContentSecurityPolicy(const ResourceResponse
+ {
+     if (response.httpHeaderField(HTTPHeaderName::ContentSecurityPolicy).isNull())
+         return { };
+-    ContentSecurityPolicy contentSecurityPolicy { URL { response.url() }, nullptr, nullptr };
+-    contentSecurityPolicy.didReceiveHeaders(ContentSecurityPolicyResponseHeaders { response }, String { }, ContentSecurityPolicy::ReportParsingErrors::No);
+-    return contentSecurityPolicy.sandboxFlags();
++    auto contentSecurityPolicy = makeUnique<ContentSecurityPolicy>(URL { response.url() }, nullptr, nullptr);
++    contentSecurityPolicy->didReceiveHeaders(ContentSecurityPolicyResponseHeaders { response }, String { }, ContentSecurityPolicy::ReportParsingErrors::No);
++    return contentSecurityPolicy->sandboxFlags();
+ }
+ 
+ void WebPageProxy::receivedNavigationResponsePolicyDecision(WebProcessProxy& processReceivingPolicyDecision, WebCore::PolicyAction action, API::Navigation* navigation, const WebCore::ResourceRequest& request, Ref<API::NavigationResponse>&& navigationResponse, CompletionHandler<void(PolicyDecision&&)>&& completionHandler)

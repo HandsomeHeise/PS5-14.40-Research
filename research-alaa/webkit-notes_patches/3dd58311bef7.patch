@@ -1,0 +1,40 @@
+From 3dd58311bef7ae212a836c082a5d33e19c5b4f1d Mon Sep 17 00:00:00 2001
+From: Ahmad Saleem <ahmad.saleem792+github@gmail.com>
+Date: Sun, 4 Oct 2026 18:46:39 -0700
+Subject: [PATCH] Potential null dereference of frame document in
+ UserGestureToken::forEachImpactedDocument
+ https://bugs.webkit.org/show_bug.cgi?id=318315 rdar://181103672
+
+Reviewed by Chris Dumez.
+
+When iterating the frame tree to collect same-origin-domain documents
+impacted by a user gesture, the code dereferenced localFrame->document()
+to fetch its security origin before null-checking the result. A frame
+without a document would null-deref.
+
+Null-check the document before dereferencing it, matching the pattern
+already used by the ancestor-frame loop just above.
+
+* Source/WebCore/dom/UserGestureIndicator.cpp:
+
+Canonical link: https://commits.webkit.org/322651@main
+---
+ Source/WebCore/dom/UserGestureIndicator.cpp | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/Source/WebCore/dom/UserGestureIndicator.cpp b/Source/WebCore/dom/UserGestureIndicator.cpp
+index 1446daec21078..7cc2c4f095ebb 100644
+--- a/Source/WebCore/dom/UserGestureIndicator.cpp
++++ b/Source/WebCore/dom/UserGestureIndicator.cpp
+@@ -91,8 +91,10 @@ UserGestureToken::UserGestureToken(IsProcessingUserGesture isProcessingUserGestu
+         if (!localFrame)
+             continue;
+         RefPtr frameDocument = localFrame->document();
++        if (!frameDocument)
++            continue;
+         Ref frameOrigin = frameDocument->securityOrigin();
+-        if (frameDocument && documentOrigin->isSameOriginDomain(frameOrigin.get()))
++        if (documentOrigin->isSameOriginDomain(frameOrigin))
+             m_documentsImpactedByUserGesture.add(*frameDocument);
+     }
+ }

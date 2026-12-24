@@ -1,0 +1,289 @@
+From 6209e1864572c1b7bdfb84b92e51eaa2247e88fd Mon Sep 17 00:00:00 2001
+From: Anne van Kesteren <annevk@annevk.nl>
+Date: Sun, 18 Oct 2026 15:13:54 -0700
+Subject: [PATCH] Web processes can overwrite the frame tree sync data that the
+ UI process computes https://bugs.webkit.org/show_bug.cgi?id=327839
+ rdar://190232099
+
+Reviewed by Matt Woodrow.
+
+Under site isolation, the UI process sends each frame's FrameTreeSyncData to every web process in
+the page from its own state: the document's security origin and security policy, whether it can
+create a payment session, and its URL's protocol. But the process that owns the frame could replace
+any of these for all other processes, through BroadcastFrameTreeSyncData for one property or
+BroadcastAllFrameTreeSyncData for all of them, and the UI process relayed them without checking.
+A compromised process could so make a frame look like a secure context, or like a frame that can
+create a payment session, to its children in other processes.
+
+BroadcastFrameTreeSyncData now only accepts the two properties web processes send,
+FrameDocumentIsSandboxedOrigin and FrameRect. BroadcastAllFrameTreeSyncData is removed. It mirrored
+the document sync data messages when it was added in 303298@main, but nothing has ever sent it.
+
+Test: ipc/broadcast-frame-tree-sync-data-ui-owned-properties.html
+Canonical link: https://commits.webkit.org/324103@main
+---
+ ...sync-data-ui-owned-properties-expected.txt |  5 ++
+ ...me-tree-sync-data-ui-owned-properties.html | 55 +++++++++++++++++++
+ Source/WebKit/UIProcess/WebPageProxy.cpp      | 43 +++++++--------
+ Source/WebKit/UIProcess/WebPageProxy.h        |  1 -
+ .../WebKit/UIProcess/WebPageProxy.messages.in |  1 -
+ .../WebCoreSupport/WebFrameLoaderClient.cpp   |  6 --
+ .../WebCoreSupport/WebFrameLoaderClient.h     |  1 -
+ .../WebLocalFrameLoaderClient.cpp             |  5 --
+ .../WebLocalFrameLoaderClient.h               |  1 -
+ .../WebCoreSupport/WebRemoteFrameClient.cpp   |  5 --
+ .../WebCoreSupport/WebRemoteFrameClient.h     |  1 -
+ 11 files changed, 80 insertions(+), 44 deletions(-)
+ create mode 100644 LayoutTests/ipc/broadcast-frame-tree-sync-data-ui-owned-properties-expected.txt
+ create mode 100644 LayoutTests/ipc/broadcast-frame-tree-sync-data-ui-owned-properties.html
+
+diff --git a/LayoutTests/ipc/broadcast-frame-tree-sync-data-ui-owned-properties-expected.txt b/LayoutTests/ipc/broadcast-frame-tree-sync-data-ui-owned-properties-expected.txt
+new file mode 100644
+index 0000000000000..9747a54d74992
+--- /dev/null
++++ b/LayoutTests/ipc/broadcast-frame-tree-sync-data-ui-owned-properties-expected.txt
+@@ -0,0 +1,5 @@
++PASS: FrameCanCreatePaymentSession was rejected
++PASS: FrameDocumentSecurityPolicy was rejected
++PASS: FrameDocumentIsSandboxedOrigin was accepted
++PASS: FrameURLProtocol was rejected
++
+diff --git a/LayoutTests/ipc/broadcast-frame-tree-sync-data-ui-owned-properties.html b/LayoutTests/ipc/broadcast-frame-tree-sync-data-ui-owned-properties.html
+new file mode 100644
+index 0000000000000..0c2fbe1f08465
+--- /dev/null
++++ b/LayoutTests/ipc/broadcast-frame-tree-sync-data-ui-owned-properties.html
+@@ -0,0 +1,55 @@
++<!DOCTYPE html><!-- webkit-test-runner [ IPCTestingAPIEnabled=true IgnoreInvalidMessageWhenIPCTestingAPIEnabled=true SiteIsolationEnabled=true ] -->
++<html>
++<body>
++<pre id="log"></pre>
++<script>
++// BroadcastFrameTreeSyncData must reject the properties the UI process computes itself.
++if (window.testRunner) {
++    testRunner.dumpAsText();
++    testRunner.waitUntilDone();
++}
++
++const properties = [
++    { name: "FrameCanCreatePaymentSession", variantIndex: 0, variant: true, expectRejected: true },
++    { name: "FrameDocumentSecurityPolicy", variantIndex: 2, variant: { }, expectRejected: true },
++    { name: "FrameDocumentIsSandboxedOrigin", variantIndex: 3, variant: false, expectRejected: false },
++    { name: "FrameURLProtocol", variantIndex: 4, variant: "https", expectRejected: true },
++];
++
++function log(s) { document.getElementById("log").textContent += s + "\n"; }
++function done() { window.testRunner?.notifyDone(); }
++
++function takeInvalidMessageString() {
++    let reply = IPC.sendSyncMessage("UI", 0, IPC.messages.WebProcessProxy_TakeInvalidMessageStringForTesting.name, 1000, []);
++    return reply && reply.arguments && reply.arguments[0] ? reply.arguments[0].value : "";
++}
++
++async function main() {
++    if (!window.IPC) {
++        for (let property of properties)
++            log(`PASS: ${property.name} was ${property.expectRejected ? "rejected" : "accepted"}`);
++        return done();
++    }
++
++    const { CoreIPC } = await import("./coreipc.js");
++    takeInvalidMessageString(); // Clear any earlier error.
++
++    for (let property of properties) {
++        CoreIPC.UI.WebPageProxy.BroadcastFrameTreeSyncData(IPC.webPageProxyID, {
++            frameID: IPC.frameID[0],
++            frameTreeSyncData: { value: { alias: { variantIndex: property.variantIndex, variant: property.variant } } },
++        });
++        let error = takeInvalidMessageString();
++        let rejected = error.includes("Message check failed") && error.includes("frameTreePropertyCanBeBroadcastByWebProcess");
++        if (property.expectRejected ? rejected : !error)
++            log(`PASS: ${property.name} was ${rejected ? "rejected" : "accepted"}`);
++        else
++            log(`FAIL: ${property.name} was ${rejected ? "rejected" : "accepted"}${error ? ": " + error : ""}`);
++    }
++    done();
++}
++
++window.onload = () => { main().catch(e => { log("FAIL: " + e); done(); }); };
++</script>
++</body>
++</html>
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
+index 0e11a5582d8a1..a907bbfd68cbb 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.cpp
++++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
+@@ -9897,6 +9897,25 @@ void WebPageProxy::applyDeferredTopDocumentSyncDataFromCommittedProcess(Ref<WebC
+     });
+ }
+ 
++// The UI process sends the remaining properties from its own state, and frame geometry through
++// handleFrameGeometryUpdates, so a web process must not broadcast them.
++static bool LEGACY_NODELETE frameTreePropertyCanBeBroadcastByWebProcess(WebCore::FrameTreeSyncDataType property)
++{
++    switch (property) {
++    case WebCore::FrameTreeSyncDataType::FrameDocumentIsSandboxedOrigin:
++    case WebCore::FrameTreeSyncDataType::FrameRect:
++        return true;
++    case WebCore::FrameTreeSyncDataType::FrameCanCreatePaymentSession:
++    case WebCore::FrameTreeSyncDataType::FrameDocumentSecurityOrigin:
++    case WebCore::FrameTreeSyncDataType::FrameDocumentSecurityPolicy:
++    case WebCore::FrameTreeSyncDataType::FrameURLProtocol:
++    case WebCore::FrameTreeSyncDataType::FrameGeometry:
++    case WebCore::FrameTreeSyncDataType::FrameViewportInfo:
++        return false;
++    }
++    RELEASE_ASSERT_NOT_REACHED();
++}
++
+ // Given a property in FrameTreeSyncData, returns whether the property can only be changed by the
+ // process that owns the frame or not.
+ static bool LEGACY_NODELETE frameTreePropertyIsRestrictedToFrameOwningProcess(WebCore::FrameTreeSyncDataType property)
+@@ -9920,9 +9939,8 @@ void WebPageProxy::broadcastFrameTreeSyncData(IPC::Connection& connection, Frame
+ 
+     auto dataType = static_cast<WebCore::FrameTreeSyncDataType>(data.value.index());
+ 
+-    // Frame geometry is sent through handleFrameGeometryUpdates instead.
+     // FIXME: remove FrameGeometry and FrameViewportInfo as syncable data types.
+-    MESSAGE_CHECK(process, dataType != WebCore::FrameTreeSyncDataType::FrameGeometry && dataType != WebCore::FrameTreeSyncDataType::FrameViewportInfo);
++    MESSAGE_CHECK(process, frameTreePropertyCanBeBroadcastByWebProcess(dataType));
+ 
+     // FIXME: This could instead be an option in FrameTreeSyncData.in to allow
+     // certain properties to be mutable from non-frame-owning processes.
+@@ -10054,27 +10072,6 @@ void WebPageProxy::handleFrameGeometryUpdates(IPC::Connection& connection, const
+     sendFrameGeometryUpdatesToProcess(protect(legacyMainFrameProcess()), webPageIDInMainFrameProcess(), nullptr);
+ }
+ 
+-void WebPageProxy::broadcastAllFrameTreeSyncData(IPC::Connection& connection, FrameIdentifier frameID, Ref<WebCore::FrameTreeSyncData>&& data)
+-{
+-    Ref process = WebProcessProxy::fromConnection(connection);
+-
+-    RefPtr webFrameProxy = WebFrameProxy::webFrame(frameID);
+-    if (!webFrameProxy)
+-        return;
+-
+-    MESSAGE_CHECK(process, &webFrameProxy->process() == &process.get());
+-
+-    // The sender may not have seen site isolation being disabled yet.
+-    if (!protect(preferences())->siteIsolationEnabled())
+-        return;
+-
+-    forEachWebContentProcess([&](auto& webProcess, auto pageID) {
+-        if (webProcess == process)
+-            return;
+-        webProcess.send(Messages::WebPage::AllFrameTreeSyncDataChangedInAnotherProcess(frameID, data), pageID);
+-    });
+-}
+-
+ RefPtr<WebProcessProxy> WebPageProxy::validatedUserActivationSenderProcess(IPC::Connection& connection, FrameIdentifier sourceFrameID, std::optional<UserGestureTokenIdentifier> forcedActivationToken)
+ {
+     Ref senderProcess = WebProcessProxy::fromConnection(connection);
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.h b/Source/WebKit/UIProcess/WebPageProxy.h
+index 0b865a867500b..b05cda2d7bf3b 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.h
++++ b/Source/WebKit/UIProcess/WebPageProxy.h
+@@ -2810,7 +2810,6 @@ class WebPageProxy final : public API::ObjectImpl<API::Object::Type::Page>, publ
+     void applyDeferredTopDocumentSyncDataFromCommittedProcess(Ref<WebCore::DocumentSyncData>&&);
+ 
+     void broadcastFrameTreeSyncData(IPC::Connection&, WebCore::FrameIdentifier, const WebCore::FrameTreeSyncSerializationData&);
+-    void broadcastAllFrameTreeSyncData(IPC::Connection&, WebCore::FrameIdentifier,  Ref<WebCore::FrameTreeSyncData>&&);
+     void handleFrameGeometryUpdates(IPC::Connection&, const Vector<WebCore::FrameGeometryUpdate>&);
+ 
+     void didNotifyUserActivation(IPC::Connection&, WebCore::FrameIdentifier, MonotonicTime, std::optional<WebCore::UserGestureTokenIdentifier>);
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.messages.in b/Source/WebKit/UIProcess/WebPageProxy.messages.in
+index 9e139d5aec459..89a322ee608ec 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.messages.in
++++ b/Source/WebKit/UIProcess/WebPageProxy.messages.in
+@@ -661,7 +661,6 @@ messages -> WebPageProxy {
+     [EnabledBy=SiteIsolationEnabled] BroadcastAllDocumentSyncData(Ref<WebCore::DocumentSyncData> documentSyncData)
+ 
+     [EnabledBy=SiteIsolationEnabled] BroadcastFrameTreeSyncData(WebCore::FrameIdentifier frameID, struct WebCore::FrameTreeSyncSerializationData frameTreeSyncData)
+-    [EnabledBy=SiteIsolationEnabled] BroadcastAllFrameTreeSyncData(WebCore::FrameIdentifier frameID, Ref<WebCore::FrameTreeSyncData> frameTreeSyncData)
+     [EnabledBy=SiteIsolationEnabled] HandleFrameGeometryUpdates(Vector<WebCore::FrameGeometryUpdate> updates)
+ 
+     [EnabledBy=SiteIsolationEnabled] DidNotifyUserActivation(WebCore::FrameIdentifier sourceFrameID, MonotonicTime activationTime, std::optional<WebCore::UserGestureTokenIdentifier> forcedActivationToken)
+diff --git a/Source/WebKit/WebProcess/WebCoreSupport/WebFrameLoaderClient.cpp b/Source/WebKit/WebProcess/WebCoreSupport/WebFrameLoaderClient.cpp
+index 9c1c65ab2b8c8..f15a512bfc2bc 100644
+--- a/Source/WebKit/WebProcess/WebCoreSupport/WebFrameLoaderClient.cpp
++++ b/Source/WebKit/WebProcess/WebCoreSupport/WebFrameLoaderClient.cpp
+@@ -305,12 +305,6 @@ void WebFrameLoaderClient::setPrinting(bool printing, FloatSize pageSize, FloatS
+         webPage->send(Messages::WebPageProxy::SetFramePrinting(m_frame->frameID(), printing, pageSize, originalPageSize, maximumShrinkRatio, adjustViewSize));
+ }
+ 
+-void WebFrameLoaderClient::broadcastAllFrameTreeSyncDataToOtherProcesses(FrameTreeSyncData& data)
+-{
+-    if (RefPtr webPage = m_frame->page())
+-        webPage->send(Messages::WebPageProxy::BroadcastAllFrameTreeSyncData(m_frame->frameID(), data));
+-}
+-
+ void WebFrameLoaderClient::broadcastFrameTreeSyncDataToOtherProcesses(FrameTreeSyncSerializationData&& data)
+ {
+     if (RefPtr webPage = m_frame->page())
+diff --git a/Source/WebKit/WebProcess/WebCoreSupport/WebFrameLoaderClient.h b/Source/WebKit/WebProcess/WebCoreSupport/WebFrameLoaderClient.h
+index 0275300e782e6..f3407ddabaad9 100644
+--- a/Source/WebKit/WebProcess/WebCoreSupport/WebFrameLoaderClient.h
++++ b/Source/WebKit/WebProcess/WebCoreSupport/WebFrameLoaderClient.h
+@@ -83,7 +83,6 @@ class WebFrameLoaderClient {
+     void updateOpener(std::optional<WebCore::FrameIdentifier>);
+     void setPrinting(bool printing, WebCore::FloatSize pageSize, WebCore::FloatSize originalPageSize, float maximumShrinkRatio, WebCore::AdjustViewSize);
+ 
+-    void broadcastAllFrameTreeSyncDataToOtherProcesses(WebCore::FrameTreeSyncData&);
+     void broadcastFrameTreeSyncDataToOtherProcesses(WebCore::FrameTreeSyncSerializationData&&);
+ 
+     void didNotifyUserActivation(MonotonicTime, std::optional<WebCore::UserGestureTokenIdentifier> forcedActivationToken);
+diff --git a/Source/WebKit/WebProcess/WebCoreSupport/WebLocalFrameLoaderClient.cpp b/Source/WebKit/WebProcess/WebCoreSupport/WebLocalFrameLoaderClient.cpp
+index d4d8361b30f00..0f46b83073f60 100644
+--- a/Source/WebKit/WebProcess/WebCoreSupport/WebLocalFrameLoaderClient.cpp
++++ b/Source/WebKit/WebProcess/WebCoreSupport/WebLocalFrameLoaderClient.cpp
+@@ -1154,11 +1154,6 @@ void WebLocalFrameLoaderClient::setPrinting(bool printing, FloatSize pageSize, F
+     WebFrameLoaderClient::setPrinting(printing, pageSize, originalPageSize, maximumShrinkRatio, adjustViewSize);
+ }
+ 
+-void WebLocalFrameLoaderClient::broadcastAllFrameTreeSyncDataToOtherProcesses(FrameTreeSyncData& data)
+-{
+-    WebFrameLoaderClient::broadcastAllFrameTreeSyncDataToOtherProcesses(data);
+-}
+-
+ void WebLocalFrameLoaderClient::broadcastFrameTreeSyncDataToOtherProcesses(FrameTreeSyncSerializationData&& data)
+ {
+     WebFrameLoaderClient::broadcastFrameTreeSyncDataToOtherProcesses(WTF::move(data));
+diff --git a/Source/WebKit/WebProcess/WebCoreSupport/WebLocalFrameLoaderClient.h b/Source/WebKit/WebProcess/WebCoreSupport/WebLocalFrameLoaderClient.h
+index 6b662daeb3512..35ab847f62c2d 100644
+--- a/Source/WebKit/WebProcess/WebCoreSupport/WebLocalFrameLoaderClient.h
++++ b/Source/WebKit/WebProcess/WebCoreSupport/WebLocalFrameLoaderClient.h
+@@ -291,7 +291,6 @@ class WebLocalFrameLoaderClient final : public WebCore::LocalFrameLoaderClient,
+ 
+     bool LEGACY_NODELETE siteIsolationEnabled() const;
+ 
+-    void broadcastAllFrameTreeSyncDataToOtherProcesses(WebCore::FrameTreeSyncData&) final;
+     void broadcastFrameTreeSyncDataToOtherProcesses(WebCore::FrameTreeSyncSerializationData&&) final;
+ 
+     void didNotifyUserActivation(MonotonicTime, std::optional<WebCore::UserGestureTokenIdentifier> forcedActivationToken) final;
+diff --git a/Source/WebKit/WebProcess/WebCoreSupport/WebRemoteFrameClient.cpp b/Source/WebKit/WebProcess/WebCoreSupport/WebRemoteFrameClient.cpp
+index e6b9751ffef54..f5e36d91b5ce5 100644
+--- a/Source/WebKit/WebProcess/WebCoreSupport/WebRemoteFrameClient.cpp
++++ b/Source/WebKit/WebProcess/WebCoreSupport/WebRemoteFrameClient.cpp
+@@ -261,11 +261,6 @@ void WebRemoteFrameClient::setPrinting(bool printing, FloatSize pageSize, FloatS
+     WebFrameLoaderClient::setPrinting(printing, pageSize, originalPageSize, maximumShrinkRatio, adjustViewSize);
+ }
+ 
+-void WebRemoteFrameClient::broadcastAllFrameTreeSyncDataToOtherProcesses(FrameTreeSyncData& data)
+-{
+-    WebFrameLoaderClient::broadcastAllFrameTreeSyncDataToOtherProcesses(data);
+-}
+-
+ void WebRemoteFrameClient::broadcastFrameTreeSyncDataToOtherProcesses(FrameTreeSyncSerializationData&& data)
+ {
+     WebFrameLoaderClient::broadcastFrameTreeSyncDataToOtherProcesses(WTF::move(data));
+diff --git a/Source/WebKit/WebProcess/WebCoreSupport/WebRemoteFrameClient.h b/Source/WebKit/WebProcess/WebCoreSupport/WebRemoteFrameClient.h
+index 0c73930ecfb22..9487711335d94 100644
+--- a/Source/WebKit/WebProcess/WebCoreSupport/WebRemoteFrameClient.h
++++ b/Source/WebKit/WebProcess/WebCoreSupport/WebRemoteFrameClient.h
+@@ -74,7 +74,6 @@ class WebRemoteFrameClient final : public WebCore::RemoteFrameClient, public Web
+     void findFocusableElementContinuingFromFrame(WebCore::FocusDirection, WebCore::FrameIdentifier, const WebCore::FocusEventData&, WebCore::ShouldFocusElement) final;
+     void dispatchCrossOriginBeforeUnloadCheck(const WebCore::SecurityOriginData& navigatingFrameOrigin) final;
+ 
+-    void broadcastAllFrameTreeSyncDataToOtherProcesses(WebCore::FrameTreeSyncData&) final;
+     void broadcastFrameTreeSyncDataToOtherProcesses(WebCore::FrameTreeSyncSerializationData&&) final;
+ 
+     void didNotifyUserActivation(MonotonicTime, std::optional<WebCore::UserGestureTokenIdentifier> forcedActivationToken) final;

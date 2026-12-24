@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>14.40 YARR sweep + oracle</title>
+<style>
+  body{background:#0e1014;color:#d6dae2;font:14px/1.55 ui-monospace,Consolas,monospace;margin:0;padding:20px;max-width:960px}
+  h1{font-size:16px;color:#7fd1ae;margin:0 0 4px}
+  p.sub{color:#6c7686;margin:0 0 12px;font-size:12px}
+  button{background:#1a2230;color:#cfe4dc;border:1px solid #2c3a4c;padding:8px 14px;border-radius:4px;font:inherit;cursor:pointer}
+  #out{white-space:pre-wrap;font-size:12px;color:#9aa4b2;border-top:1px solid #232833;padding-top:12px;margin-top:14px}
+  .bad{color:#d98a8a}.good{color:#7fd1ae}
+</style>
+</head>
+<body>
+<h1>YARR sweep with a match oracle</h1>
+<p class="sub">
+  Every match must satisfy <code>s.substr(m.index, m[0].length) === m[0]</code> and sit inside the
+  string. If YARR reads past the end of the subject, the returned text is heap bytes and the
+  comparison fails. Deterministic sweep (7 units x 10 patterns x 8 lengths) plus a seeded
+  grammar fuzz. No input needed; runs on load.
+</p>
+<button id="run">run</button>
+<div id="out"></div>
+
+<script src="../lib/probe.js"></script>
+<script>
+(function () {
+  R.init("yarr-sweep");
+  var out = document.getElementById("out");
+
+  function log(k, v, cls) {
+    var d = document.createElement("div");
+    d.className = cls || "";
+    d.textContent = k + "  " + v;
+    out.appendChild(d);
+  }
+
+  var units = ["a", "b", "ab", "a1", "\u{1F600}", "ab\u{1F600}", "aab"];
+  var pats = [
+    ["(a+)(b+)?\\1?", "g"],
+    ["(?<=a{2})b+", "g"],
+    ["(?<!a)b+", "g"],
+    ["\\p{Letter}+", "gu"],
+    ["[\\u{1F600}-\\u{1F64F}]+", "gu"],
+    ["(.)\\1", "gu"],
+    ["^a.*b$", "gs"],
+    ["(?=a+)a", "g"],
+    ["\\b\\w{2,4}\\b", "g"],
+    ["(?:ab|ba)+?", "g"]
+  ];
+  var lens = [1, 2, 3, 5, 17, 64, 257, 1200];
+
+  var stats = { cases: 0, matches: 0, fails: 0, skipped: 0 };
+  var firstFails = [];
+
+  function code(v, n) {
+    var a = [];
+    for (var i = 0; i < n && i < v.length; i++) a.push(v.charCodeAt(i));
+    return a.join(",");
+  }
+
+  /* verify one subject against one regex; returns fail record or null */
+  function check(s, M, re, tag) {
+    var m, guard = 0;
+    re.lastIndex = 0;
+    while ((m = re.exec(s)) !== null) {
+      if (m[0].length === 0) { re.lastIndex++; continue; }
+      stats.matches++;
+      if (m.index < 0 || m.index + m[0].length > M) {
+        return { tag: tag, why: "range", idx: m.index, len: m[0].length, M: M };
+      }
+      var want = s.substr(m.index, m[0].length);
+      if (want !== m[0]) {
+        return { tag: tag, why: "text", idx: m.index, len: m[0].length, M: M,
+                 got: code(m[0], 12), want: code(want, 12) };
+      }
+      for (var gi = 1; gi < m.length; gi++) {
+        var c = m[gi];
+        if (typeof c === "string" && c.length > M)
+          return { tag: tag, why: "cap-len", gi: gi, len: c.length, M: M };
+      }
+      if (++guard > M + 1) return { tag: tag, why: "count", M: M };
+    }
+    return null;
+  }
+
+  function report(f) {
+    stats.fails++;
+    if (firstFails.length < 6) firstFails.push(f);
+  }
+
+  function sweep() {
+    for (var p = 0; p < pats.length; p++) {
+      for (var u = 0; u < units.length; u++) {
+        for (var l = 0; l < lens.length; l++) {
+          var M = lens[l], s = "";
+          while (s.length < M) s += units[u];
+          s = s.slice(0, M);
+          var re;
+          try { re = new RegExp(pats[p][0], pats[p][1]); }
+          catch (e) { stats.skipped++; continue; }
+          stats.cases++;
+          var f = check(s, M, re, "sweep:" + p + "/" + u + "/" + M);
+          if (f) { report(f); return; }
+          var sp = s.split(new RegExp(pats[p][0], pats[p][1].replace("g", "")));
+          var tot = 0;
+          for (var i = 0; i < sp.length; i++) {
+            if (sp[i] === undefined) continue;
+            if (typeof sp[i] !== "string") { report({ tag: "split", why: "type" }); return; }
+            tot += sp[i].length;
+          }
+          if (tot > M) { report({ tag: "split", why: "total", at: tot, M: M }); return; }
+        }
+      }
+    }
+  }
+
+  /* small deterministic PRNG so the console and local runs agree */
+  var seed = 0x9e3779b1;
+  function rnd(n) {
+    seed ^= seed << 13; seed >>>= 0;
+    seed ^= seed >>> 17;
+    seed ^= seed << 5; seed >>>= 0;
+    return seed % n;
+  }
+
+  var atoms = ["a", "b", "ab", "a1", "\u{1F600}", ".", "\\w", "[ab]", "\\p{Letter}"];
+  var quants = ["", "*", "+", "?", "{1,3}", "{2}"];
+  var wrappers = [
+    function (x) { return x; },
+    function (x) { return "(" + x + ")"; },
+    function (x) { return "(?:" + x + ")"; },
+    function (x) { return "(" + x + ")\\1"; },
+    function (x) { return "(?=" + x + ")a"; },
+    function (x) { return "(?<=" + x + ")b"; },
+    function (x) { return "(?<!" + x + ")b"; },
+    function (x) { return "\\b" + x + "\\b"; },
+    function (x) { return x + "|ab"; }
+  ];
+
+  function fuzz() {
+    var lensSmall = [1, 2, 3, 5, 9, 17, 33, 65];
+    for (var t = 0; t < 320; t++) {
+      var at = atoms[rnd(atoms.length)];
+      var q = quants[rnd(quants.length)];
+      var w = wrappers[rnd(wrappers.length)];
+      var pat = w(at + q);
+      var flags = "g";
+      if (pat.indexOf("\\p") !== -1 || pat.indexOf("\u{1F600}") !== -1) flags = "gu";
+      var M = lensSmall[rnd(lensSmall.length)], s = "";
+      while (s.length < M) s += units[rnd(units.length)];
+      s = s.slice(0, M);
+      var re;
+      try { re = new RegExp(pat, flags); }
+      catch (e) { stats.skipped++; continue; }
+      stats.cases++;
+      var f = check(s, M, re, "fuzz:" + pat + "/" + flags + "/" + M);
+      if (f) { report(f); return; }
+    }
+  }
+
+  function run() {
+    out.textContent = "";
+    seed = 0x9e3779b1;
+    stats = { cases: 0, matches: 0, fails: 0, skipped: 0 };
+    firstFails = [];
+    R.event("start", { fw: R.firmware, patterns: pats.length, units: units.length });
+    R.flushNow();
+
+    sweep();
+    R.event("phase", { name: "sweep", cases: stats.cases, matches: stats.matches,
+                       fails: stats.fails, skipped: stats.skipped });
+    R.flushNow();
+    log("sweep", stats.cases + " cases, " + stats.matches + " matches, " + stats.fails + " fails",
+        stats.fails ? "bad" : "good");
+    if (stats.fails) return finish();
+
+    fuzz();
+    R.event("phase", { name: "fuzz", cases: stats.cases, matches: stats.matches,
+                       fails: stats.fails, skipped: stats.skipped });
+    R.flushNow();
+    log("fuzz", stats.cases + " cases, " + stats.matches + " matches, " + stats.fails + " fails",
+        stats.fails ? "bad" : "good");
+    finish();
+  }
+
+  function finish() {
+    R.event("summary", { cases: stats.cases, matches: stats.matches,
+                         fails: stats.fails, skipped: stats.skipped, first: firstFails });
+    log("summary", JSON.stringify(stats), stats.fails ? "bad" : "good");
+    R.event("done", { fw: R.firmware });
+    R.flushNow();
+  }
+
+  document.getElementById("run").addEventListener("click", run);
+  setTimeout(run, 150);
+})();
+</script>
+</body>
+</html>

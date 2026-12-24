@@ -1,0 +1,366 @@
+From 4c38f4c9f5085c222db9030608e71e473ec35375 Mon Sep 17 00:00:00 2001
+From: Zak Ridouh <zakr@apple.com>
+Date: Tue, 10 Nov 2026 12:03:30 -0800
+Subject: [PATCH] REGRESSION(322609@main): Going back or forward across
+ cross-origin isolation misses the back/forward cache
+ https://bugs.webkit.org/show_bug.cgi?id=330191 rdar://191848287
+
+Reviewed by Alex Christensen.
+
+Since 322609@main, processForNavigationInternal() swaps to a new process when the source process's cross-origin mode
+differs from the browsing context group's. The check came before the lookup of the target back/forward item's
+process, so without site isolation, going back from a cross-origin isolated page to the page before it, or forward
+again, always loaded the page in a new process, even when its suspended page or process was there to restore it in.
+
+Move the target back/forward item's process lookup into a lambda, and use it before swapping for a cross-origin mode
+change, as well as where it was. It only returns a process that the group's cross-origin isolation allows. Check
+Lockdown Mode and Enhanced Security before the cross-origin mode, so that a history navigation that turns on Lockdown
+Mode still gets a new process.
+
+The lambda also requires the target item's process to match the navigation's Lockdown Mode and Enhanced Security,
+since the source process matching them doesn't mean that process does.
+
+Tests: TestWebKitAPI.ProcessSwapBackForwardTests/navigateBackAcrossCrossOriginIsolationIntoLockdownModeUsesNewProcess()
+       TestWebKitAPI.ProcessSwapBackForwardTests/navigateBackAndForwardAcrossCrossOriginIsolationUsesBackForwardCache()
+       TestWebKitAPI.ProcessSwapBackForwardTests/navigateBackInLockdownModeAvoidsProcessWithoutLockdownMode(acrossCrossOriginIsolation:)
+
+Canonical link: https://commits.webkit.org/326309@main
+---
+ Source/WebKit/UIProcess/WebProcessPool.cpp    |  56 +++--
+ .../Scripts/webkitpy/api_tests/allowlist.txt  |   3 +
+ Tools/TestWebKitAPI/PlatformCocoa.cmake       |   1 +
+ .../TestWebKitAPI.xcodeproj/project.pbxproj   |   1 +
+ .../ProcessSwapBackForwardTests.swift         | 205 ++++++++++++++++++
+ 5 files changed, 244 insertions(+), 22 deletions(-)
+ create mode 100644 Tools/TestWebKitAPI/Tests/WebKit/WKWebView/ProcessSwapBackForwardTests.swift
+
+diff --git a/Source/WebKit/UIProcess/WebProcessPool.cpp b/Source/WebKit/UIProcess/WebProcessPool.cpp
+index 58b7e7a178468..84febbaef68b8 100644
+--- a/Source/WebKit/UIProcess/WebProcessPool.cpp
++++ b/Source/WebKit/UIProcess/WebProcessPool.cpp
+@@ -2634,10 +2634,6 @@ std::tuple<Ref<WebProcessProxy>, RefPtr<SuspendedPageProxy>, ASCIILiteral> WebPr
+     if (pageConfiguration->relatedPage() && page.alwaysUseRelatedPageProcess())
+         return { WTF::move(sourceProcess), nullptr, "Always using related page process"_s };
+ 
+-    // Responses decide whether navigations leave a process for documents with a Document-Isolation-Policy, but substitute data has none.
+-    if (sourceProcess->crossOriginMode() != crossOriginMode && (!sourceProcess->isDocumentIsolationPolicyProcess() || navigation.substituteData()))
+-        return { createNewProcess(), nullptr, "Process swap due to cross-origin isolation change"_s };
+-
+     if (!sourceProcess->matchesLockdownModeAndEnhancedSecurity(lockdownMode, enhancedSecurity))
+         return { createNewProcess(), nullptr, "Process swap due to Lockdown mode or EnhancedSecurity change"_s };
+ 
+@@ -2646,6 +2642,38 @@ std::tuple<Ref<WebProcessProxy>, RefPtr<SuspendedPageProxy>, ASCIILiteral> WebPr
+ 
+     bool siteIsolationEnabled = protect(page.preferences())->siteIsolationEnabled();
+ 
++    // With site isolation, processForNavigation() already looked for the target back/forward item's process.
++    auto processForTargetBackForwardItem = [&] -> std::optional<std::tuple<Ref<WebProcessProxy>, RefPtr<SuspendedPageProxy>, ASCIILiteral>> {
++        RefPtr targetItem = navigation.targetItem();
++        if (!targetItem || !frame.isMainFrame() || siteIsolationEnabled)
++            return std::nullopt;
++
++        if (CheckedPtr suspendedPage = targetItem->suspendedPage()) {
++            if (suspendedPage->process().state() != AuxiliaryProcessProxy::State::Terminated && suspendedPage->process().matchesLockdownModeAndEnhancedSecurity(lockdownMode, enhancedSecurity) && browsingContextGroup.canUseProcessForCrossOriginIsolation(suspendedPage->process()))
++                return { { suspendedPage->process(), suspendedPage.get(), "Using target back/forward item's process and suspended page"_s } };
++        }
++
++        if (RefPtr process = WebProcessProxy::processForIdentifier(targetItem->lastProcessIdentifier())) {
++            if (process->state() != WebProcessProxy::State::Terminated && process->matchesLockdownModeAndEnhancedSecurity(lockdownMode, enhancedSecurity) && process->hasSameGPUAndNetworkProcessPreferencesAs(pageConfiguration) && browsingContextGroup.canUseProcessForCrossOriginIsolation(*process)) {
++                // Make sure we remove the process from the cache if it is in there since we're about to use it.
++                if (process->isInProcessCache()) {
++                    m_webProcessCache->removeProcess(*process, WebProcessCache::ShouldShutDownProcess::No);
++                    ASSERT(!process->isInProcessCache());
++                }
++
++                return { { process.releaseNonNull(), nullptr, "Using target back/forward item's process"_s } };
++            }
++        }
++        return std::nullopt;
++    };
++
++    // Responses decide whether navigations leave a process for documents with a Document-Isolation-Policy, but substitute data has none.
++    if (sourceProcess->crossOriginMode() != crossOriginMode && (!sourceProcess->isDocumentIsolationPolicyProcess() || navigation.substituteData())) {
++        if (auto targetBackForwardItemProcess = processForTargetBackForwardItem())
++            return WTF::move(*targetBackForwardItemProcess);
++        return { createNewProcess(), nullptr, "Process swap due to cross-origin isolation change"_s };
++    }
++
+     if (!m_configuration->processSwapsOnNavigation() && !siteIsolationEnabled)
+         return { WTF::move(sourceProcess), nullptr, "Feature is disabled"_s };
+ 
+@@ -2720,24 +2748,8 @@ std::tuple<Ref<WebProcessProxy>, RefPtr<SuspendedPageProxy>, ASCIILiteral> WebPr
+         && !(isRequestFromClientOrUserInput || siteIsolationEnabled))
+         return { WTF::move(sourceProcess), nullptr, "Browsing context has opened other windows"_s };
+ 
+-    if (RefPtr targetItem = navigation.targetItem(); targetItem && frame.isMainFrame() && !siteIsolationEnabled) {
+-        if (CheckedPtr suspendedPage = targetItem->suspendedPage()) {
+-            if (suspendedPage->process().state() != AuxiliaryProcessProxy::State::Terminated && browsingContextGroup.canUseProcessForCrossOriginIsolation(suspendedPage->process()))
+-                return { suspendedPage->process(), suspendedPage.get(), "Using target back/forward item's process and suspended page"_s };
+-        }
+-
+-        if (RefPtr process = WebProcessProxy::processForIdentifier(targetItem->lastProcessIdentifier())) {
+-            if (process->state() != WebProcessProxy::State::Terminated && process->hasSameGPUAndNetworkProcessPreferencesAs(pageConfiguration) && browsingContextGroup.canUseProcessForCrossOriginIsolation(*process)) {
+-                // Make sure we remove the process from the cache if it is in there since we're about to use it.
+-                if (process->isInProcessCache()) {
+-                    m_webProcessCache->removeProcess(*process, WebProcessCache::ShouldShutDownProcess::No);
+-                    ASSERT(!process->isInProcessCache());
+-                }
+-
+-                return { process.releaseNonNull(), nullptr, "Using target back/forward item's process"_s };
+-            }
+-        }
+-    }
++    if (auto targetBackForwardItemProcess = processForTargetBackForwardItem())
++        return WTF::move(*targetBackForwardItemProcess);
+ 
+     // If it is the first navigation in a DOM popup and there is no opener, then force a process swap no matter what since
+     // popup windows are originally created in their opener's process.
+diff --git a/Tools/Scripts/webkitpy/api_tests/allowlist.txt b/Tools/Scripts/webkitpy/api_tests/allowlist.txt
+index 15841decf6cff..82728afc426bc 100644
+--- a/Tools/Scripts/webkitpy/api_tests/allowlist.txt
++++ b/Tools/Scripts/webkitpy/api_tests/allowlist.txt
+@@ -2246,6 +2246,9 @@ TestWebKitAPI.ProcessSwap.TerminateProcessRightAfterSwap
+ TestWebKitAPI.ProcessSwap.TerminatedSuspendedPageProcess
+ TestWebKitAPI.ProcessSwap.UsePrewarmedProcessAfterTerminatingNetworkProcess
+ TestWebKitAPI.ProcessSwap.WebInspectorDelayedProcessLaunch
++TestWebKitAPI.ProcessSwapBackForwardTests/navigateBackAcrossCrossOriginIsolationIntoLockdownModeUsesNewProcess()
++TestWebKitAPI.ProcessSwapBackForwardTests/navigateBackAndForwardAcrossCrossOriginIsolationUsesBackForwardCache()
++TestWebKitAPI.ProcessSwapBackForwardTests/navigateBackInLockdownModeAvoidsProcessWithoutLockdownMode(acrossCrossOriginIsolation:)
+ TestWebKitAPI.ProcessSwapStaleNavigationTests/goingBackToAnotherSiteWhileCrossSiteNavigationWaitsForItsResponse(siteIsolationEnabled:)
+ TestWebKitAPI.ProcessSwapStaleNavigationTests/goingBackWhileCrossSiteNavigationWaitsForItsResponse(siteIsolationEnabled:)
+ TestWebKitAPI.PushAPI
+diff --git a/Tools/TestWebKitAPI/PlatformCocoa.cmake b/Tools/TestWebKitAPI/PlatformCocoa.cmake
+index 4cb7f8af6fdad..7a79f0d38da30 100644
+--- a/Tools/TestWebKitAPI/PlatformCocoa.cmake
++++ b/Tools/TestWebKitAPI/PlatformCocoa.cmake
+@@ -814,6 +814,7 @@ list(APPEND TestWebKit_SOURCES
+     Tests/WebKit/WKWebView/HTTP2Server.swift
+     Tests/WebKit/WKWebView/HTTP3Server.swift
+     Tests/WebKit/WKWebView/PDFLookUpTests.swift
++    Tests/WebKit/WKWebView/ProcessSwapBackForwardTests.swift
+     Tests/WebKit/WKWebView/ProcessSwapStaleNavigationTests.swift
+     Tests/WebKit/WKWebView/SiteIsolationAnimationControlTests.swift
+     Tests/WebKit/WKWebView/SiteIsolationAutocorrectionTests.swift
+diff --git a/Tools/TestWebKitAPI/TestWebKitAPI.xcodeproj/project.pbxproj b/Tools/TestWebKitAPI/TestWebKitAPI.xcodeproj/project.pbxproj
+index bffd35432fd56..ce6f0b9383c09 100644
+--- a/Tools/TestWebKitAPI/TestWebKitAPI.xcodeproj/project.pbxproj
++++ b/Tools/TestWebKitAPI/TestWebKitAPI.xcodeproj/project.pbxproj
+@@ -611,6 +611,7 @@
+ 				WebKit/WKWebView/HTTP3Server.swift,
+ 				WebKit/WKWebView/PDFLookUpTests.swift,
+ 				WebKit/WKWebView/ProcessSwapStaleNavigationTests.swift,
++				WebKit/WKWebView/ProcessSwapBackForwardTests.swift,
+ 				WebKit/WKWebView/SiteIsolationAnimationControlTests.swift,
+ 				WebKit/WKWebView/SiteIsolationAutocorrectionTests.swift,
+ 				WebKit/WKWebView/SiteIsolationBackForwardTests.swift,
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/ProcessSwapBackForwardTests.swift b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/ProcessSwapBackForwardTests.swift
+new file mode 100644
+index 0000000000000..559b2bfef3692
+--- /dev/null
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/ProcessSwapBackForwardTests.swift
+@@ -0,0 +1,205 @@
++// Copyright (C) 2026 Apple Inc. All rights reserved.
++//
++// Redistribution and use in source and binary forms, with or without
++// modification, are permitted provided that the following conditions
++// are met:
++// 1. Redistributions of source code must retain the above copyright
++//    notice, this list of conditions and the following disclaimer.
++// 2. Redistributions in binary form must reproduce the above copyright
++//    notice, this list of conditions and the following disclaimer in the
++//    documentation and/or other materials provided with the distribution.
++//
++// THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
++// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++// THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++// PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
++// BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++// THE POSSIBILITY OF SUCH DAMAGE.
++
++import Foundation
++private import TestWebKitAPILibrary
++import Testing
++import WebKit
++private import WebKit_Private.WKWebViewPrivate
++
++import struct Foundation.URL
++import struct Swift.String
++
++// The back/forward cache keeps the page a web view navigates away from, and a cross-site navigation leaves the page in
++// its process as a suspended page. Going back has to restore it from there, unless the process can't host the
++// navigation, such as when it isn't in the browsing context group or the Lockdown Mode state the navigation needs.
++// These tests check which process hosts a page after a history navigation.
++
++@MainActor
++struct ProcessSwapBackForwardTests {
++    @Test
++    func navigateBackAndForwardAcrossCrossOriginIsolationUsesBackForwardCache() async throws {
++        let pageshowScript = "<script>addEventListener('pageshow', event => { window.persisted = event.persisted })</script>"
++        var server = try HTTPServer(protocol: .httpsProxy) {
++            Route("/shared") {
++                pageshowScript + "shared"
++            }
++
++            Route("/isolated", headerFields: Self.crossOriginIsolation) {
++                pageshowScript + "isolated"
++            }
++        }
++
++        try await server.run { serverConfiguration in
++            let processPool = WKProcessPool.processSwapping()
++            let (webView, navigationDelegate) = Self.crossOriginIsolationWebViewAndDelegate(
++                server: serverConfiguration,
++                processPool: processPool
++            )
++
++            webView.load(URLRequest(url: try #require(URL(string: "https://example.com/shared"))))
++            try await navigationDelegate.waitForDidFinishNavigation()
++            let sharedProcessIdentifier = webView._webProcessIdentifier
++            try await webView.callJavaScript { "window.marker = 'shared'" }
++
++            webView.load(URLRequest(url: try #require(URL(string: "https://example.com/isolated"))))
++            try await navigationDelegate.waitForDidFinishNavigation()
++            let isolatedProcessIdentifier = webView._webProcessIdentifier
++            #expect(isolatedProcessIdentifier != sharedProcessIdentifier)
++            #expect(processPool.crossOriginIsolatedProcessIdentifiers.contains(isolatedProcessIdentifier))
++            try await webView.callJavaScript { "window.marker = 'isolated'" }
++
++            webView.goBack()
++            try await navigationDelegate.waitForDidFinishNavigation()
++            #expect(webView._webProcessIdentifier == sharedProcessIdentifier)
++            #expect(try await webView.callJavaScript(returning: String.self) { "return String(window.marker)" } == "shared")
++            #expect(try await webView.callJavaScript(returning: String.self) { "return String(window.persisted)" } == "true")
++            #expect(!processPool.crossOriginIsolatedProcessIdentifiers.contains(webView._webProcessIdentifier))
++            #expect(try await !webView.callJavaScript(returning: Bool.self) { "return self.crossOriginIsolated" })
++            #expect(try await webView.callJavaScript(returning: String.self) { "return typeof SharedArrayBuffer" } == "undefined")
++
++            webView.goForward()
++            try await navigationDelegate.waitForDidFinishNavigation()
++            #expect(webView._webProcessIdentifier == isolatedProcessIdentifier)
++            #expect(try await webView.callJavaScript(returning: String.self) { "return String(window.marker)" } == "isolated")
++            #expect(try await webView.callJavaScript(returning: String.self) { "return String(window.persisted)" } == "true")
++            #expect(try await webView.callJavaScript(returning: Bool.self) { "return self.crossOriginIsolated" })
++        }
++    }
++
++    // A control: going back across cross-origin isolation still uses a new process when it turns on Lockdown Mode.
++    @Test
++    func navigateBackAcrossCrossOriginIsolationIntoLockdownModeUsesNewProcess() async throws {
++        var server = try HTTPServer(protocol: .httpsProxy) {
++            Route("/shared") {
++                "shared"
++            }
++
++            Route("/isolated", headerFields: Self.crossOriginIsolation) {
++                "isolated"
++            }
++        }
++
++        try await server.run { serverConfiguration in
++            let (webView, navigationDelegate) = Self.crossOriginIsolationWebViewAndDelegate(
++                server: serverConfiguration,
++                processPool: .processSwapping()
++            )
++
++            webView.load(URLRequest(url: try #require(URL(string: "https://example.com/shared"))))
++            try await navigationDelegate.waitForDidFinishNavigation()
++            let sharedProcessIdentifier = webView._webProcessIdentifier
++            try await webView.callJavaScript { "window.marker = 'shared'" }
++
++            webView.load(URLRequest(url: try #require(URL(string: "https://example.com/isolated"))))
++            try await navigationDelegate.waitForDidFinishNavigation()
++            let isolatedProcessIdentifier = webView._webProcessIdentifier
++            #expect(isolatedProcessIdentifier != sharedProcessIdentifier)
++
++            navigationDelegate.decidePolicyForNavigationActionWithPreferences = { _, preferences, decisionHandler in
++                preferences.isLockdownModeEnabled = true
++                decisionHandler(.allow, preferences)
++            }
++            webView.goBack()
++            try await navigationDelegate.waitForDidFinishNavigation()
++
++            #expect(webView._webProcessIdentifier != sharedProcessIdentifier)
++            #expect(webView._webProcessIdentifier != isolatedProcessIdentifier)
++            #expect(webView._webProcessIdentifier != 0)
++            #expect(await !webView._isJITEnabled())
++            #expect(try await webView.callJavaScript(returning: String.self) { "return typeof window.marker" } == "undefined")
++            #expect(try await webView.callJavaScript(returning: String.self) { "return document.body.textContent" } == "shared")
++        }
++    }
++
++    // Going back in Lockdown Mode doesn't restore a page into its process without Lockdown Mode, even when the process
++    // it leaves has Lockdown Mode.
++    @Test(arguments: [false, true])
++    func navigateBackInLockdownModeAvoidsProcessWithoutLockdownMode(acrossCrossOriginIsolation: Bool) async throws {
++        var server = try HTTPServer(protocol: .httpsProxy) {
++            Route("/shared") {
++                "shared"
++            }
++
++            Route("/other") {
++                "other"
++            }
++
++            Route("/isolated", headerFields: Self.crossOriginIsolation) {
++                "isolated"
++            }
++        }
++
++        try await server.run { serverConfiguration in
++            let (webView, navigationDelegate) = Self.crossOriginIsolationWebViewAndDelegate(
++                server: serverConfiguration,
++                processPool: .processSwapping()
++            )
++
++            webView.load(URLRequest(url: try #require(URL(string: "https://example.com/shared"))))
++            try await navigationDelegate.waitForDidFinishNavigation()
++            let sharedProcessIdentifier = webView._webProcessIdentifier
++            #expect(await webView._isJITEnabled())
++            try await webView.callJavaScript { "window.marker = 'shared'" }
++
++            navigationDelegate.decidePolicyForNavigationActionWithPreferences = { _, preferences, decisionHandler in
++                preferences.isLockdownModeEnabled = true
++                decisionHandler(.allow, preferences)
++            }
++            let path = acrossCrossOriginIsolation ? "isolated" : "other"
++            webView.load(URLRequest(url: try #require(URL(string: "https://example.com/\(path)"))))
++            try await navigationDelegate.waitForDidFinishNavigation()
++            #expect(webView._webProcessIdentifier != sharedProcessIdentifier)
++            #expect(await !webView._isJITEnabled())
++
++            webView.goBack()
++            try await navigationDelegate.waitForDidFinishNavigation()
++
++            #expect(webView._webProcessIdentifier != sharedProcessIdentifier)
++            #expect(webView._webProcessIdentifier != 0)
++            #expect(await !webView._isJITEnabled())
++            #expect(try await webView.callJavaScript(returning: String.self) { "return typeof window.marker" } == "undefined")
++            #expect(try await webView.callJavaScript(returning: String.self) { "return document.body.textContent" } == "shared")
++        }
++    }
++
++    private static let crossOriginIsolation = [
++        "Content-Type": "text/html",
++        "Cross-Origin-Opener-Policy": "same-origin",
++        "Cross-Origin-Embedder-Policy": "require-corp",
++    ]
++
++    private static func crossOriginIsolationWebViewAndDelegate(
++        server: HTTPServer.Configuration,
++        processPool: WKProcessPool
++    ) -> (webView: TestWKWebView, navigationDelegate: TestNavigationDelegate) {
++        let configuration = WKWebViewConfiguration(httpsProxyFor: server)
++        configuration.processPool = processPool
++        configuration.enableCrossOriginOpenerAndEmbedderPolicies()
++        return webViewAndDelegate(
++            configuration: configuration,
++            frame: CGRect(x: 0, y: 0, width: 800, height: 600),
++            siteIsolationEnabled: false
++        )
++    }
++}

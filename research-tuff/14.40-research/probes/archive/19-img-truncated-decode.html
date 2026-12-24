@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>14.40 truncated image decode readback (v2)</title>
+<style>
+  body{background:#0e1014;color:#d6dae2;font:14px/1.55 ui-monospace,Consolas,monospace;margin:0;padding:24px;max-width:960px}
+  h1{font-size:16px;color:#7fd1ae;margin:0 0 4px}
+  p.sub{color:#6c7686;margin:0 0 14px;font-size:12px}
+  button{background:#1a2230;color:#cfe4dc;border:1px solid #2c3a4c;padding:8px 14px;border-radius:4px;font:inherit;cursor:pointer;margin-right:8px}
+  #out{white-space:pre-wrap;font-size:12px;color:#9aa4b2;border-top:1px solid #232833;padding-top:12px;margin-top:16px}
+  .bad{color:#d98a8a}.good{color:#7fd1ae}.warn{color:#d9c07a}
+</style>
+</head>
+<body>
+<h1>truncated image decoders, canvas readback (v2)</h1>
+<p class="sub">
+  v1 was a null test: <code>onload</code> fires before the frame is decoded, so 76 of 77 draws
+  were empty and every comparison was 0 == 0. v2 awaits <code>img.decode()</code>, redraws once
+  on an empty result, and gates each format on its own full-file control: if the control does not
+  draw, that format is reported <code>inert</code> and its truncations are not counted as clean.
+</p>
+<button id="run">run</button>
+<button id="stop">stop</button>
+<div id="out"></div>
+
+<script src="../lib/probe.js"></script>
+<script>
+(function () {
+  R.init("img-truncated-decode");
+  var out = document.getElementById("out");
+  var running = false;
+
+  function log(k, v, cls) {
+    var d = document.createElement("div");
+    d.className = cls || "";
+    d.textContent = k + "  " + v;
+    out.appendChild(d);
+  }
+
+  var SIDE = 160, IMG = 128;
+
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  function spray() {
+    window.__spray = [];
+    for (var i = 0; i < 48; i++) {
+      var a = new Uint8Array(4096);
+      a.fill(0x5a);
+      window.__spray.push(a);
+    }
+    for (var j = 0; j < 24; j++) window.__spray.push(new Array(512).join("Z"));
+    for (var k = window.__spray.length - 1; k >= 0; k -= 3) window.__spray.splice(k, 1);
+  }
+
+  function hash(d) {
+    var h = 0x811c9dc5;
+    for (var i = 0; i < d.length; i++) { h ^= d[i]; h = (h * 0x01000193) >>> 0; }
+    return h.toString(16);
+  }
+
+  function scan(d) {
+    var nz = 0, aZeroRgb = 0, margin = 0, marker = 0, sample = [], run = 0;
+    for (var y = 0; y < SIDE; y++) {
+      for (var x = 0; x < SIDE; x++) {
+        var i = (y * SIDE + x) * 4;
+        var r = d[i], g = d[i + 1], b = d[i + 2], a = d[i + 3];
+        if (r || g || b || a) {
+          nz++;
+          if (x >= IMG || y >= IMG) {
+            margin++;
+            if (sample.length < 10) sample.push([x, y, r, g, b, a].join(","));
+          }
+        }
+        if (a === 0 && (r || g || b)) aZeroRgb++;
+        if (r === 0x5a && g === 0x5a && b === 0x5a) { run++; if (run >= 4) marker++; }
+        else run = 0;
+      }
+    }
+    return { nz: nz, aZeroRgb: aZeroRgb, margin: margin, marker: marker, sample: sample };
+  }
+
+  function drawAndRead(img) {
+    /* a fresh canvas per read: v1 reused one and only the first draw landed,
+       so canvas state is a confounder we remove rather than reason about */
+    var c = document.createElement("canvas");
+    c.width = c.height = SIDE;
+    var g = c.getContext("2d");
+    g.drawImage(img, 0, 0);
+    var d = g.getImageData(0, 0, SIDE, SIDE).data;
+    var s = scan(d);
+    s.hash = hash(d);
+    return s;
+  }
+
+  async function decodeOnce(entry, nonce) {
+    var img = new Image();
+    var status = await new Promise(function (resolve) {
+      var settled = false;
+      img.onload = function () { if (!settled) { settled = true; resolve("load"); } };
+      img.onerror = function () { if (!settled) { settled = true; resolve("error"); } };
+      setTimeout(function () { if (!settled) { settled = true; resolve("timeout"); } }, 4000);
+      img.src = "../images/" + entry.f + "?n=" + nonce;
+    });
+
+    var rec = { status: status, w: img.naturalWidth, h: img.naturalHeight,
+                nz: 0, aZeroRgb: 0, margin: 0, marker: 0, hash: "-", sample: [], dec: "-" };
+    if (status !== "load") return rec;
+
+    try {
+      if (img.decode) await img.decode();
+      rec.dec = "ok";
+    } catch (e) {
+      rec.dec = "fail:" + String(e).slice(0, 40);
+    }
+
+    try {
+      spray();
+      var s = drawAndRead(img);
+      if (!s.nz && img.naturalWidth) {
+        /* one more chance: async decode may still be settling */
+        await sleep(150);
+        s = drawAndRead(img);
+      }
+      rec.nz = s.nz; rec.aZeroRgb = s.aZeroRgb; rec.margin = s.margin;
+      rec.marker = s.marker; rec.sample = s.sample; rec.hash = s.hash;
+    } catch (e) {
+      rec.status = "readerror:" + String(e).slice(0, 60);
+    }
+    return rec;
+  }
+
+  async function run() {
+    if (running) return;
+    running = true;
+    out.textContent = "";
+
+    var manifest = null;
+    try {
+      var r = await fetch("../images/manifest.json?t=" + Date.now());
+      manifest = await r.json();
+    } catch (e) {
+      log("manifest", "failed " + e, "bad");
+      R.event("manifest", { err: String(e).slice(0, 120) });
+      R.flushNow();
+      running = false;
+      return;
+    }
+    R.event("corpus", { n: manifest.length });
+    log("corpus", manifest.length + " files");
+    R.flushNow();
+
+    /* sanity: plain fill readback, before and after image draws */
+    function fillProbe() {
+      var c = document.createElement("canvas");
+      c.width = c.height = 8;
+      var g = c.getContext("2d");
+      g.fillStyle = "#3f7fbf";
+      g.fillRect(0, 0, 8, 8);
+      var p = g.getImageData(0, 0, 1, 1).data;
+      return [p[0], p[1], p[2], p[3]].join(",");
+    }
+    R.event("fill-before", { px: fillProbe() });
+
+    var summary = { total: 0, loaded: 0, errors: 0, unstable: 0, margin: 0,
+                    aZeroRgb: 0, marker: 0, inert: [], flagged: [] };
+    var gate = {};        /* fmt -> full control drew? */
+
+    for (var i = 0; i < manifest.length && running; i++) {
+      var e = manifest[i];
+      var isControl = e.tag === "full";
+      if (!isControl && gate[e.fmt] === false) continue;
+
+      var nonce = i + "x" + Date.now().toString(36);
+      var a = await decodeOnce(e, nonce + "a");
+      var b = await decodeOnce(e, nonce + "b");
+
+      summary.total++;
+      if (a.status === "load") summary.loaded++; else summary.errors++;
+
+      if (isControl) {
+        gate[e.fmt] = a.nz > 0;
+        R.event("gate", { fmt: e.fmt, drew: gate[e.fmt], nz: a.nz, hash: a.hash, dec: a.dec });
+        log("gate " + e.fmt, "nz=" + a.nz + " dec=" + a.dec + " hash=" + a.hash,
+            gate[e.fmt] ? "good" : "warn");
+        if (!gate[e.fmt]) summary.inert.push(e.fmt);
+      }
+      if (!isControl && gate[e.fmt] === false) continue;
+
+      var unstable = a.status === "load" && b.status === "load" && a.hash !== b.hash;
+      var flags = [];
+      if (unstable) { flags.push("unstable"); summary.unstable++; }
+      if (a.margin || b.margin) { flags.push("margin"); summary.margin++; }
+      if (a.aZeroRgb || b.aZeroRgb) { flags.push("a0rgb"); summary.aZeroRgb++; }
+      if (a.marker || b.marker) { flags.push("marker"); summary.marker++; }
+
+      R.event("img", {
+        f: e.f, fmt: e.fmt, tag: e.tag, bytes: e.bytes, orig: e.orig,
+        sa: a.status, sb: b.status, w: a.w, h: a.h, dec: a.dec,
+        ha: a.hash, hb: b.hash, nz: a.nz, nz2: b.nz, a0: a.aZeroRgb,
+        mg: a.margin, mk: a.marker, sample: a.sample.slice(0, 3), flags: flags
+      });
+
+      if (flags.length) {
+        summary.flagged.push(e.f + ":" + flags.join("+"));
+        log(e.f, flags.join(",") + " ha=" + a.hash + " hb=" + b.hash +
+            " nz=" + a.nz + "/" + b.nz + " a0=" + a.aZeroRgb + " mg=" + a.margin +
+            " mk=" + a.marker + " bytes=" + e.bytes + "/" + e.orig, "bad");
+      } else if (i % 10 === 0) {
+        log(e.f, a.status + " nz=" + a.nz + " dec=" + a.dec, "good");
+      }
+      if (i % 8 === 7) { R.flushNow(); await sleep(30); }
+    }
+
+    R.event("summary", {
+      total: summary.total, loaded: summary.loaded, errors: summary.errors,
+      unstable: summary.unstable, margin: summary.margin,
+      aZeroRgb: summary.aZeroRgb, marker: summary.marker,
+      inert: summary.inert, flagged: summary.flagged.slice(0, 20)
+    });
+    log("summary", JSON.stringify({
+      total: summary.total, loaded: summary.loaded, errors: summary.errors,
+      unstable: summary.unstable, margin: summary.margin,
+      aZeroRgb: summary.aZeroRgb, marker: summary.marker, inert: summary.inert
+    }), summary.flagged.length ? "bad" : "good");
+
+    R.event("fill-after", { px: fillProbe() });
+    R.event("done", { fw: R.firmware });
+    R.flushNow();
+    running = false;
+  }
+
+  document.getElementById("run").addEventListener("click", run);
+  document.getElementById("stop").addEventListener("click", function () { running = false; });
+})();
+</script>
+</body>
+</html>

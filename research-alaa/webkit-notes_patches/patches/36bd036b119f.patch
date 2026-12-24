@@ -1,0 +1,107 @@
+From 36bd036b119f3b9ea762f2c6d69f601bd81fb41f Mon Sep 17 00:00:00 2001
+From: Zak Ridouh <zakr@apple.com>
+Date: Wed, 28 Oct 2026 20:54:53 -0700
+Subject: [PATCH] git webkit install-hooks renders a minor-version Python
+ shebang that breaks when Python is upgraded
+ https://bugs.webkit.org/show_bug.cgi?id=328148 rdar://problem/190476514
+
+Reviewed by Alexey Proskuryakov.
+
+install-hooks rendered each hook's shebang from the basename of the interpreter that ran it, for example
+python3.14. When that interpreter was later removed, for example by a Homebrew upgrade, every installed
+hook (pre-commit, prepare-commit-msg, pre-push) failed with "env: python3.14: No such file or directory",
+which blocks git commit, git rebase --continue and git push.
+
+Render python3 instead, as git-webkit and the other scripts in Tools/Scripts do. The hooks use only the
+standard library and the in-tree libraries, which AutoInstall keys by Python major version, so any python3
+on PATH works.
+
+Hooks that are already installed keep their old shebang until git webkit install-hooks is run again.
+
+Test: Tools/Scripts/libraries/webkitscmpy/webkitscmpy/test/install_hooks_unittest.py
+
+* Tools/Scripts/libraries/webkitscmpy/webkitscmpy/program/install_hooks.py:
+(InstallHooks.main): Render python3 as the hook interpreter.
+* Tools/Scripts/libraries/webkitscmpy/webkitscmpy/test/install_hooks_unittest.py:
+(TestInstallHooks.test_install_hook):
+(TestInstallHooks.test_install_hook_alternate_hook_path_change):
+(TestInstallHooks.test_install_hook_alternate_hook_path_use):
+(TestInstallHooks.test_security_level_in_hook):
+(TestInstallHooks.test_security_level_addition): Expect python3.
+
+Canonical link: https://commits.webkit.org/325072@main
+---
+ .../webkitscmpy/webkitscmpy/program/install_hooks.py  |  2 +-
+ .../webkitscmpy/test/install_hooks_unittest.py        | 11 +++++------
+ 2 files changed, 6 insertions(+), 7 deletions(-)
+
+diff --git a/Tools/Scripts/libraries/webkitscmpy/webkitscmpy/program/install_hooks.py b/Tools/Scripts/libraries/webkitscmpy/webkitscmpy/program/install_hooks.py
+index 4123e91702c2b..b208540c626b3 100644
+--- a/Tools/Scripts/libraries/webkitscmpy/webkitscmpy/program/install_hooks.py
++++ b/Tools/Scripts/libraries/webkitscmpy/webkitscmpy/program/install_hooks.py
+@@ -251,7 +251,7 @@ def main(cls, args, repository, hooks=None, identifier_template=None, **kwargs):
+                 contents = Template(f.read()).render(
+                     location=os.path.relpath(source_path, repository.root_path),
+                     perl=repr(perl),
+-                    python=os.path.basename(sys.executable),
++                    python='python3',
+                     prefer_radar=bool(radar.Tracker.radarclient()),
+                     default_pre_push_mode=repr(str(getattr(args, 'mode', cls.MODES[0]))),
+                     security_levels=pprint.pformat(security_levels, indent=1, width=1, sort_dicts=False),
+diff --git a/Tools/Scripts/libraries/webkitscmpy/webkitscmpy/test/install_hooks_unittest.py b/Tools/Scripts/libraries/webkitscmpy/webkitscmpy/test/install_hooks_unittest.py
+index bd1e13f5b2028..fd399c162ef6e 100644
+--- a/Tools/Scripts/libraries/webkitscmpy/webkitscmpy/test/install_hooks_unittest.py
++++ b/Tools/Scripts/libraries/webkitscmpy/webkitscmpy/test/install_hooks_unittest.py
+@@ -22,7 +22,6 @@
+ 
+ import logging
+ import os
+-import sys
+ 
+ from webkitcorepy import OutputCapture, Version, run, testing
+ from webkitcorepy.mocks import Terminal as MockTerminal
+@@ -128,7 +127,7 @@ def test_install_hook(self):
+         with open(resolved_hook, 'r') as f:
+             self.assertEqual(
+                 f.read(),
+-                "#!/usr/bin/env {}\nprint('Hello, world!\\n')\n".format(os.path.basename(sys.executable)),
++                "#!/usr/bin/env python3\nprint('Hello, world!\\n')\n",
+             )
+ 
+     def test_install_hook_alternate_hook_path_change(self):
+@@ -167,7 +166,7 @@ def test_install_hook_alternate_hook_path_change(self):
+         with open(resolved_hook, 'r') as f:
+             self.assertEqual(
+                 f.read(),
+-                "#!/usr/bin/env {}\nprint('Hello, world!\\n')\n".format(os.path.basename(sys.executable)),
++                "#!/usr/bin/env python3\nprint('Hello, world!\\n')\n",
+             )
+ 
+     def test_install_hook_alternate_hook_path_use(self):
+@@ -206,7 +205,7 @@ def test_install_hook_alternate_hook_path_use(self):
+         with open(resolved_hook, 'r') as f:
+             self.assertEqual(
+                 f.read(),
+-                "#!/usr/bin/env {}\nprint('Hello, world!\\n')\n".format(os.path.basename(sys.executable)),
++                "#!/usr/bin/env python3\nprint('Hello, world!\\n')\n",
+             )
+ 
+     def test_install_hook_alternate_hook_path_exit(self):
+@@ -298,7 +297,7 @@ def test_security_level_in_hook(self):
+ SECURITY_LEVELS = {{'example.org:webkit/project': 0,
+  'example.org:webkit/project-security': 1}}
+ print('Hello, world!\\n')
+-'''.format(os.path.basename(sys.executable)),
++'''.format('python3'),
+             )
+ 
+     def test_security_level_addition(self):
+@@ -338,7 +337,7 @@ def test_security_level_addition(self):
+  'example.org:webkit/project-security': 1,
+  'example.org:organization/project': 2}}
+ print('Hello, world!\\n')
+-'''.format(os.path.basename(sys.executable)),
++'''.format('python3'),
+             )
+ 
+     def test_security_level_override(self):

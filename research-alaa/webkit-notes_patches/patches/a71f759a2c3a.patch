@@ -1,0 +1,62 @@
+From a71f759a2c3ad8ebe98158f00e072a140da7a71e Mon Sep 17 00:00:00 2001
+From: Alan Baradlay <zalan@apple.com>
+Date: Tue, 3 Nov 2026 09:05:30 -0800
+Subject: [PATCH] [macOS DEBUG]REGRESSION(311201@main):
+ accessibility/mac/input-replacevalue-userinfo.html is a constant timeout.
+ https://bugs.webkit.org/show_bug.cgi?id=318450 <rdar://problem/181250253>
+
+Reviewed by Antti Koivisto.
+
+    <input type="text" id="field" value="a">
+    <input type="password" id="secure-field" value="a">
+    <script>field.value = "b";</script>
+
+The web area should receive one AXValueChanged with the replacement userInfo. Instead, in Debug builds, a second
+AXValueChanged without userInfo arrived after it, and the test timed out.
+
+311201@main made style driven text updates (text-security, text-transform) skip RenderText::setTextInternal(), which is
+where accessibility hears about text changes. The password field's text used to report its bullets that way while the
+page loaded, which created the AX objects of the form controls. Now the text field has no AX object when its value
+changes, so AXObjectCache::valueChanged() posts on the web area, and in Debug builds exerciseIsIgnored() flushes the
+replacement notification before it.
+
+Let RenderText::updateRenderedText() notify accessibility too, as setTextInternal() does.
+
+* LayoutTests/platform/mac-wk2/TestExpectations:
+* Source/WebCore/rendering/RenderText.cpp:
+(WebCore::RenderText::updateRenderedText):
+
+Canonical link: https://commits.webkit.org/325603@main
+---
+ LayoutTests/platform/mac-wk2/TestExpectations | 2 --
+ Source/WebCore/rendering/RenderText.cpp       | 4 ++++
+ 2 files changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/LayoutTests/platform/mac-wk2/TestExpectations b/LayoutTests/platform/mac-wk2/TestExpectations
+index 507cc687f57f9..341e8fa67aeb3 100644
+--- a/LayoutTests/platform/mac-wk2/TestExpectations
++++ b/LayoutTests/platform/mac-wk2/TestExpectations
+@@ -2457,8 +2457,6 @@ webkit.org/b/317857 [ Debug ] http/tests/site-isolation/frame-index.html [ Skip
+ webkit.org/b/318150 imported/w3c/web-platform-tests/css/css-backgrounds/background-clip/clip-border-area-border-shape-overflow.html [ ImageOnlyFailure ]
+ webkit.org/b/318150 imported/w3c/web-platform-tests/css/css-backgrounds/background-clip/clip-border-area-border-shape.html [ ImageOnlyFailure ]
+ 
+-webkit.org/b/318450 [ Debug ] accessibility/mac/input-replacevalue-userinfo.html [ Timeout ]
+-
+ # webkit.org/b/319018 2x media/media-source/* (layout-tests) are flaky timeouts.
+ media/media-source/media-source-real-play-after-eos.html [ Pass ImageOnlyFailure Timeout ]
+ media/media-source/media-managedmse-webvtt-track.html [ Pass Timeout ]
+diff --git a/Source/WebCore/rendering/RenderText.cpp b/Source/WebCore/rendering/RenderText.cpp
+index 6ffdeaddc5072..e43eb75c5e875 100644
+--- a/Source/WebCore/rendering/RenderText.cpp
++++ b/Source/WebCore/rendering/RenderText.cpp
+@@ -1980,6 +1980,10 @@ void RenderText::updateRenderedText()
+         container->invalidateLineLayout(RenderBlockFlow::InvalidationReason::ContentChange);
+     };
+     invalidateLineLayoutIfNeeded();
++
++    // Accessibility exposes the rendered text (e.g. the bullets of a password field), so it needs to hear about style driven changes too.
++    if (AXObjectCache* cache = document().existingAXObjectCache())
++        cache->deferTextChangedIfNeeded(protect(textNode()));
+ }
+ 
+ void RenderText::setText(const String& newContent, bool force)

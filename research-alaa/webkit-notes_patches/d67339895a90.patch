@@ -1,0 +1,116 @@
+From d67339895a90b6928ae26fa70fdb5355fc03f72b Mon Sep 17 00:00:00 2001
+From: Jessica Lee <jlee53@apple.com>
+Date: Tue, 8 Dec 2026 17:13:47 -0800
+Subject: [PATCH] [Site Isolation] COEP require-corp check is skipped for
+ cache-served cross-site iframe navigations
+ https://bugs.webkit.org/show_bug.cgi?id=334290 rdar://194266203
+
+Reviewed by Alex Christensen.
+
+When a subframe navigation is served from the memory cache, the network process never sees it, so
+CachedResourceLoader::requestResource() checks the cached response against the parent document's
+Cross-Origin-Embedder-Policy itself. It only did so when the frame's parent in the frame tree was a LocalFrame.
+A cross-site iframe navigation loads in a provisional frame that is not in the frame tree until it commits, and
+its parent can be in another process, so the check was skipped and a response without a
+Cross-Origin-Resource-Policy header loaded under a require-corp parent.
+
+Get the parent from the frame being replaced when the frame is provisional like
+FrameLoader::parentFrameForResourceTiming() does, and use the parent's frame document security policy and
+origin, which remote frames get from the frame tree sync data.
+
+Test: Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation-1.mm
+
+* Source/WebCore/loader/cache/CachedResourceLoader.cpp:
+(WebCore::CachedResourceLoader::requestResource):
+* Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation-1.mm:
+(TestWebKitAPI::TEST(SiteIsolation, CrossOriginEmbedderPolicyBlocksMemoryCachedNavigationInFrameNestedInCrossSiteIframe)):
+
+Canonical link: https://commits.webkit.org/329254@main
+---
+ .../loader/cache/CachedResourceLoader.cpp     | 15 +++++--
+ .../Tests/WebKit/WKWebView/SiteIsolation-1.mm | 39 +++++++++++++++++++
+ 2 files changed, 50 insertions(+), 4 deletions(-)
+
+diff --git a/Source/WebCore/loader/cache/CachedResourceLoader.cpp b/Source/WebCore/loader/cache/CachedResourceLoader.cpp
+index 3c67e1f27d835..d0f620e260392 100644
+--- a/Source/WebCore/loader/cache/CachedResourceLoader.cpp
++++ b/Source/WebCore/loader/cache/CachedResourceLoader.cpp
+@@ -1506,10 +1506,17 @@ ResourceErrorOr<Ref<CachedResource>> CachedResourceLoader::requestResource(Cache
+     case Use:
+         ASSERT(resource);
+         if (request.options().mode == FetchOptions::Mode::Navigate && !frame->isMainFrame()) {
+-            RefPtr localParentFrame = dynamicDowncast<LocalFrame>(frame->tree().parent());
+-            if (RefPtr parentDocument = localParentFrame ? localParentFrame->document() : nullptr) {
+-                auto coep = parentDocument->crossOriginEmbedderPolicy().value;
+-                if (auto error = validateCrossOriginResourcePolicy(coep, DocumentIsolationPolicyValue::None, protect(parentDocument->securityOrigin()), request.resourceRequest().url(), resource->response(), ForNavigation::Yes, OriginAccessPatternsForWebProcess::singleton()))
++            RefPtr parentFrame = frame->parent();
++            if (!parentFrame) {
++                if (RefPtr frameBeingReplaced = frame->frameBeingReplaced())
++                    parentFrame = frameBeingReplaced->parent();
++            }
++
++            auto parentSecurityPolicy = parentFrame ? parentFrame->frameDocumentSecurityPolicy() : std::nullopt;
++            RefPtr parentOrigin = parentFrame ? parentFrame->frameDocumentSecurityOrigin() : nullptr;
++            if (parentSecurityPolicy && parentOrigin) {
++                auto coep = parentSecurityPolicy->crossOriginEmbedderPolicy.value;
++                if (auto error = validateCrossOriginResourcePolicy(coep, DocumentIsolationPolicyValue::None, *parentOrigin, request.resourceRequest().url(), resource->response(), ForNavigation::Yes, OriginAccessPatternsForWebProcess::singleton()))
+                     return makeUnexpected(WTF::move(*error));
+             }
+         }
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation-1.mm b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation-1.mm
+index ca44ee4385336..88886e73ead00 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation-1.mm
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation-1.mm
+@@ -66,6 +66,7 @@
+ #import <WebKit/_WKAppHighlightDelegate.h>
+ #import <WebKit/_WKAttachment.h>
+ #import <WebKit/_WKContentWorldConfiguration.h>
++#import <WebKit/_WKFrameHandle.h>
+ #import <WebKit/_WKFrameTreeNode.h>
+ #import <WebKit/_WKOverlayScrollbarStyle.h>
+ #import <WebKit/_WKResourceLoadInfo.h>
+@@ -5539,6 +5540,44 @@ HTTPServer server({
+     EXPECT_TRUE([[webView objectByEvaluatingJavaScript:@"!!window.ranBeforeUnload"] boolValue]);
+ }
+ 
++TEST(SiteIsolation, CrossOriginEmbedderPolicyBlocksMemoryCachedNavigationInFrameNestedInCrossSiteIframe)
++{
++    HTTPServer server({
++        { "/mainframe"_s, { "<iframe src='https://webkit.org/target'></iframe><iframe src='https://apple.com/embedder'></iframe>"_s } },
++        { "/target"_s, { { { "Content-Type"_s, "text/html"_s }, { "Cache-Control"_s, "max-age=3600"_s } }, "target"_s } },
++        { "/embedder"_s, { { { "Content-Type"_s, "text/html"_s }, { "Cross-Origin-Embedder-Policy"_s, "require-corp"_s } }, "<body>embedder</body>"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    RetainPtr configuration = server.httpsProxyConfiguration();
++    setFeatureEnabled(configuration.get(), @"SiteIsolationSharedProcessEnabled", false);
++    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(configuration);
++    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/mainframe"]]];
++    [navigationDelegate waitForDidFinishNavigation];
++
++    RetainPtr mainFrame = [webView mainFrame];
++    ASSERT_EQ(mainFrame.get().childFrames.count, 2u);
++    RetainPtr<WKFrameInfo> embedderFrame = mainFrame.get().childFrames[1].info;
++    EXPECT_WK_STREQ(embedderFrame.get().securityOrigin.host, "apple.com");
++    EXPECT_NE(embedderFrame.get()._processIdentifier, mainFrame.get().childFrames[0].info._processIdentifier);
++    size_t requestsBeforeNestedNavigation = server.totalRequests();
++
++    __block bool nestedFrameFinishedLoad = false;
++    __block RetainPtr<NSURL> nestedFrameFinishedURL;
++    navigationDelegate.get().didFinishLoadWithRequestInFrame = ^(WKWebView *, NSURLRequest *request, WKFrameInfo *frame) {
++        if (![frame._parentFrameHandle isEqual:embedderFrame.get()._handle])
++            return;
++        nestedFrameFinishedURL = request.URL;
++        nestedFrameFinishedLoad = true;
++    };
++    [webView objectByEvaluatingJavaScript:@"let iframe = document.createElement('iframe'); iframe.src = 'https://webkit.org/target'; document.body.appendChild(iframe); true" inFrame:embedderFrame.get()];
++    Util::run(&nestedFrameFinishedLoad);
++
++    EXPECT_WK_STREQ([nestedFrameFinishedURL absoluteString], "about:blank");
++    _WKFrameTreeNode *nestedFrame = [webView mainFrame].childFrames[1].childFrames.firstObject;
++    EXPECT_WK_STREQ(nestedFrame.info.securityOrigin.host, "");
++    EXPECT_EQ(server.totalRequests(), requestsBeforeNestedNavigation);
++}
++
+ #if ENABLE(IPC_TESTING_API)
+ 
+ TEST(SiteIsolation, ClosePageFromIframeProcessIsCheckedAgainstClosePolicy)

@@ -1,0 +1,1157 @@
+From 64611e1e3f2b64fd0428f0ce6e6f41aab0d24cf9 Mon Sep 17 00:00:00 2001
+From: Basuke Suzuki <basuke@apple.com>
+Date: Fri, 9 Oct 2026 18:55:05 -0700
+Subject: [PATCH] [Site Isolation] Web Inspector: support cross-origin iframes
+ in the IndexedDB domain https://bugs.webkit.org/show_bug.cgi?id=326726
+ rdar://143583558
+
+Reviewed by Qianlang Chen and Sihui Liu.
+
+With Site Isolation enabled, the Storage tab listed no IndexedDB databases for a cross-origin
+iframe. The IndexedDB domain was exposed only on the page target. Its agent finds a frame by
+walking the frame tree by security origin, which skips RemoteFrames. The frontend also sent
+every IndexedDB command to the main target.
+
+InspectorIndexedDBAgent is now an abstract base, following InspectorWorkerAgent. It keeps the
+database loaders and asks a subclass for the frame that owns a security origin.
+PageIndexedDBAgent keeps the frame-tree walk. FrameIndexedDBAgent is exposed on frame targets
+and returns its own frame only when the requested origin matches its document's, so a frame
+target never serves another frame's storage. frameForSecurityOrigin returns an ErrorStringOr,
+so each subclass reports why it has no frame: no frame in the page has the origin, or the frame
+target's document has a different one. The protocol keeps its securityOrigin parameters, so
+the commands look the same to older frontends and backends.
+
+IndexedDBManager now looks up the target that owns an origin each time it sends a command. It
+does not store a target per database, so a frame that moves to a new process is never left
+bound to a destroyed target. Remote objects in requestData results are now bound to that
+target; before, they were always created for the main target. When requestIndexedDatabaseData
+gets no entries, it now passes an empty array instead of null, because
+IndexedDatabaseObjectStoreContentView iterates the entries; null threw and left the view unable
+to fetch again. clearObjectStore returns the command's promise.
+
+When frame targets carry the domain, an origin goes to the target behind the main-world
+execution context of a frame with that origin. WI.Frame favors a context reported by the
+frame's own frame target, so this is the frame target once it has reported, and the main
+target otherwise. The origin is requested only once such a context exists, and again whenever
+a frame's main-world context changes: a frame target can report its context before the
+frontend learns about the frame, and asking the main target instead would fail for an
+out-of-process frame. Without frame targets, every origin still goes to the main target.
+
+WebKitLegacy also creates frame targets, but their execution contexts carry frame IDs in a
+different format from its Page domain, so they never attach to a frame. Following the frame's
+context keeps WebKitLegacy on the main target, which reaches every frame there; matching frame
+targets directly would find none, and no iframe database would be listed.
+
+The Storage tab can now show more than one IndexedDB host under Site Isolation, which exposed
+an existing bug: every host folder after the first had a blank title. StorageTreeElement's
+constructor sets the title from `name`, but IndexedDatabaseHostTreeElement assigns `_host`
+only after super() returns. The first host is retitled when the sidebar flattens and then
+unflattens it; later hosts never are. IndexedDatabaseHostTreeElement now sets its title again
+once `_host` is set.
+
+Test: http/tests/site-isolation/inspector/storage/indexeddb-frame-target.html
+
+* LayoutTests/http/tests/site-isolation/inspector/storage/indexeddb-frame-target-expected.txt: Added.
+* LayoutTests/http/tests/site-isolation/inspector/storage/indexeddb-frame-target.html: Added.
+* LayoutTests/http/tests/site-isolation/inspector/storage/resources/indexeddb-frame.html: Added.
+* Source/JavaScriptCore/inspector/protocol/IndexedDB.json:
+* Source/WebCore/Sources.txt:
+* Source/WebCore/WebCore.xcodeproj/project.pbxproj:
+* Source/WebCore/inspector/FrameInspectorController.cpp:
+(WebCore::FrameInspectorController::createLazyAgents):
+* Source/WebCore/inspector/PageInspectorController.cpp:
+(WebCore::PageInspectorController::createLazyAgents):
+* Source/WebCore/inspector/agents/InspectorIndexedDBAgent.cpp:
+(WebCore::InspectorIndexedDBAgent::InspectorIndexedDBAgent):
+(WebCore::InspectorIndexedDBAgent::requestDatabaseNames):
+(WebCore::InspectorIndexedDBAgent::requestDatabase):
+(WebCore::InspectorIndexedDBAgent::requestData):
+(WebCore::InspectorIndexedDBAgent::clearObjectStore):
+* Source/WebCore/inspector/agents/InspectorIndexedDBAgent.h:
+(WebCore::InspectorIndexedDBAgent::inspectedPage const): Deleted.
+* Source/WebCore/inspector/agents/frame/FrameIndexedDBAgent.cpp: Added.
+(WebCore::FrameIndexedDBAgent::FrameIndexedDBAgent):
+(WebCore::FrameIndexedDBAgent::frameForSecurityOrigin):
+* Source/WebCore/inspector/agents/frame/FrameIndexedDBAgent.h: Added.
+* Source/WebCore/inspector/agents/page/PageIndexedDBAgent.cpp: Added.
+(WebCore::PageIndexedDBAgent::PageIndexedDBAgent):
+(WebCore::PageIndexedDBAgent::frameForSecurityOrigin):
+* Source/WebCore/inspector/agents/page/PageIndexedDBAgent.h: Added.
+* Source/WebInspectorUI/UserInterface/Controllers/IndexedDBManager.js:
+(WI.IndexedDBManager.prototype.enable):
+(WI.IndexedDBManager.prototype.disable):
+(WI.IndexedDBManager.prototype.requestIndexedDatabaseData):
+(WI.IndexedDBManager.prototype.clearObjectStore):
+(WI.IndexedDBManager.prototype._addIndexedDBDatabasesIfNeeded):
+(WI.IndexedDBManager.prototype._targetForSecurityOrigin):
+(WI.IndexedDBManager.prototype._framePageExecutionContextChanged):
+(WI.IndexedDBManager):
+* Source/WebInspectorUI/UserInterface/Views/IndexedDatabaseHostTreeElement.js:
+(WI.IndexedDatabaseHostTreeElement):
+
+Canonical link: https://commits.webkit.org/323259@main
+---
+ .../indexeddb-frame-target-expected.txt       |  69 ++++++
+ .../storage/indexeddb-frame-target.html       | 224 ++++++++++++++++++
+ .../storage/resources/indexeddb-frame.html    |  53 +++++
+ .../inspector/protocol/IndexedDB.json         |   2 +-
+ Source/WebCore/Sources.txt                    |   2 +
+ .../WebCore/WebCore.xcodeproj/project.pbxproj |  12 +
+ .../inspector/FrameInspectorController.cpp    |   2 +
+ .../inspector/PageInspectorController.cpp     |   4 +-
+ .../agents/InspectorIndexedDBAgent.cpp        |  40 +++-
+ .../agents/InspectorIndexedDBAgent.h          |  14 +-
+ .../agents/frame/FrameIndexedDBAgent.cpp      |  61 +++++
+ .../agents/frame/FrameIndexedDBAgent.h        |  48 ++++
+ .../agents/page/PageIndexedDBAgent.cpp        |  57 +++++
+ .../agents/page/PageIndexedDBAgent.h          |  50 ++++
+ .../Controllers/IndexedDBManager.js           |  58 ++++-
+ .../Views/IndexedDatabaseHostTreeElement.js   |   3 +
+ 16 files changed, 665 insertions(+), 34 deletions(-)
+ create mode 100644 LayoutTests/http/tests/site-isolation/inspector/storage/indexeddb-frame-target-expected.txt
+ create mode 100644 LayoutTests/http/tests/site-isolation/inspector/storage/indexeddb-frame-target.html
+ create mode 100644 LayoutTests/http/tests/site-isolation/inspector/storage/resources/indexeddb-frame.html
+ create mode 100644 Source/WebCore/inspector/agents/frame/FrameIndexedDBAgent.cpp
+ create mode 100644 Source/WebCore/inspector/agents/frame/FrameIndexedDBAgent.h
+ create mode 100644 Source/WebCore/inspector/agents/page/PageIndexedDBAgent.cpp
+ create mode 100644 Source/WebCore/inspector/agents/page/PageIndexedDBAgent.h
+
+diff --git a/LayoutTests/http/tests/site-isolation/inspector/storage/indexeddb-frame-target-expected.txt b/LayoutTests/http/tests/site-isolation/inspector/storage/indexeddb-frame-target-expected.txt
+new file mode 100644
+index 0000000000000..655c104c7837b
+--- /dev/null
++++ b/LayoutTests/http/tests/site-isolation/inspector/storage/indexeddb-frame-target-expected.txt
+@@ -0,0 +1,69 @@
++Tests the IndexedDB domain against a cross-origin iframe's database under Site Isolation.
++
++
++
++== Running test suite: SiteIsolation.IndexedDB.FrameTarget
++-- Running test case: SiteIsolation.IndexedDB.FrameTarget.Setup
++PASS: Should find the cross-origin frame target.
++PASS: The iframe should be cross-origin to the main frame.
++PASS: The frame target should expose the IndexedDB domain.
++PASS: requestDatabaseNames should be available on a frame target.
++PASS: requestDatabase should be available on a frame target.
++PASS: requestData should be available on a frame target.
++PASS: clearObjectStore should be available on a frame target.
++
++-- Running test case: SiteIsolation.IndexedDB.FrameTarget.ManagerListsFrameDatabase
++PASS: The database version should be 1.
++Object store 'Empty' (autoIncrement: false), indexes: []
++Object store 'Reviewers' (autoIncrement: true), indexes: [Email Index, Name Index]
++
++-- Running test case: SiteIsolation.IndexedDB.FrameTarget.RequestDatabaseNames
++PASS: The frame target should list the iframe's database.
++
++-- Running test case: SiteIsolation.IndexedDB.FrameTarget.RequestDatabase
++PASS: The database name should match.
++PASS: The database should have 2 object stores.
++
++-- Running test case: SiteIsolation.IndexedDB.FrameTarget.ManagerRequestsData
++
++-- No Index
++PASS: Should have 4 entries.
++PASS: Should not have more entries.
++PASS: Values should be remote objects of the frame target.
++1: Thirsty Hamster
++2: Jamming Peacock
++3: Bustling Badger
++4: Monstrous Beaver
++
++-- Name Index
++PASS: Should have 4 entries.
++PASS: Should not have more entries.
++PASS: Values should be remote objects of the frame target.
++3: Bustling Badger
++2: Jamming Peacock
++4: Monstrous Beaver
++1: Thirsty Hamster
++
++-- Running test case: SiteIsolation.IndexedDB.FrameTarget.ManagerListsMainFrameDatabase
++PASS: The main frame's database should have the 'Hosts' object store.
++
++-- Running test case: SiteIsolation.IndexedDB.FrameTarget.ManagerRequestsMainFrameData
++PASS: Should have 2 entries.
++PASS: Should not have more entries.
++PASS: Values should not be remote objects of the cross-origin frame's target.
++1: Lucky Lemur
++2: Sleepy Sloth
++
++-- Running test case: SiteIsolation.IndexedDB.FrameTarget.ManagerClearsObjectStore
++PASS: The object store should be empty inside the cross-origin frame itself.
++
++-- Running test case: SiteIsolation.IndexedDB.FrameTarget.OriginsStayWithTheirTarget
++Requesting the main frame's origin from the frame target...
++PASS: Should produce an exception.
++Error: Frame target's document does not have given securityOrigin
++Requesting the iframe's origin from the page target...
++PASS: Should produce an exception.
++Error: Missing frame for given securityOrigin
++PASS: The main frame should see its own database.
++PASS: The main frame should not see the iframe's database.
++
+diff --git a/LayoutTests/http/tests/site-isolation/inspector/storage/indexeddb-frame-target.html b/LayoutTests/http/tests/site-isolation/inspector/storage/indexeddb-frame-target.html
+new file mode 100644
+index 0000000000000..6d2a5de91cdf2
+--- /dev/null
++++ b/LayoutTests/http/tests/site-isolation/inspector/storage/indexeddb-frame-target.html
+@@ -0,0 +1,224 @@
++<!-- webkit-test-runner [ SiteIsolationEnabled=true ] -->
++<!DOCTYPE html>
++<html>
++<head>
++<meta charset="utf-8">
++<script src="../../../inspector/resources/inspector-test.js"></script>
++<script src="../debugger/resources/site-isolation-debugger-test-utilities.js"></script>
++<script>
++// The frontend lists an origin's databases when it first sees the frame, so the inspector must not open before both frames have built their databases.
++if (window.testRunner)
++    testRunner.waitUntilDone();
++
++const mainDatabaseName = "SiteIsolationMainDatabase";
++
++let frameDatabaseReady = new Promise((resolve) => {
++    window.addEventListener("message", (event) => {
++        if (event.data === "indexeddb-frame-ready")
++            resolve();
++    });
++});
++
++function requestToPromise(request) {
++    return new Promise((resolve, reject) => {
++        request.onsuccess = () => resolve(request.result);
++        request.onerror = () => reject(request.error);
++    });
++}
++
++// Rebuilt on every load because the data store outlives a single test.
++async function recreateMainDatabase() {
++    await requestToPromise(indexedDB.deleteDatabase(mainDatabaseName));
++
++    let request = indexedDB.open(mainDatabaseName, 1);
++    request.onupgradeneeded = () => {
++        let hosts = request.result.createObjectStore("Hosts", {autoIncrement: true});
++        hosts.add({name: "Lucky Lemur"});
++        hosts.add({name: "Sleepy Sloth"});
++    };
++
++    let database = await requestToPromise(request);
++    database.close();
++}
++
++let databasesReady = Promise.all([frameDatabaseReady, recreateMainDatabase()]);
++
++function test()
++{
++    const databaseName = "SiteIsolationFrameDatabase";
++    const mainDatabaseName = "SiteIsolationMainDatabase";
++
++    let suite = InspectorTest.createAsyncSuite("SiteIsolation.IndexedDB.FrameTarget");
++
++    let frameTarget = null;
++    let frameOrigin = null;
++    let mainOrigin = null;
++
++    async function evaluateInFrame(expression) {
++        let {result} = await frameTarget.RuntimeAgent.evaluate.invoke({expression, objectGroup: "test", returnByValue: true});
++        return result.value;
++    }
++
++    async function evaluatePromiseInFrame(expression) {
++        let {result} = await frameTarget.RuntimeAgent.evaluate.invoke({expression, objectGroup: "test"});
++        let {result: settled} = await frameTarget.RuntimeAgent.awaitPromise.invoke({promiseObjectId: result.objectId, returnByValue: true});
++        return settled.value;
++    }
++
++    async function listedDatabase(securityOrigin, name) {
++        let matches = (indexedDatabase) => indexedDatabase.securityOrigin === securityOrigin && indexedDatabase.name === name;
++
++        let indexedDatabase = WI.indexedDBManager.indexedDatabases.find(matches);
++        while (!indexedDatabase) {
++            let event = await WI.indexedDBManager.awaitEvent(WI.IndexedDBManager.Event.IndexedDatabaseWasAdded);
++            if (matches(event.data.indexedDatabase))
++                indexedDatabase = event.data.indexedDatabase;
++        }
++        return indexedDatabase;
++    }
++
++    function requestData(objectStore, objectStoreIndex) {
++        return new Promise((resolve) => {
++            WI.indexedDBManager.requestIndexedDatabaseData(objectStore, objectStoreIndex, 0, 10, (entries, moreAvailable) => {
++                resolve({entries, moreAvailable});
++            });
++        });
++    }
++
++    function namePreview(remoteObject) {
++        return remoteObject.preview.propertyPreviews.find((propertyPreview) => propertyPreview.name === "name")?.value;
++    }
++
++    suite.addTestCase({
++        name: "SiteIsolation.IndexedDB.FrameTarget.Setup",
++        description: "Find the cross-origin frame target and check that it exposes the IndexedDB domain.",
++        async test() {
++            frameTarget = await frameTargetForURLContaining("indexeddb-frame.html");
++            InspectorTest.expectNotNull(frameTarget, "Should find the cross-origin frame target.");
++
++            frameOrigin = await evaluateInFrame("origin");
++            mainOrigin = WI.networkManager.mainFrame.securityOrigin;
++            InspectorTest.expectNotEqual(frameOrigin, mainOrigin, "The iframe should be cross-origin to the main frame.");
++
++            InspectorTest.expectThat(frameTarget.hasDomain("IndexedDB"), "The frame target should expose the IndexedDB domain.");
++            for (let command of ["requestDatabaseNames", "requestDatabase", "requestData", "clearObjectStore"])
++                InspectorTest.expectThat(frameTarget.hasCommand(`IndexedDB.${command}`), `${command} should be available on a frame target.`);
++        }
++    });
++
++    suite.addTestCase({
++        name: "SiteIsolation.IndexedDB.FrameTarget.ManagerListsFrameDatabase",
++        description: "IndexedDBManager should list the cross-origin frame's database.",
++        async test() {
++            let indexedDatabase = await listedDatabase(frameOrigin, databaseName);
++            InspectorTest.expectEqual(indexedDatabase.version, 1, "The database version should be 1.");
++
++            for (let objectStore of indexedDatabase.objectStores.slice().sort((a, b) => a.name.localeCompare(b.name))) {
++                let indexNames = objectStore.indexes.map((index) => index.name).sort();
++                InspectorTest.log(`Object store '${objectStore.name}' (autoIncrement: ${objectStore.autoIncrement}), indexes: [${indexNames.join(", ")}]`);
++            }
++        }
++    });
++
++    suite.addTestCase({
++        name: "SiteIsolation.IndexedDB.FrameTarget.RequestDatabaseNames",
++        description: "requestDatabaseNames on the frame target should list the cross-origin frame's database.",
++        async test() {
++            let {databaseNames} = await frameTarget.IndexedDBAgent.requestDatabaseNames(frameOrigin);
++            InspectorTest.expectThat(databaseNames.includes(databaseName), "The frame target should list the iframe's database.");
++        }
++    });
++
++    suite.addTestCase({
++        name: "SiteIsolation.IndexedDB.FrameTarget.RequestDatabase",
++        description: "requestDatabase on the frame target should describe the cross-origin frame's database.",
++        async test() {
++            let {databaseWithObjectStores} = await frameTarget.IndexedDBAgent.requestDatabase(frameOrigin, databaseName);
++            InspectorTest.expectEqual(databaseWithObjectStores.name, databaseName, "The database name should match.");
++            InspectorTest.expectEqual(databaseWithObjectStores.objectStores.length, 2, "The database should have 2 object stores.");
++        }
++    });
++
++    suite.addTestCase({
++        name: "SiteIsolation.IndexedDB.FrameTarget.ManagerRequestsData",
++        description: "IndexedDBManager should read the cross-origin frame's records and bind their values to the frame target.",
++        async test() {
++            let indexedDatabase = await listedDatabase(frameOrigin, databaseName);
++            let objectStore = indexedDatabase.objectStores.find((objectStore) => objectStore.name === "Reviewers");
++
++            for (let objectStoreIndex of [null, objectStore.indexes.find((index) => index.name === "Name Index")]) {
++                InspectorTest.newline();
++                InspectorTest.log(objectStoreIndex ? `-- ${objectStoreIndex.name}` : "-- No Index");
++
++                let {entries, moreAvailable} = await requestData(objectStore, objectStoreIndex);
++
++                InspectorTest.expectEqual(entries.length, 4, "Should have 4 entries.");
++                InspectorTest.expectFalse(moreAvailable, "Should not have more entries.");
++                InspectorTest.expectThat(entries.every((entry) => entry.value.target === frameTarget), "Values should be remote objects of the frame target.");
++                for (let entry of entries)
++                    InspectorTest.log(`${entry.primaryKey.value}: ${namePreview(entry.value)}`);
++            }
++        }
++    });
++
++    suite.addTestCase({
++        name: "SiteIsolation.IndexedDB.FrameTarget.ManagerListsMainFrameDatabase",
++        description: "IndexedDBManager should list the main frame's database under the main frame's origin.",
++        async test() {
++            let indexedDatabase = await listedDatabase(mainOrigin, mainDatabaseName);
++            InspectorTest.expectEqual(indexedDatabase.objectStores.map((objectStore) => objectStore.name).join(), "Hosts", "The main frame's database should have the 'Hosts' object store.");
++        }
++    });
++
++    suite.addTestCase({
++        name: "SiteIsolation.IndexedDB.FrameTarget.ManagerRequestsMainFrameData",
++        description: "IndexedDBManager should read the main frame's records from a target other than the cross-origin frame's.",
++        async test() {
++            let indexedDatabase = await listedDatabase(mainOrigin, mainDatabaseName);
++            let {entries, moreAvailable} = await requestData(indexedDatabase.objectStores[0], null);
++
++            InspectorTest.expectEqual(entries.length, 2, "Should have 2 entries.");
++            InspectorTest.expectFalse(moreAvailable, "Should not have more entries.");
++            InspectorTest.expectThat(entries.every((entry) => entry.value.target !== frameTarget), "Values should not be remote objects of the cross-origin frame's target.");
++            for (let entry of entries)
++                InspectorTest.log(`${entry.primaryKey.value}: ${namePreview(entry.value)}`);
++        }
++    });
++
++    suite.addTestCase({
++        name: "SiteIsolation.IndexedDB.FrameTarget.ManagerClearsObjectStore",
++        description: "IndexedDBManager.clearObjectStore should empty the object store in the cross-origin frame's own process.",
++        async test() {
++            let indexedDatabase = await listedDatabase(frameOrigin, databaseName);
++            await WI.indexedDBManager.clearObjectStore(indexedDatabase.objectStores.find((objectStore) => objectStore.name === "Reviewers"));
++
++            let count = await evaluatePromiseInFrame(`countRecords("Reviewers")`);
++            InspectorTest.expectEqual(count, 0, "The object store should be empty inside the cross-origin frame itself.");
++        }
++    });
++
++    suite.addTestCase({
++        name: "SiteIsolation.IndexedDB.FrameTarget.OriginsStayWithTheirTarget",
++        description: "Each target should serve only the origins of the frames in its own process.",
++        async test() {
++            InspectorTest.log("Requesting the main frame's origin from the frame target...");
++            await InspectorTest.expectException(() => frameTarget.IndexedDBAgent.requestDatabaseNames(mainOrigin));
++
++            InspectorTest.log("Requesting the iframe's origin from the page target...");
++            await InspectorTest.expectException(() => WI.assumingMainTarget().IndexedDBAgent.requestDatabaseNames(frameOrigin));
++
++            let {databaseNames} = await WI.assumingMainTarget().IndexedDBAgent.requestDatabaseNames(mainOrigin);
++            InspectorTest.expectThat(databaseNames.includes(mainDatabaseName), "The main frame should see its own database.");
++            InspectorTest.expectFalse(databaseNames.includes(databaseName), "The main frame should not see the iframe's database.");
++        }
++    });
++
++    suite.runTestCasesAndFinish();
++}
++</script>
++</head>
++<body onload="databasesReady.then(runTest)">
++<p>Tests the IndexedDB domain against a cross-origin iframe's database under Site Isolation.</p>
++<iframe src="http://localhost:8000/site-isolation/inspector/storage/resources/indexeddb-frame.html"></iframe>
++</body>
++</html>
+diff --git a/LayoutTests/http/tests/site-isolation/inspector/storage/resources/indexeddb-frame.html b/LayoutTests/http/tests/site-isolation/inspector/storage/resources/indexeddb-frame.html
+new file mode 100644
+index 0000000000000..5f92636b6df10
+--- /dev/null
++++ b/LayoutTests/http/tests/site-isolation/inspector/storage/resources/indexeddb-frame.html
+@@ -0,0 +1,53 @@
++<!DOCTYPE html>
++<html>
++<head>
++<meta charset="utf-8">
++</head>
++<body>
++<p>Cross-origin frame that owns its own IndexedDB database.</p>
++<script>
++const databaseName = "SiteIsolationFrameDatabase";
++
++function requestToPromise(request) {
++    return new Promise((resolve, reject) => {
++        request.onsuccess = () => resolve(request.result);
++        request.onerror = () => reject(request.error);
++    });
++}
++
++// Rebuilt on every load because the data store outlives a single test.
++async function recreateDatabase() {
++    await requestToPromise(indexedDB.deleteDatabase(databaseName));
++
++    let request = indexedDB.open(databaseName, 1);
++    request.onupgradeneeded = () => {
++        let database = request.result;
++
++        let reviewers = database.createObjectStore("Reviewers", {autoIncrement: true});
++        reviewers.createIndex("Name Index", "name", {unique: false});
++        reviewers.createIndex("Email Index", "email", {unique: true});
++        reviewers.add({name: "Thirsty Hamster", email: "hamster@webkit.org"});
++        reviewers.add({name: "Jamming Peacock", email: "peacock@webkit.org"});
++        reviewers.add({name: "Bustling Badger", email: "badger@webkit.org"});
++        reviewers.add({name: "Monstrous Beaver", email: "beaver@webkit.org"});
++
++        database.createObjectStore("Empty");
++    };
++
++    let database = await requestToPromise(request);
++    database.close();
++}
++
++async function countRecords(objectStoreName) {
++    let database = await requestToPromise(indexedDB.open(databaseName));
++    let count = await requestToPromise(database.transaction(objectStoreName).objectStore(objectStoreName).count());
++    database.close();
++    return count;
++}
++
++recreateDatabase().then(() => {
++    parent.postMessage("indexeddb-frame-ready", "*");
++});
++</script>
++</body>
++</html>
+diff --git a/Source/JavaScriptCore/inspector/protocol/IndexedDB.json b/Source/JavaScriptCore/inspector/protocol/IndexedDB.json
+index 0570dc25aa807..90ed728451117 100644
+--- a/Source/JavaScriptCore/inspector/protocol/IndexedDB.json
++++ b/Source/JavaScriptCore/inspector/protocol/IndexedDB.json
+@@ -1,7 +1,7 @@
+ {
+     "domain": "IndexedDB",
+     "debuggableTypes": ["web-page"],
+-    "targetTypes": ["page"],
++    "targetTypes": ["frame", "page"],
+     "types": [
+         {
+             "id": "DatabaseWithObjectStores",
+diff --git a/Source/WebCore/Sources.txt b/Source/WebCore/Sources.txt
+index 390e686742820..e96ab2ab5d9db 100644
+--- a/Source/WebCore/Sources.txt
++++ b/Source/WebCore/Sources.txt
+@@ -2057,6 +2057,7 @@ inspector/agents/frame/FrameDOMAgent.cpp
+ inspector/agents/frame/FrameDOMAgentStubs.cpp
+ inspector/agents/frame/FrameDOMStorageAgent.cpp
+ inspector/agents/frame/FrameDebuggerAgent.cpp
++inspector/agents/frame/FrameIndexedDBAgent.cpp
+ inspector/agents/frame/FrameWorkerAgent.cpp
+ inspector/agents/page/PageAuditAgent.cpp
+ inspector/agents/page/PageCanvasAgent.cpp
+@@ -2064,6 +2065,7 @@ inspector/agents/page/PageConsoleAgent.cpp
+ inspector/agents/page/PageDOMDebuggerAgent.cpp
+ inspector/agents/page/PageDebuggerAgent.cpp
+ inspector/agents/page/PageHeapAgent.cpp
++inspector/agents/page/PageIndexedDBAgent.cpp
+ inspector/agents/page/PageNetworkAgent.cpp
+ inspector/agents/page/PageRuntimeAgent.cpp
+ inspector/agents/page/PageTimelineAgent.cpp @header:RenderStyleGetters
+diff --git a/Source/WebCore/WebCore.xcodeproj/project.pbxproj b/Source/WebCore/WebCore.xcodeproj/project.pbxproj
+index ee55b13feecf9..70ef642c47c69 100644
+--- a/Source/WebCore/WebCore.xcodeproj/project.pbxproj
++++ b/Source/WebCore/WebCore.xcodeproj/project.pbxproj
+@@ -7611,6 +7611,8 @@
+ 		86721D4F7D1D46A6B80B9F9A /* DebuggerSuspensionController.h in Headers */ = {isa = PBXBuildFile; fileRef = E1DEC3457E95468589B6727B /* DebuggerSuspensionController.h */; };
+ 		EFC21B040B76E5E705ECE268 /* ProofOfPossessionProviderInfo.h in Headers */ = {isa = PBXBuildFile; fileRef = 3880493C91656A8729182D70 /* ProofOfPossessionProviderInfo.h */; };
+ 		4A3A479BAB413F796EF38438 /* ProofOfPossessionCredential.h in Headers */ = {isa = PBXBuildFile; fileRef = F6EF1185B9BFEAED5D815C1E /* ProofOfPossessionCredential.h */; };
++		A4C507AADDFB428EA96A5E75 /* FrameIndexedDBAgent.h in Headers */ = {isa = PBXBuildFile; fileRef = D4D9D4D70C1F40D88DBFCA80 /* FrameIndexedDBAgent.h */; };
++		B1EA5351EAA94AFA936F8771 /* PageIndexedDBAgent.h in Headers */ = {isa = PBXBuildFile; fileRef = E3F630DF69544CEA9A7BE1E2 /* PageIndexedDBAgent.h */; };
+ /* End PBXBuildFile section */
+ 
+ /* Begin PBXBuildRule section */
+@@ -24359,6 +24361,10 @@
+ 		542FC0C1FBF0776D292FF8D6 /* ProofOfPossessionProviderInfo.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ProofOfPossessionProviderInfo.cpp; sourceTree = "<group>"; };
+ 		3880493C91656A8729182D70 /* ProofOfPossessionProviderInfo.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ProofOfPossessionProviderInfo.h; sourceTree = "<group>"; };
+ 		F6EF1185B9BFEAED5D815C1E /* ProofOfPossessionCredential.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ProofOfPossessionCredential.h; sourceTree = "<group>"; };
++		D4D9D4D70C1F40D88DBFCA80 /* FrameIndexedDBAgent.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = FrameIndexedDBAgent.h; sourceTree = "<group>"; };
++		0970201322E546E9A5B1334A /* FrameIndexedDBAgent.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = FrameIndexedDBAgent.cpp; sourceTree = "<group>"; };
++		E3F630DF69544CEA9A7BE1E2 /* PageIndexedDBAgent.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = PageIndexedDBAgent.h; sourceTree = "<group>"; };
++		9E05DE2045A04C30A1A879F9 /* PageIndexedDBAgent.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = PageIndexedDBAgent.cpp; sourceTree = "<group>"; };
+ /* End PBXFileReference section */
+ 
+ /* Begin PBXFrameworksBuildPhase section */
+@@ -35154,6 +35160,8 @@
+ 				91E0DDBF230B41E50019E1E3 /* PageDOMDebuggerAgent.h */,
+ 				A5B81CBA1FAA44B70037D1E6 /* PageHeapAgent.cpp */,
+ 				A5B81CBC1FAA44B70037D1E6 /* PageHeapAgent.h */,
++				9E05DE2045A04C30A1A879F9 /* PageIndexedDBAgent.cpp */,
++				E3F630DF69544CEA9A7BE1E2 /* PageIndexedDBAgent.h */,
+ 				A5CB051F1FB51F1600089B97 /* PageNetworkAgent.cpp */,
+ 				A5CB05211FB51F1700089B97 /* PageNetworkAgent.h */,
+ 				A5B81CC11FAA44B70037D1E6 /* PageRuntimeAgent.cpp */,
+@@ -42241,6 +42249,8 @@
+ 				5E3DD8082F903C9A00250DF5 /* FrameDOMAgentStubs.cpp */,
+ 				5E3DD80B2F903C9A00250DF5 /* FrameDOMStorageAgent.cpp */,
+ 				5E3DD80A2F903C9A00250DF5 /* FrameDOMStorageAgent.h */,
++				0970201322E546E9A5B1334A /* FrameIndexedDBAgent.cpp */,
++				D4D9D4D70C1F40D88DBFCA80 /* FrameIndexedDBAgent.h */,
+ 				5EAA0A2B2F47C803009CAB0D /* FrameRuntimeAgent.cpp */,
+ 				5EAA0A2A2F47C803009CAB0D /* FrameRuntimeAgent.h */,
+ 				5EAA1A372F4FC900009CAB0D /* FrameWorkerAgent.cpp */,
+@@ -46299,6 +46309,7 @@
+ 				5E3DD80C2F903C9A00250DF5 /* FrameDOMStorageAgent.h in Headers */,
+ 				81ED7B1F003A5A7768139C21 /* FrameGeometrySyncData.h in Headers */,
+ 				0F11781822E3C47F008BD570 /* FrameIdentifier.h in Headers */,
++				A4C507AADDFB428EA96A5E75 /* FrameIndexedDBAgent.h in Headers */,
+ 				9B46C04B2DC4A867002E22C4 /* FrameInlines.h in Headers */,
+ 				F30EE46B2E721BA800935B60 /* FrameInspectorController.h in Headers */,
+ 				656D373C0ADBA5DE00A4554D /* FrameLoader.h in Headers */,
+@@ -48395,6 +48406,7 @@
+ 				7A674BDC0F9EBF4E006CF099 /* PageGroupLoadDeferrer.h in Headers */,
+ 				A5B81CC41FAA44BC0037D1E6 /* PageHeapAgent.h in Headers */,
+ 				4192BB1327CF638600F29A46 /* PageIdentifier.h in Headers */,
++				B1EA5351EAA94AFA936F8771 /* PageIndexedDBAgent.h in Headers */,
+ 				CDEFDA0E271229BA005559A7 /* PageInlines.h in Headers */,
+ 				1C81B95A0E97330800266E07 /* PageInspectorController.h in Headers */,
+ 				A5CB05241FB51F3300089B97 /* PageNetworkAgent.h in Headers */,
+diff --git a/Source/WebCore/inspector/FrameInspectorController.cpp b/Source/WebCore/inspector/FrameInspectorController.cpp
+index cdfc5d5e7c9fe..c5be80a0fc586 100644
+--- a/Source/WebCore/inspector/FrameInspectorController.cpp
++++ b/Source/WebCore/inspector/FrameInspectorController.cpp
+@@ -39,6 +39,7 @@
+ #include "FrameDOMStorageAgent.h"
+ #include "FrameDebugger.h"
+ #include "FrameDebuggerAgent.h"
++#include "FrameIndexedDBAgent.h"
+ #include "FrameInlines.h"
+ #include "FrameRuntimeAgent.h"
+ #include "FrameWorkerAgent.h"
+@@ -199,6 +200,7 @@ void FrameInspectorController::createLazyAgents()
+     m_agents.append(WTF::move(domAgent));
+ 
+     m_agents.append(makeUniqueRef<FrameDOMStorageAgent>(context));
++    m_agents.append(makeUniqueRef<FrameIndexedDBAgent>(context));
+     m_agents.append(makeUniqueRef<FrameRuntimeAgent>(context));
+     m_agents.append(makeUniqueRef<FrameCSSAgent>(context));
+     m_agents.append(makeUniqueRef<FrameCanvasAgent>(context));
+diff --git a/Source/WebCore/inspector/PageInspectorController.cpp b/Source/WebCore/inspector/PageInspectorController.cpp
+index 106378528ae29..099e383c729aa 100644
+--- a/Source/WebCore/inspector/PageInspectorController.cpp
++++ b/Source/WebCore/inspector/PageInspectorController.cpp
+@@ -46,7 +46,6 @@
+ #include "InspectorDOMStorageAgent.h"
+ #include "InspectorFrontendClient.h"
+ #include "InspectorIdentifierRegistry.h"
+-#include "InspectorIndexedDBAgent.h"
+ #include "InspectorInstrumentation.h"
+ #include "InspectorLayerTreeAgent.h"
+ #include "InspectorMemoryAgent.h"
+@@ -65,6 +64,7 @@
+ #include "PageDebugger.h"
+ #include "PageDebuggerAgent.h"
+ #include "PageHeapAgent.h"
++#include "PageIndexedDBAgent.h"
+ #include "PageNetworkAgent.h"
+ #include "PageRuntimeAgent.h"
+ #include "PageTimelineAgent.h"
+@@ -182,7 +182,7 @@ void PageInspectorController::createLazyAgents()
+     m_agents.append(makeUniqueRef<InspectorLayerTreeAgent>(pageContext));
+     m_agents.append(makeUniqueRef<PageWorkerAgent>(pageContext));
+     m_agents.append(makeUniqueRef<InspectorDOMStorageAgent>(pageContext));
+-    m_agents.append(makeUniqueRef<InspectorIndexedDBAgent>(pageContext));
++    m_agents.append(makeUniqueRef<PageIndexedDBAgent>(pageContext));
+ 
+     auto scriptProfilerAgent = makeUniqueRef<InspectorScriptProfilerAgent>(pageContext);
+     m_instrumentingAgents->setPersistentScriptProfilerAgent(protect(scriptProfilerAgent).ptr());
+diff --git a/Source/WebCore/inspector/agents/InspectorIndexedDBAgent.cpp b/Source/WebCore/inspector/agents/InspectorIndexedDBAgent.cpp
+index 61c40ebf32c69..6d57f1e89c5d8 100644
+--- a/Source/WebCore/inspector/agents/InspectorIndexedDBAgent.cpp
++++ b/Source/WebCore/inspector/agents/InspectorIndexedDBAgent.cpp
+@@ -52,7 +52,6 @@
+ #include "IDBOpenDBRequest.h"
+ #include "IDBRequest.h"
+ #include "IDBTransaction.h"
+-#include "InspectorResourceUtilities.h"
+ #include "InstrumentingAgents.h"
+ #include "JSDOMWindowCustom.h"
+ #include "LocalDOMWindow.h"
+@@ -502,11 +501,10 @@ class DataLoader final : public ExecutableWithDatabase {
+ 
+ } // namespace
+ 
+-InspectorIndexedDBAgent::InspectorIndexedDBAgent(PageAgentContext& context)
++InspectorIndexedDBAgent::InspectorIndexedDBAgent(WebAgentContext& context)
+     : InspectorAgentBase("IndexedDB"_s, context)
+     , m_injectedScriptManager(context.injectedScriptManager)
+     , m_backendDispatcher(Inspector::IndexedDBBackendDispatcher::create(Ref { context.backendDispatcher }, this))
+-    , m_inspectedPage(context.inspectedPage)
+ {
+ }
+ 
+@@ -579,10 +577,15 @@ static bool getDocumentAndIDBFactoryFromFrameOrSendFailure(LocalFrame* frame, Do
+     
+ void InspectorIndexedDBAgent::requestDatabaseNames(const String& securityOrigin, Ref<RequestDatabaseNamesCallback>&& callback)
+ {
+-    RefPtr frame = ResourceUtilities::findFrameWithSecurityOrigin(protect(inspectedPage()), securityOrigin);
++    auto frame = frameForSecurityOrigin(securityOrigin);
++    if (!frame) {
++        callback->sendFailure(frame.error());
++        return;
++    }
++
+     Document* document;
+     IDBFactory* idbFactory;
+-    if (!getDocumentAndIDBFactoryFromFrameOrSendFailure(frame.get(), document, idbFactory, callback))
++    if (!getDocumentAndIDBFactoryFromFrameOrSendFailure(frame->ptr(), document, idbFactory, callback))
+         return;
+ 
+     idbFactory->getAllDatabaseNames(*document, [callback = WTF::move(callback)](auto& databaseNames) {
+@@ -599,10 +602,15 @@ void InspectorIndexedDBAgent::requestDatabaseNames(const String& securityOrigin,
+ 
+ void InspectorIndexedDBAgent::requestDatabase(const String& securityOrigin, const String& databaseName, Ref<RequestDatabaseCallback>&& callback)
+ {
+-    RefPtr frame = ResourceUtilities::findFrameWithSecurityOrigin(protect(inspectedPage()), securityOrigin);
++    auto frame = frameForSecurityOrigin(securityOrigin);
++    if (!frame) {
++        callback->sendFailure(frame.error());
++        return;
++    }
++
+     Document* document;
+     IDBFactory* idbFactory;
+-    if (!getDocumentAndIDBFactoryFromFrameOrSendFailure(frame.get(), document, idbFactory, callback))
++    if (!getDocumentAndIDBFactoryFromFrameOrSendFailure(frame->ptr(), document, idbFactory, callback))
+         return;
+ 
+     Ref databaseLoader = DatabaseLoader::create(document, WTF::move(callback));
+@@ -611,10 +619,15 @@ void InspectorIndexedDBAgent::requestDatabase(const String& securityOrigin, cons
+ 
+ void InspectorIndexedDBAgent::requestData(const String& securityOrigin, const String& databaseName, const String& objectStoreName, const String& indexName, int skipCount, int pageSize, RefPtr<JSON::Object>&& keyRange, Ref<RequestDataCallback>&& callback)
+ {
+-    RefPtr frame = ResourceUtilities::findFrameWithSecurityOrigin(protect(inspectedPage()), securityOrigin);
++    auto frame = frameForSecurityOrigin(securityOrigin);
++    if (!frame) {
++        callback->sendFailure(frame.error());
++        return;
++    }
++
+     Document* document;
+     IDBFactory* idbFactory;
+-    if (!getDocumentAndIDBFactoryFromFrameOrSendFailure(frame.get(), document, idbFactory, callback))
++    if (!getDocumentAndIDBFactoryFromFrameOrSendFailure(frame->ptr(), document, idbFactory, callback))
+         return;
+ 
+     RefPtr<IDBKeyRange> idbKeyRange;
+@@ -716,10 +729,15 @@ class ClearObjectStore final : public ExecutableWithDatabase {
+ 
+ void InspectorIndexedDBAgent::clearObjectStore(const String& securityOrigin, const String& databaseName, const String& objectStoreName, Ref<ClearObjectStoreCallback>&& callback)
+ {
+-    RefPtr frame = ResourceUtilities::findFrameWithSecurityOrigin(protect(inspectedPage()), securityOrigin);
++    auto frame = frameForSecurityOrigin(securityOrigin);
++    if (!frame) {
++        callback->sendFailure(frame.error());
++        return;
++    }
++
+     Document* document;
+     IDBFactory* idbFactory;
+-    if (!getDocumentAndIDBFactoryFromFrameOrSendFailure(frame.get(), document, idbFactory, callback))
++    if (!getDocumentAndIDBFactoryFromFrameOrSendFailure(frame->ptr(), document, idbFactory, callback))
+         return;
+ 
+     Ref<ClearObjectStore> clearObjectStore = ClearObjectStore::create(document, objectStoreName, WTF::move(callback));
+diff --git a/Source/WebCore/inspector/agents/InspectorIndexedDBAgent.h b/Source/WebCore/inspector/agents/InspectorIndexedDBAgent.h
+index d8d28decefcc8..293b80b253da5 100644
+--- a/Source/WebCore/inspector/agents/InspectorIndexedDBAgent.h
++++ b/Source/WebCore/inspector/agents/InspectorIndexedDBAgent.h
+@@ -43,16 +43,15 @@ class InjectedScriptManager;
+ 
+ namespace WebCore {
+ 
+-class Page;
++class LocalFrame;
+ 
+-class InspectorIndexedDBAgent final : public InspectorAgentBase, public Inspector::IndexedDBBackendDispatcherHandler, public CanMakeCheckedPtr<InspectorIndexedDBAgent> {
++class InspectorIndexedDBAgent : public InspectorAgentBase, public Inspector::IndexedDBBackendDispatcherHandler, public CanMakeCheckedPtr<InspectorIndexedDBAgent> {
+     WTF_MAKE_TZONE_ALLOCATED(InspectorIndexedDBAgent);
+     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(InspectorIndexedDBAgent);
+     WTF_MAKE_NONCOPYABLE(InspectorIndexedDBAgent);
+ public:
+     OVERRIDE_ABSTRACT_CAN_MAKE_CHECKEDPTR(CanMakeCheckedPtr);
+ 
+-    InspectorIndexedDBAgent(PageAgentContext&);
+     ~InspectorIndexedDBAgent();
+ 
+     // InspectorAgentBase
+@@ -67,13 +66,14 @@ class InspectorIndexedDBAgent final : public InspectorAgentBase, public Inspecto
+     void requestData(const String& securityOrigin, const String& databaseName, const String& objectStoreName, const String& indexName, int skipCount, int pageSize, RefPtr<JSON::Object>&& keyRange, Ref<RequestDataCallback>&&);
+     void clearObjectStore(const String& securityOrigin, const String& databaseName, const String& objectStoreName, Ref<ClearObjectStoreCallback>&&);
+ 
+-private:
+-    Page& inspectedPage() const { return m_inspectedPage.get(); }
++protected:
++    InspectorIndexedDBAgent(WebAgentContext&);
++
++    virtual Inspector::Protocol::ErrorStringOr<Ref<LocalFrame>> frameForSecurityOrigin(const String& securityOrigin) = 0;
+ 
++private:
+     const CheckedRef<Inspector::InjectedScriptManager> m_injectedScriptManager;
+     const Ref<Inspector::IndexedDBBackendDispatcher> m_backendDispatcher;
+-
+-    WeakRef<Page> m_inspectedPage;
+ };
+ 
+ } // namespace WebCore
+diff --git a/Source/WebCore/inspector/agents/frame/FrameIndexedDBAgent.cpp b/Source/WebCore/inspector/agents/frame/FrameIndexedDBAgent.cpp
+new file mode 100644
+index 0000000000000..dfc0467d31af1
+--- /dev/null
++++ b/Source/WebCore/inspector/agents/frame/FrameIndexedDBAgent.cpp
+@@ -0,0 +1,61 @@
++/*
++ * Copyright (C) 2026 Apple Inc. All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE INC. ``AS IS'' AND ANY
++ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL APPLE INC. OR
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
++ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
++ * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include "config.h"
++#include "FrameIndexedDBAgent.h"
++
++#include "Document.h"
++#include "DocumentSecurityOrigin.h"
++#include "LocalFrame.h"
++#include "LocalFrameInlines.h"
++#include "SecurityOrigin.h"
++#include <wtf/TZoneMallocInlines.h>
++
++namespace WebCore {
++
++WTF_MAKE_TZONE_ALLOCATED_IMPL(FrameIndexedDBAgent);
++
++FrameIndexedDBAgent::FrameIndexedDBAgent(FrameAgentContext& context)
++    : InspectorIndexedDBAgent(context)
++    , m_inspectedFrame(context.inspectedFrame)
++{
++}
++
++FrameIndexedDBAgent::~FrameIndexedDBAgent() = default;
++
++Inspector::Protocol::ErrorStringOr<Ref<LocalFrame>> FrameIndexedDBAgent::frameForSecurityOrigin(const String& securityOrigin)
++{
++    Ref frame = m_inspectedFrame.get();
++    RefPtr document = frame->document();
++    if (!document)
++        return makeUnexpected("Missing document for given frame"_s);
++
++    if (protect(document->securityOrigin())->toRawString() != securityOrigin)
++        return makeUnexpected("Frame target's document does not have given securityOrigin"_s);
++
++    return frame;
++}
++
++} // namespace WebCore
+diff --git a/Source/WebCore/inspector/agents/frame/FrameIndexedDBAgent.h b/Source/WebCore/inspector/agents/frame/FrameIndexedDBAgent.h
+new file mode 100644
+index 0000000000000..eefa8a2f19912
+--- /dev/null
++++ b/Source/WebCore/inspector/agents/frame/FrameIndexedDBAgent.h
+@@ -0,0 +1,48 @@
++/*
++ * Copyright (C) 2026 Apple Inc. All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE INC. ``AS IS'' AND ANY
++ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL APPLE INC. OR
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
++ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
++ * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#include "InspectorIndexedDBAgent.h"
++#include <wtf/TZoneMalloc.h>
++#include <wtf/WeakRef.h>
++
++namespace WebCore {
++
++class FrameIndexedDBAgent final : public InspectorIndexedDBAgent {
++    WTF_MAKE_NONCOPYABLE(FrameIndexedDBAgent);
++    WTF_MAKE_TZONE_ALLOCATED(FrameIndexedDBAgent);
++    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(FrameIndexedDBAgent);
++public:
++    explicit FrameIndexedDBAgent(FrameAgentContext&);
++    ~FrameIndexedDBAgent();
++
++private:
++    Inspector::Protocol::ErrorStringOr<Ref<LocalFrame>> frameForSecurityOrigin(const String& securityOrigin) override;
++
++    WeakRef<LocalFrame> m_inspectedFrame;
++};
++
++} // namespace WebCore
+diff --git a/Source/WebCore/inspector/agents/page/PageIndexedDBAgent.cpp b/Source/WebCore/inspector/agents/page/PageIndexedDBAgent.cpp
+new file mode 100644
+index 0000000000000..d94b7a79dc395
+--- /dev/null
++++ b/Source/WebCore/inspector/agents/page/PageIndexedDBAgent.cpp
+@@ -0,0 +1,57 @@
++/*
++ * Copyright (C) 2026 Apple Inc. All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE INC. ``AS IS'' AND ANY
++ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL APPLE INC. OR
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
++ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
++ * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include "config.h"
++#include "PageIndexedDBAgent.h"
++
++#include "InspectorResourceUtilities.h"
++#include "LocalFrame.h"
++#include "Page.h"
++#include <wtf/TZoneMallocInlines.h>
++
++namespace WebCore {
++
++using namespace Inspector;
++
++WTF_MAKE_TZONE_ALLOCATED_IMPL(PageIndexedDBAgent);
++
++PageIndexedDBAgent::PageIndexedDBAgent(PageAgentContext& context)
++    : InspectorIndexedDBAgent(context)
++    , m_inspectedPage(context.inspectedPage)
++{
++}
++
++PageIndexedDBAgent::~PageIndexedDBAgent() = default;
++
++Inspector::Protocol::ErrorStringOr<Ref<LocalFrame>> PageIndexedDBAgent::frameForSecurityOrigin(const String& securityOrigin)
++{
++    RefPtr frame = ResourceUtilities::findFrameWithSecurityOrigin(protect(m_inspectedPage.get()), securityOrigin);
++    if (!frame)
++        return makeUnexpected("Missing frame for given securityOrigin"_s);
++
++    return frame.releaseNonNull();
++}
++
++} // namespace WebCore
+diff --git a/Source/WebCore/inspector/agents/page/PageIndexedDBAgent.h b/Source/WebCore/inspector/agents/page/PageIndexedDBAgent.h
+new file mode 100644
+index 0000000000000..fbaae632d1052
+--- /dev/null
++++ b/Source/WebCore/inspector/agents/page/PageIndexedDBAgent.h
+@@ -0,0 +1,50 @@
++/*
++ * Copyright (C) 2026 Apple Inc. All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE INC. ``AS IS'' AND ANY
++ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL APPLE INC. OR
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
++ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
++ * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#include "InspectorIndexedDBAgent.h"
++#include <wtf/TZoneMalloc.h>
++#include <wtf/WeakRef.h>
++
++namespace WebCore {
++
++class Page;
++
++class PageIndexedDBAgent final : public InspectorIndexedDBAgent {
++    WTF_MAKE_NONCOPYABLE(PageIndexedDBAgent);
++    WTF_MAKE_TZONE_ALLOCATED(PageIndexedDBAgent);
++    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(PageIndexedDBAgent);
++public:
++    explicit PageIndexedDBAgent(PageAgentContext&);
++    ~PageIndexedDBAgent();
++
++private:
++    Inspector::Protocol::ErrorStringOr<Ref<LocalFrame>> frameForSecurityOrigin(const String& securityOrigin) override;
++
++    WeakRef<Page> m_inspectedPage;
++};
++
++} // namespace WebCore
+diff --git a/Source/WebInspectorUI/UserInterface/Controllers/IndexedDBManager.js b/Source/WebInspectorUI/UserInterface/Controllers/IndexedDBManager.js
+index b6a4bbcbe45da..d614a31e9fef8 100644
+--- a/Source/WebInspectorUI/UserInterface/Controllers/IndexedDBManager.js
++++ b/Source/WebInspectorUI/UserInterface/Controllers/IndexedDBManager.js
+@@ -24,8 +24,6 @@
+  * THE POSSIBILITY OF SUCH DAMAGE.
+  */
+ 
+-// FIXME: IndexedDBManager lacks advanced multi-target support. (IndexedDatabase per-target)
+-
+ WI.IndexedDBManager = class IndexedDBManager extends WI.Object
+ {
+     constructor()
+@@ -80,6 +78,7 @@ WI.IndexedDBManager = class IndexedDBManager extends WI.Object
+ 
+         WI.Frame.addEventListener(WI.Frame.Event.MainResourceDidChange, this._mainResourceDidChange, this);
+         WI.Frame.addEventListener(WI.Frame.Event.SecurityOriginDidChange, this._securityOriginDidChange, this);
++        WI.Frame.addEventListener(WI.Frame.Event.PageExecutionContextChanged, this._framePageExecutionContextChanged, this);
+     }
+ 
+     disable()
+@@ -95,6 +94,7 @@ WI.IndexedDBManager = class IndexedDBManager extends WI.Object
+ 
+         WI.Frame.removeEventListener(WI.Frame.Event.MainResourceDidChange, this._mainResourceDidChange, this);
+         WI.Frame.removeEventListener(WI.Frame.Event.SecurityOriginDidChange, this._securityOriginDidChange, this);
++        WI.Frame.removeEventListener(WI.Frame.Event.PageExecutionContextChanged, this._framePageExecutionContextChanged, this);
+ 
+         this._reset();
+     }
+@@ -106,10 +106,16 @@ WI.IndexedDBManager = class IndexedDBManager extends WI.Object
+         console.assert(objectStore);
+         console.assert(callback);
+ 
++        let target = this._targetForSecurityOrigin(objectStore.parentDatabase.securityOrigin);
++        if (!target) {
++            callback([], false);
++            return;
++        }
++
+         function processData(error, entryPayloads, moreAvailable)
+         {
+             if (error) {
+-                callback(null, false);
++                callback([], false);
+                 return;
+             }
+ 
+@@ -117,9 +123,9 @@ WI.IndexedDBManager = class IndexedDBManager extends WI.Object
+ 
+             for (var entryPayload of entryPayloads) {
+                 var entry = {};
+-                entry.primaryKey = WI.RemoteObject.fromPayload(entryPayload.primaryKey);
+-                entry.key = WI.RemoteObject.fromPayload(entryPayload.key);
+-                entry.value = WI.RemoteObject.fromPayload(entryPayload.value);
++                entry.primaryKey = WI.RemoteObject.fromPayload(entryPayload.primaryKey, target);
++                entry.key = WI.RemoteObject.fromPayload(entryPayload.key, target);
++                entry.value = WI.RemoteObject.fromPayload(entryPayload.value, target);
+                 entries.push(entry);
+             }
+ 
+@@ -135,7 +141,6 @@ WI.IndexedDBManager = class IndexedDBManager extends WI.Object
+             pageSize: maximumEntryCount || 100
+         };
+ 
+-        let target = WI.assumingMainTarget();
+         target.IndexedDBAgent.requestData.invoke(requestArguments, processData);
+     }
+ 
+@@ -147,8 +152,11 @@ WI.IndexedDBManager = class IndexedDBManager extends WI.Object
+         let databaseName = objectStore.parentDatabase.name;
+         let objectStoreName = objectStore.name;
+ 
+-        let target = WI.assumingMainTarget();
+-        target.IndexedDBAgent.clearObjectStore(securityOrigin, databaseName, objectStoreName);
++        let target = this._targetForSecurityOrigin(securityOrigin);
++        if (!target)
++            return;
++
++        return target.IndexedDBAgent.clearObjectStore(securityOrigin, databaseName, objectStoreName);
+     }
+ 
+     // Private
+@@ -169,10 +177,6 @@ WI.IndexedDBManager = class IndexedDBManager extends WI.Object
+         if (!this._enabled)
+             return;
+ 
+-        let target = WI.assumingMainTarget();
+-        if (!target.hasDomain("IndexedDB"))
+-            return;
+-
+         var securityOrigin = frame.securityOrigin;
+ 
+         // Don't show storage if we don't have a security origin (about:blank).
+@@ -182,6 +186,10 @@ WI.IndexedDBManager = class IndexedDBManager extends WI.Object
+         if (this._requestedSecurityOrigins.has(securityOrigin))
+             return;
+ 
++        let target = this._targetForSecurityOrigin(securityOrigin);
++        if (!target || !target.hasDomain("IndexedDB"))
++            return;
++
+         this._requestedSecurityOrigins.add(securityOrigin);
+ 
+         function processDatabaseNames(error, names)
+@@ -236,6 +244,25 @@ WI.IndexedDBManager = class IndexedDBManager extends WI.Object
+         target.IndexedDBAgent.requestDatabaseNames(securityOrigin, processDatabaseNames.bind(this));
+     }
+ 
++    _targetForSecurityOrigin(securityOrigin)
++    {
++        if (!WI.targets.some((target) => target instanceof WI.FrameTarget && target.hasDomain("IndexedDB")))
++            return WI.assumingMainTarget();
++
++        // WI.Frame prefers the main-world context from its own frame target over the page target's, and WebKitLegacy frame targets never attach theirs because they name frames differently from the Page domain.
++        // With no such context yet, wait rather than ask the main target, which cannot reach a frame in another process.
++        for (let frame of WI.networkManager.frames) {
++            if (frame.securityOrigin !== securityOrigin)
++                continue;
++
++            let target = frame.pageExecutionContext?.target;
++            if (target && !target.isProvisional && target.hasDomain("IndexedDB"))
++                return target;
++        }
++
++        return null;
++    }
++
+     _mainResourceDidChange(event)
+     {
+         console.assert(event.target instanceof WI.Frame);
+@@ -250,6 +277,11 @@ WI.IndexedDBManager = class IndexedDBManager extends WI.Object
+ 
+         this._addIndexedDBDatabasesIfNeeded(event.target);
+     }
++
++    _framePageExecutionContextChanged(event)
++    {
++        this._addIndexedDBDatabasesIfNeeded(event.target);
++    }
+ };
+ 
+ WI.IndexedDBManager.Event = {
+diff --git a/Source/WebInspectorUI/UserInterface/Views/IndexedDatabaseHostTreeElement.js b/Source/WebInspectorUI/UserInterface/Views/IndexedDatabaseHostTreeElement.js
+index ccee2d51e5125..46a697295cae5 100644
+--- a/Source/WebInspectorUI/UserInterface/Views/IndexedDatabaseHostTreeElement.js
++++ b/Source/WebInspectorUI/UserInterface/Views/IndexedDatabaseHostTreeElement.js
+@@ -31,6 +31,9 @@ WI.IndexedDatabaseHostTreeElement = class IndexedDatabaseHostTreeElement extends
+ 
+         this._host = host;
+ 
++        // StorageTreeElement's constructor set the title from `name` before `_host` existed.
++        this.mainTitle = this.name;
++
+         this.hasChildren = true;
+         this.expanded = true;
+     }

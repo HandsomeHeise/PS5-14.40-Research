@@ -1,0 +1,184 @@
+2026-12-07	[JSC] getInternalProperties() can dereference a freed FinalizationRegistry unregister token	3f093d708d1e
+2026-11-12	[WPE] The mock display unrefs its buffer formats builder twice	2c82fb230ac8
+2026-10-30	[JSC] IRO's ArithAbs transform can pin freed range bound proofs	41a3299b7049
+2026-11-07	[GTK] TestWebKitAccessibility leaves a children-changed:remove listener registered	c687aa620f77
+2026-10-02	REGRESSION(322468@main): Use-after-free crash in `WorkerGlobalScope::~WorkerGlobalScope()` on worker thre	7f9fac44d19a
+2026-11-13	[WebCore] use-after-free of m_keypressCommands in Editor::setComposition	7947a7430c52
+2026-09-18	Use-after-free in CanvasRenderingContext2DBase::beginLayer via realizeSavesLoop early exit	e0558372aafc
+2026-12-07	Data race in ResizeObserver::isReachableFromOpaqueRoots results in use-after-free of a Node	90afb9b2b2be
+2026-11-02	Use-after-free of Node due to document's referencingNodeCount getting out of sync	dceaa3d0f39b
+2026-12-09	rdar://187829529 ([CheerSecurityFizzC] [sharingd] SFProcessCanShareURL fails open and caches verdicts und	31b710a896c2
+2026-11-17	REGRESSION(323720@main): Heap use-after-free in RenderMenuList::updateOptionsWidth() with text-transform	265863121458
+2026-09-22	[JHBuild] Update libsoup to 3.6.6	a6ee1c03a1ec
+2026-10-30	Use-after-free read in Buffer::takeSlowIndexValidationPath — priorData Vector freed while noCopy blit sou	9d1ae07a9d87
+2026-10-28	use-after-free in Document::invalidateNodeListAndCollectionCaches: ~CachedLiveNodeList gates deregistrati	ebc83b856809
+2026-10-29	Heap-use-after-free in RemoteImageDecoderAVF::m_frameImages	00e36a20a237
+2026-11-12	Convert security-relevant debug assertions to ASSERT_WITH_SECURITY_IMPLICATION	31fdaeb27daf
+2026-11-30	AudioWorkletMessagingProxy freed before its worklet thread finishes, racing in-flight module loads	f654fba8e2d1
+2026-10-29	Use-after-free when recreating option::checkmark drops an anonymous block	15e7145a56c3
+2026-12-02	Suppress RetainPtrCtorAdoptChecker false positives in Source/WebKit ahead of ARC	c9b9631ae1e6
+2026-12-08	[WebGPU] Fix heap-use-after-free in ShaderModule::stageInTypesForEntryPoint after AST eviction	0403ac1da817
+2026-08-22	use-after-free of AudioParam via cross-thread non-atomic ref/deref in AudioNodeOutput::disconnectAllParam	3e5b31e00635
+2026-09-11	PlatformSpeechSynthesizerClient should prevent use-after-free via weak back-reference to client	fb20d4d63ba2
+2026-11-12	[WPE] WPEDisplayWayland terminates its EGL display after disconnecting from Wayland	2fbc5b5f4b86
+2026-11-02	Use after free of DocumentFragment through m_shadowIncludingRoot	165954b49afa
+2026-10-28	Use-after-free of ScriptExecutionContext in trustedTypeCompliantString via SVGAnimatedString::setBaseVal	8efa54fcaaa3
+2026-11-13	Use-after-free in CSSSegmentedFontFace::fontRanges	425cd4e565e2
+2026-12-03	[iOS] Heap UAF in WebPageProxy::attachmentForIdentifier from NSItemProvider loadHandler	54b2227e34a4
+2026-11-26	REGRESSION(324621@main): Use-after-free in PacedMediaSamplesDecoder::pump() when querying the current tim	40dd4b7efde0
+2026-07-02	Fix Cross-thread use-after-free in RemoteScrollingTree::m_progressBasedTimelineRegistry	6a97574d77c8
+2026-08-23	Heap-use-after-free of RemoteLayerTreeEventDispatcher's RunLoop::Timer on the scrolling thread	2df698f59386
+2026-10-29	Use-after-free in SQLiteIDBBackingStore::unregisterCursor in the Networking process	502ae040957a
+2026-09-02	[WebCore] use-after-free in ShareDataReader::didFinishLoading: cancel() called on freed this after comple	0bcd5c84c365
+2026-11-01	Use-after-free in CSSFontSelector::opportunisticallyStartFontDataURLLoading	580f62d6a857
+2026-08-25	Use-after-free of ScriptExecutionContext in trustedTypeCompliantString	5549b3663c5d
+2026-09-18	heap-use-after-free in Style::commitRelations via MatchResultCache	f457aa2ebeca
+2026-07-03	Use-after-free in CSSFontFace::setStatus via CSSFontFace::load	5aedb82710ba
+2026-11-11	Make ScrollingStateTree always heap allocated	5d2e79c18f54
+2026-07-03	Use-after-free in LocalFrameView::scrollToAnchorFragment via NavigateEvent:finish	7b7429195b07
+2026-08-26	Race on RemoteVideoDecoderCallbacks::m_timestampToDuration leads to use-after-free	9ba6cb68fcfb
+2026-10-30	Use-after-free in Node::shadowIncludingRoot due to ShadowRoot::m_shadowIncludingRoot	5fd28e001b4c
+2026-10-29	Use-after-free in -[WebCLLocationManager locationManagerDidChangeAuthorization:]	e67f3f9cbee1
+2026-07-15	REGRESSION(316617@main): Use-after-free in IPC::Connection::SyncMessageState::~SyncMessageState()	89d4e73db353
+2026-07-02	Use-after-free in FocusController::findAndFocusElementInDocumentOrder	87fedd82a165
+2026-07-01	Safari & Chrome for iOS: Use-after-free in WebKit libwebrtc `RtpTransceiver` codec state reachable via `R	a14d1c073113
+2026-12-02	Cross-thread use-after-free of AudioWorkletMessagingProxy in AudioWorkletGlobalScope::registerProcessor	03c68c1b8b88
+2026-10-28	Use-after-free of WKTextInteractionWrapper in -[WKContentView _updateChangedSelection:]	6be796a96cb2
+2026-09-14	AX: Fix use-after-free of accessibilityRootObjectWrapper	430a7b5b2f21
+2026-08-12	[WebCore] Use-after-free in `DataListButtonElement::defaultEventHandler`	be0872059370
+2026-10-15	Cherry-pick 3cbf2f5adfe0. rdar://184747619	49740e93394a
+2026-08-23	Use-after-free in MediaElementAudioSourceNode::provideInput when iframe is detached	55d9d9007f54
+2026-10-28	Use-after-free of WorkerOrWorkletThread during worker thread startup	f3d9af496ceb
+2026-07-30	PGM allocator reads uninitialized free_status, misclassifying live-allocation OOB as UAF	e388877954d1
+2026-07-03	[WebKit] Cross-thread use-after-free in RemoteSampleBufferDisplayLayer via off-main layerErrorDidChange()	d4b40e10edf7
+2026-08-05	[WGSL] Use std::forward() in allocateAbstractType() to avoid use-after-move of lvalue arguments	19c01c1ab93e
+2026-08-24	[WebCore] Use-after-free in ImageLoader::dispatchPendingLoadEvent / dispatchPendingErrorEvent	d40f4efab0e0
+2026-11-18	Drop Style::ComputedStyle's CheckedPtrDeleteCheckException	54faa81ff2aa
+2026-07-17	[AppKit Gestures] Fix incorrect logic in `PositionInformationManager::invokeAndRemovePendingHandlers` tha	94c5f976f855
+2026-08-22	[IFC] Do not leave stale display content when partial merge fails in InlineContentBuilder	884e3169771b
+2026-10-28	GC-thread use-after-free in root(CSSRule*): the parent-pointer walk races rule teardown	34f6384e3768
+2026-07-03	Data race in JSStyleSheet::visitAdditionalChildren during GC leading to use-after-free	b1a42efa6ce0
+2026-11-01	UAF: Data race in IntersectionObserver::isReachableFromOpaqueRoots - GC helper reads main-thread-freed We	9d19688299fd
+2026-09-02	[threaded-animations] cross-thread UAF in UIProcess via unguarded static TinyLRUCache in AcceleratedEffec	7224709bf074
+2026-07-02	[WebXR] Use-after-free of WebXRSystem in callbacks re-posted from ensureImmersiveXRDeviceIsSelected	2b68a6816f17
+2026-07-01	[WebKit] Use-after-free in ServiceWorkerDownloadTask via stale FunctionDispatcherQueue after second Estab	a3c2559f0df0
+2026-07-27	[Web Inspector] InspectorAuditResourcesObject::getResources() is O(n²) due to linear reverse lookup	5f7ab40afc2d
+2026-09-11	Hold AudioHardwareListener client weakly and stop caching listener proxies across clients	d147fe73cf32
+2026-07-02	Heap use-after-free of XSLStyleSheet::m_stylesheetDoc after libxslt frees imported doc on compile failure	a8459d453b2b
+2026-10-14	[IFC] Don't keep removed layout boxes alive in InlineDamage	29bf4c712904
+2026-07-02	[WebCore] Store WaveShaperProcessor curve as Vector<float> to avoid cross-thread RefCounted race	8912cf5b00c4
+2026-08-14	[css-conditional-5] @container style queries on pseudo-element's host element uses old style data	bd7ffafffdad
+2026-07-22	Copy fonts when transferring a display list between RemoteRenderingBackends	ad056c8f5088
+2026-08-26	Update ANGLE to 2026-07-13 (ef84704aca0595b7e3c5b165efc4de81bfaa83d5)	296586e1c910
+2026-11-20	Promote ASSERT_WITH_SECURITY_IMPLICATION to RELEASE_ASSERT outside of hot code paths	5f4d858d049a
+2026-09-10	Update ANGLE to 2026-08-24 (9d57491334bdd2979bb7769f3ee9c4075d37465e)	9ad4e792e0c0
+2026-07-02	Assert RunLoop::Timer is stopped and destroyed on its own run loop's thread	f53d1f284bc2
+2026-07-28	Update Skia to 2026-07-06 (e5f9ed19954384bf70572897fee33c9d002db449)	79852b32c8fa
+2026-07-23	[JSC] Add OOB mode to `StringCharCodeAt` node in DFG/FTL	89be2da97f72
+2026-12-07	Throw for an out-of-bounds typed array iterator	cf0131937f6c
+2026-10-30	WebGPU: drawIndexed with uint16 strip restart indices draws nothing	d8dacc2f6a3e
+2026-11-06	Refactoring: rename Options::useSharedArrayBuffer to Options::alwaysUseSharedArrayBuffer.	9e3f76240a0e
+2026-12-08	[WebGPU] Validate external image crop bounds against intrinsic dimensions in copyExternalImageToTexture	d423774183ad
+2026-08-24	[ANGLE] drawElements*BaseVertex* does not check baseVertex against the vertex buffer size	bb5740819e68
+2026-11-26	[CMake] UBSan builds lack the local-bounds check that Xcode UBSan builds enable	f6f167275a26
+2026-11-10	Unvalidated MeshDescriptor bufferStride in RemoteMesh::Update drives out-of-bounds AGX vertex-fetch read 	65318492a988
+2026-10-30	declaration-order __ArrayLength slot assignment in WGSL auto-layout — swapped bounds clamps give out-of-b	a2572eeade57
+2026-08-25	AudioBufferSourceNode renders only silence for an out-of-bounds start() offset with a negative playbackRa	268a25f376b1
+2026-09-13	[JSC] Extract `CheckInBounds` from `StringAt` and `StringCodePointAt`	5d1761dffb00
+2026-08-31	Expect INVALID_VALUE for out-of-bounds compressed texture dimensions	76c4d0480857
+2026-07-05	[JSC] `TypedArray.from()` spuriously throws when `mapFn` detaches or shrinks	8f27e23da3f5
+2026-09-04	CanvasNoiseInjection misclassifies the bottom-left pixel due to an off-by-one in the bottom-row check	3c0232a5d33e
+2026-10-10	[JSC] Remove redundant work from FTL object and array access lowering	7fbbbd1f450b
+2026-08-26	Unreviewed, reverting 319923@main (3ce67ec0a31b) and 319878@main (dfe0d84a7b23)	7072dd3fab15
+2026-11-05	XPath sorting asserts on node-sets with nodes from different trees	5f78a99c5312
+2026-12-05	[JSC] Access struct fields and array elements inline in IPInt	06f5b98242eb
+2026-08-12	Update fast/canvas/webgl/bufferData-offset-length.html	080b3f4b8fa9
+2026-10-30	[WebDriver BiDi] input.performActions: dispatch mouse pointer actions	dcff9aa18012
+2026-11-30	ANGLE: A vertex attribute offset past the end of its buffer loses the WebGPU backend's commands	f01ca994d5c8
+2026-09-12	CertificateInfo::containsNonRootSHA1SignedCertificate() bounds the certificate chain loop with a count fr	560f0ec35828
+2026-09-02	Out-of-bounds read in -[RTCVideoEncoderH265/H264 frameWasEncoded:] — AppendData uses total CMBlockBuffer 	141ea152cf21
+2026-11-03	[ANGLE] Metal backend: Fix OOB vertex fetch for converted attributes in syncDirtyAttrib	a3cf2c805954
+2026-09-09	[ANGLE] Re-enable PoolAllocator under AddressSanitizer	8a3192a38590
+2026-07-30	Enable WebAssembly Memory64 feature flag	0d0080ea539d
+2026-10-29	WebGPU executeBundles batched indirect-draw reuse skips buffer revalidation registration, leading to an o	45270f22449a
+2026-08-20	Out-of-bounds read in BMP RLE24 absolute-mode decoding	e269e1967d8d
+2026-07-27	Out-of-bounds read in CtapHidDriver when a CTAPHID_INIT response is too short	808e77190fcf
+2026-11-13	[WebCore] Out-of-bounds write in CSSStyleSheet::insertRule — replaceSync fast path mutates shared style s	5f6a8982832b
+2026-09-19	CDMInstanceSessionFairPlayStreamingAVFObjC::didProvideRenewingRequest() dereferences empty keyIDs vector	57fe70249734
+2026-10-16	[JSC] Add fast path for spreading `TypedArray`	d158e058d143
+2026-07-27	WebKitTestRunner: Fix out-of-bounds read in iOS PlatformWebView::keyWindow()	d6603cdc9534
+2026-10-22	Avoid out-of-bounds read in isPlayReadySanitizedInitializationData	b6f26e020fae
+2026-08-20	Out-of-bounds write in PNGImageDecoder::frameComplete() ICC transform	5b391e6d3b14
+2026-10-19	Grid with a subgrid whose item has an aspect-ratio and a percentage height crashes in Grid::gridItemArea(	354fb3b075c4
+2026-12-08	[JSC] Restore scope register on entry to synthesized finally blocks	6478b4dd97bd
+2026-08-12	Out-of-bounds read in OpenType vertical GSUB coverage range fill	2196077a54c4
+2026-07-13	WTFReportBacktraceWithStackDepth may print uninitialized stack frames when the captured stack is shallowe	340be14e8459
+2026-07-12	Off-by-one out-of-bounds read in KanjiCode::judge()	94ff9f23ee9c
+2026-07-20	Fix out-of-bounds buffer index in userVisibleURL when probing for xn--	e08a16763c94
+2026-11-16	[WebDriver BiDi] input.performActions: support element origins	eb4ff6cb85d2
+2026-11-03	[line-clamp] Share the text truncation of content and the block ellipsis	f91ce22de428
+2026-07-03	Out-of-bounds read in InspectorAnimationAgent when parsedKeyframes is shorter than blendingKeyframes	122493b27e92
+2026-08-26	[WebRTC] Out-of-bounds write in copyVideoFrameBuffer for odd-width I420/I010 frames	dfe0d84a7b23
+2026-07-30	Out-of-bounds read in WebM MIME sniffer at the 0x42 0x82 DocType check	ef325e63cb21
+2026-07-29	AdaptiveStringSearcher good-suffix shift table is one element too small	5590f2e70615
+2026-08-27	[WebRTC] Out-of-bounds write in copyVideoFrameBuffer for odd-width I420/I010 frames	c18f11b0d1e9
+2026-08-04	Harden Biquad and DirectConvolver by routing Accelerate DSP calls through span-based VectorMath helpers	4f825db16c72
+2026-10-13	MallocSpan crash in GPUQueue::copyExternalImageToTexture	9197450e126a
+2026-07-02	[WebGPU] Per-buffer m_mustTakeSlowIndexValidationPath cleared between command buffers leads to GPU OOB ve	cf0a14a0f239
+2026-08-23	AudioBufferSourceNode ignores the start() offset for a negative playbackRate	52e6da77b135
+2026-08-24	AudioBufferSourceNode does not clamp out-of-range loopStart/loopEnd	c2c8b0cb3b0d
+2026-07-02	[WebGPU] PipelineLayout::makeInvalid leaves m_bindGroupLayouts engaged, causing GPU OOB	97e8c4b43c17
+2026-09-23	Update ANGLE to 2026-09-14 (3c00aca547d853c37abe1980d989b6c73f15da8d)	bbbbf05fd58e
+2026-10-01	Remove fast/canvas/webgl tests that are redundant with the imported WebGL CTS.	65eb3d356f46
+2026-08-06	Remove remaining SVGPathElement's SVGPathSegList members	b39e5174fda9
+2026-11-30	Web Inspector: automatically `release` dangling `WI.RemoteObject`	87cff774aa28
+2026-11-13	Mark hash table iterators with WTF_VIEW_TYPE	742f3f341e74
+2026-11-11	Drop CheckedPtrDeleteCheckException from LocalFrameViewLayoutContext	2e06a99c0ae5
+2026-10-06	[Navigation API] Unskip navigate-event/dangling-navigate-event-after-bfcache-restore.html	5e73037dfb66
+2026-12-04	Synchronize WPT html/browsers	02ac68b28449
+2026-11-11	Drop CheckedPtrDeleteCheckException from RegionContext	0db8b96f61ad
+2026-11-16	Make package-root build a working root for MacOS	384fc79cc784
+2026-11-02	[JSC] Clear the sort scratch when ArraySortCompact bails to the generic sort	0b8e3e25d81a
+2026-10-20	[WPE] DisplayVBlankMonitorWPE releases a screen sync observer reference it does not own	728a05aab0e4
+2026-11-21	REGRESSION(326740@main): ARM64 builds with Clang < 22 fail with -Wdangling errors	6ee5403ca642
+2026-11-15	Heap allocate TreeResolutionState and drop its CheckedPtrDeleteCheckException	43aebfb756d0
+2026-11-19	REGRESSION (323010@main): [WebKitTestRunner] InjectedBundlePage::notifyDone() can use a freed top loading	f9e65d1eda83
+2026-10-29	RuleSet::m_pageRules must own its StyleRulePage rules	1b03d891f40e
+2026-09-02	[CoreIPC][GPUP] UserMediaCaptureManagerProxySourceProxy can leave a dangling VideoFrameObserver* in Realt	b7324636a862
+2026-11-20	[JSC] Fix Heap's bookkeeping of whether the mutator had access since the last stop	dda59b87b20c
+2026-10-13	GraphicsContext::hasBlurredDropShadow()/hasDropShadow() make redundant copies of the drop shadow	4955ef671c0b
+2026-10-28	[JSC] FinalizationRegistry keeps a dangling unregister-token key after the token is collected	838aedbe7975
+2026-08-01	[armv7] Remove ARMv7 JIT support	857bd4334690
+2026-09-29	REGRESSION(321892@main): Crash under WebDragClient::willPerformDragDestinationAction() in editing/pastebo	8eb0e6711946
+2026-11-24	Use CheckedPtr for Node::m_renderer	f1f34f873289
+2026-09-29	document.activeElement should return the document element for bodyless documents (SVG/XML)	e73be17fcf29
+2026-09-01	[CSP] Nonce-based CSP is bypassed by dangling markup placed before a nonced <link>	62a36ef359de
+2026-09-24	WebGPU: Do not store WGPUTextureViewDescriptor in TextureView	20f33eee8ec5
+2026-10-02	REGRESSION(308123@main, 309052@main, 309542@main): [GTK] Dropped markup and URI lists are decoded as Lati	f8e87320355d
+2026-09-24	WebGPU: Do not store WGPURenderBundleEncoderDescriptor in RenderBundleEncoder and RenderBundle	2b37cc8a5a13
+2026-08-27	:target should keep matching a target element that is removed and reinserted	cec9d207c1b7
+2026-09-24	WebGPU: Do not store WGPURenderPipelineDescriptor in RenderPipeline	e9c7ae85d4e6
+2026-10-14	Update ANGLE to 2026-10-05 (628f3fa5003d5b80a9ba64a850882d9d244bd020)	197262d44fb9
+2026-11-17	Make StringImpl's lazily-set hash and flags thread safe	28caca02d3c4
+2026-10-03	[Safer CPP] WebKitLegacy geolocation and notification clients lose access to their WebView during -[WebVi	86165926688e
+2026-11-24	Reduce WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN/END usage in Cocoa-built code and fix leaking diagnostic pragm	3d3cd6fd0095
+2026-09-17	Crash under configureForAdvancedPrivacyProtections() due to thread safety issue	f83706791bcf
+2026-07-02	Data race on MIMETypeCache::m_cachedResults / m_supportedTypes in MIMETypeCache::canDecodeType	576ee4a20b0e
+2026-08-17	Keep observed nodes alive across MutationObserver delivery	9c6099bea06b
+2026-07-06	SVGProperty::contextElement after stopAnimation drops m_animVal without detach()	eb617fc2899a
+2026-11-29	[Swift] Import WTF::StringView as a non-escapable view	84a5fb8f4815
+2026-10-29	Update ANGLE to 2026-10-19 (7abdbaea4606df5a38081a511d5a0763609ba889)	b443e00ee70a
+2026-09-15	Number input does not fire a beforeinput event when stepped via arrow keys or spin buttons	bdc3067a395f
+2026-12-07	[RefPtr<StringImpl>] Add more StringImpl-based string API to WTF in preparation for migrating off of Stri	355a500c46c0
+2026-09-25	WebGPU: Do not store WGPULimits in HardwareCapabilities	b3681a763b92
+2026-09-24	WebGPU: Do not store WGPU*BindingLayout structs in BindGroupLayout::Entry	04ec766364a1
+2026-11-12	Decode audio in the content process in AudioVideoRendererRemote	5f3e77a0b718
+2026-09-13	[SVG2] Implement the path attribute on <textPath>	d9714228c9f8
+2026-09-28	WebGPU: Do not store WGPURenderPassDescriptor in RenderPassEncoder	ad94584f0907
+2026-12-09	ANGLE: Metal: robust-init clears after an invalidate are lost when a pbuffer or EGLImage target is reboun	3884cd2499c9
+2026-09-02	De-flake some ITP test cases	a01d26f0ddb2
+2026-07-06	ANGLE: Metal: Dangling mOcclusionQuery pointer if visibility buffer allocation fails	9d2cc8c9895d
+2026-07-02	[JSC] DeferredWorkTimer should vend Weak references to Tickets	15c117a5444a
+2026-09-17	pgo-profile should discover optional frameworks from the profile directory.	d6220166ee32
+2026-07-03	[WebCore] Unconditionally pin AudioBuffer data in AudioBufferSourceNode::setBufferForBindings	a7e4fdb95450
+2026-07-23	Update Skia to 2026-06-18 (741e480402db12ca9c9baf068d21991749b9964a)	3245b6b83673

@@ -1,0 +1,104 @@
+From 8959b074f639316da1e7db8059dbe34f9b34039d Mon Sep 17 00:00:00 2001
+From: Ronan Turner <ronan_turner@apple.com>
+Date: Wed, 4 Nov 2026 12:25:06 -0800
+Subject: [PATCH] Do not swap Enhanced Security states for same-document
+ navigations https://bugs.webkit.org/show_bug.cgi?id=329136 rdar://191208475
+
+Reviewed by Ryan Reno.
+
+In certain cases a same-document, fragment-only navigation could cause
+the Enhanced Security state to change and a page reload to be triggered.
+
+We now check if the navigation being considered is a fragment-only
+change and ignore this for the purposes of Enhanced Security if so.
+
+Whilst a fragment test existed already that performed a script based
+navigation this did not appear to catch the issue. An additional
+regression test has been added that performs a client based navigation
+which does properly fail without the fix.
+
+Test: Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurityPolicies.mm
+
+* Source/WebKit/UIProcess/WebPageProxy.cpp:
+(WebKit::WebPageProxy::receivedNavigationActionPolicyDecision):
+* Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurityPolicies.mm:
+(runHttpClientFragmentLoad):
+
+Canonical link: https://commits.webkit.org/325769@main
+---
+ Source/WebKit/UIProcess/WebPageProxy.cpp      | 13 ++++++-
+ .../WKWebView/EnhancedSecurityPolicies.mm     | 37 +++++++++++++++++++
+ 2 files changed, 49 insertions(+), 1 deletion(-)
+
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
+index a676425a28657..cc3367433a1f1 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.cpp
++++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
+@@ -6432,7 +6432,18 @@ void WebPageProxy::receivedNavigationActionPolicyDecision(WebProcessProxy& proce
+     navigation.setUnpartitionedStorageSite(unpartitionedStorageSiteForNavigation(frame, navigation.currentRequest().url()));
+ 
+     Ref browsingContextGroup = browsingContextGroupForNavigation(frame, navigation, websiteDataStore, processSwapRequestedByClient);
+-    if (frame.isMainFrame() && shouldUseEnhancedSecurityHeuristics(preferences))
++
++    bool isFragmentOnlyMainFrameNavigation = [&] {
++        if (!frame.isMainFrame())
++            return false;
++        auto& lastNavigationAction = navigation.lastNavigationAction();
++        if (lastNavigationAction && lastNavigationAction->navigationType == WebCore::NavigationType::BackForward)
++            return false;
++        auto& requestURL = navigation.currentRequest().url();
++        return requestURL.hasFragmentIdentifier() && equalIgnoringFragmentIdentifier(requestURL, frame.url());
++    }();
++
++    if (frame.isMainFrame() && shouldUseEnhancedSecurityHeuristics(preferences) && !isFragmentOnlyMainFrameNavigation)
+         internals().enhancedSecurityTracker.trackNavigation(navigation, hasOpenedPage(), internals().pageLoadState.httpFallbackInProgress());
+ 
+     auto enhancedSecurity = securityRestrictionsSourceFrame ? securityRestrictionsSourceFrame->process().enhancedSecurity() : currentEnhancedSecurityState(websitePolicies.get());
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurityPolicies.mm b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurityPolicies.mm
+index af8593e5619ad..31767c3dc489a 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurityPolicies.mm
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurityPolicies.mm
+@@ -353,6 +353,43 @@ HTTPServer plaintextServer({
+ }
+ TEST_WITH_AND_WITHOUT_SITE_ISOLATION(HttpFragmentNavigation)
+ 
++static void runHttpClientFragmentLoad(bool useSiteIsolation)
++{
++    auto pageBody = "<script>"
++        "alert('insecure-page');"
++        "window.onhashchange = () => alert('after-fragment-navigation');"
++        "</script>"_s;
++
++    HTTPServer plaintextServer({
++        { "http://insecure.example.internal/"_s, { pageBody } },
++        { "http://insecure.example.internal/#fragment"_s, { pageBody } },
++    });
++
++    auto webView = enhancedSecurityTestConfiguration(&plaintextServer, nullptr, useSiteIsolation);
++
++    loadRequestAndCheckEnhancedSecurityAlerts(webView, @"http://insecure.example.internal/", {
++        { "insecure-page"_s, ExpectedEnhancedSecurity::Enabled }
++    });
++
++    [webView objectByEvaluatingJavaScript:@"window.reloadMarker = 'alive'"];
++    pid_t pidBefore = [webView _webProcessIdentifier];
++
++    loadRequestAndCheckEnhancedSecurityAlerts(webView, @"http://insecure.example.internal/#fragment", {
++        { "after-fragment-navigation"_s, ExpectedEnhancedSecurity::Enabled }
++    });
++
++    // We need to allow a moment for the reload to happen, if it is going to.
++    TestWebKitAPI::Util::runFor(0.5_s);
++
++    EXPECT_WK_STREQ([webView URL].absoluteString, @"http://insecure.example.internal/#fragment");
++    EXPECT_WK_STREQ([webView stringByEvaluatingJavaScript:@"window.reloadMarker || 'reloaded'"], "alive");
++
++    EXPECT_EQ([webView _provisionalWebProcessIdentifier], 0);
++    EXPECT_EQ(pidBefore, [webView _webProcessIdentifier]);
++    EXPECT_EQ(plaintextServer.totalRequests(), 1u);
++}
++TEST_WITH_AND_WITHOUT_SITE_ISOLATION(HttpClientFragmentLoad)
++
+ static void runHttpLoadWithCOOP(bool useSiteIsolation)
+ {
+     HTTPServer plaintextServer({

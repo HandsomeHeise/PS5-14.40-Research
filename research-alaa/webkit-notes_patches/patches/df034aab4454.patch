@@ -1,0 +1,57 @@
+From df034aab4454c55d0a0993a483b76ada1b6bc487 Mon Sep 17 00:00:00 2001
+From: Ryosuke Niwa <rniwa@webkit.org>
+Date: Wed, 7 Oct 2026 11:41:35 -0700
+Subject: [PATCH] [Site Isolation]
+ http/tests/security/strip-referrer-to-origin-for-third-party-redirects-in-private-mode.html
+ times out https://bugs.webkit.org/show_bug.cgi?id=326679
+
+Reviewed by Alex Christensen.
+
+The test times out because WebKitTestRunner's InjectedBundlePage keeps waiting on a frame whose
+provisional load has moved to another process. The iframe first loads a same-site URL, so its
+provisional load starts in the main frame's process and becomes m_topLoadingFrame. The server then
+redirects to a cross-site URL, and the load continues in another process. In that case, FrameLoader
+does not dispatch didFailProvisionalLoad in the original process, and didFinishLoad is dispatched in
+the new process, so m_topLoadingFrame is never cleared. notifyDone() therefore always returns early.
+
+Fixed the bug by clearing m_topLoadingFrame in notifyDone() once the frame is no longer loading in
+this process. At that point the frame's state is either FrameState::Complete or it has become
+a RemoteFrame; both are reported as kWKFrameLoadStateFinished.
+
+* LayoutTests/platform/ios-site-isolation/TestExpectations:
+* Tools/WebKitTestRunner/InjectedBundle/InjectedBundlePage.cpp:
+(WTR::InjectedBundlePage::notifyDone):
+
+Canonical link: https://commits.webkit.org/323010@main
+---
+ LayoutTests/platform/ios-site-isolation/TestExpectations     | 1 -
+ Tools/WebKitTestRunner/InjectedBundle/InjectedBundlePage.cpp | 4 ++++
+ 2 files changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/LayoutTests/platform/ios-site-isolation/TestExpectations b/LayoutTests/platform/ios-site-isolation/TestExpectations
+index b649b9a05cf31..eb458c090dfe6 100644
+--- a/LayoutTests/platform/ios-site-isolation/TestExpectations
++++ b/LayoutTests/platform/ios-site-isolation/TestExpectations
+@@ -11,7 +11,6 @@ imported/w3c/web-platform-tests/content-security-policy/inheritance/history.sub.
+ http/tests/resourceLoadStatistics/add-blocking-to-redirect.html [ Timeout ]
+ http/tests/resourceLoadStatistics/strip-referrer-to-origin-for-third-party-redirects.html [ Timeout ]
+ http/tests/resourceLoadStatistics/strip-referrer-to-origin-for-third-party-requests.html [ Timeout ]
+-http/tests/security/strip-referrer-to-origin-for-third-party-redirects-in-private-mode.html [ Timeout ]
+ http/tests/workers/service/resultingClientId.https.html [ Timeout ]
+ platform/ios/ios/plugin/youtube-flash-plugin-iframe.html [ Timeout ]
+ http/tests/navigation/cross-site-iframe-nav-with-bfcache.html [ Timeout ]
+diff --git a/Tools/WebKitTestRunner/InjectedBundle/InjectedBundlePage.cpp b/Tools/WebKitTestRunner/InjectedBundle/InjectedBundlePage.cpp
+index f41220f769ab4..92c9d26d9bf21 100644
+--- a/Tools/WebKitTestRunner/InjectedBundle/InjectedBundlePage.cpp
++++ b/Tools/WebKitTestRunner/InjectedBundle/InjectedBundlePage.cpp
+@@ -1130,6 +1130,10 @@ void InjectedBundlePage::frameDidChangeLocation(WKBundleFrameRef frame)
+ 
+ void InjectedBundlePage::notifyDone()
+ {
++    // With site isolation, a provisional load that continues in another process (e.g. after a cross-site redirect)
++    // never gets didFinishLoad or didFailProvisionalLoad in this process, so stop waiting once the frame is no longer loading here.
++    if (m_topLoadingFrame && WKBundleFrameGetFrameLoadState(m_topLoadingFrame) == kWKFrameLoadStateFinished)
++        setTopLoadingFrame(nullptr);
+     if (m_topLoadingFrame)
+         return;
+     forceImmediateCompletion();

@@ -1,0 +1,1094 @@
+From 3dd73bf9b530d9af244c55d824e7008c83032678 Mon Sep 17 00:00:00 2001
+From: Devin Rousso <hi@devinrousso.com>
+Date: Wed, 18 Nov 2026 16:10:14 -0800
+Subject: [PATCH] Web Inspector: fix some incorrect `MessageSource`
+ https://bugs.webkit.org/show_bug.cgi?id=332239
+
+Reviewed by Marcos Caceres and Timothy Hatcher.
+
+A wide variety of Web Inspector Console messages are incorrectly reported as JavaScript errors or some other unrelated `MessageSource`.
+
+Use a more accurate `MessageSource`, notably to distinguish security policy failures from other load failures.
+
+Canonical link: https://commits.webkit.org/327234@main
+---
+ .../Modules/applepay/ApplePaySession.cpp       |  2 +-
+ .../WebCore/Modules/beacon/NavigatorBeacon.cpp |  3 ++-
+ .../WebCore/Modules/cache/DOMCacheEngine.cpp   |  2 +-
+ .../WebCore/Modules/cache/DOMCacheStorage.cpp  |  2 +-
+ .../MediaKeySystemController.cpp               |  2 +-
+ .../Modules/mediasource/MediaSource.cpp        |  2 +-
+ .../Modules/mediastream/MediaStreamTrack.cpp   |  4 ++--
+ .../Modules/mediastream/RTCDataChannel.cpp     |  6 +++---
+ .../mediastream/UserMediaController.cpp        |  6 +++---
+ .../Modules/mediastream/UserMediaRequest.cpp   |  2 +-
+ .../Modules/model-element/HTMLModelElement.cpp |  2 +-
+ .../model-element/SpatialPortalController.cpp  |  2 +-
+ .../WebCore/Modules/webaudio/IIRFilterNode.cpp |  2 +-
+ .../Modules/webaudio/OfflineAudioContext.cpp   |  2 +-
+ .../webcodecs/WebCodecsAudioEncoder.cpp        |  2 +-
+ .../webcodecs/WebCodecsVideoEncoder.cpp        |  2 +-
+ .../Modules/webcodecs/WebCodecsVideoFrame.cpp  |  2 +-
+ .../WebCore/Modules/websockets/WebSocket.cpp   |  2 +-
+ .../bindings/js/JSDOMBindingSecurity.cpp       |  2 +-
+ Source/WebCore/css/StyleMedia.cpp              |  2 +-
+ Source/WebCore/dom/DeviceMotionEvent.cpp       |  2 +-
+ Source/WebCore/dom/DeviceOrientationEvent.cpp  |  2 +-
+ Source/WebCore/dom/Document.cpp                | 12 ++++++------
+ Source/WebCore/dom/LoadableClassicScript.cpp   |  2 +-
+ .../WebCore/dom/LoadableSpeculationRules.cpp   |  4 ++--
+ Source/WebCore/dom/ScriptExecutionContext.cpp  |  2 +-
+ Source/WebCore/html/CanvasBase.cpp             |  2 +-
+ Source/WebCore/html/FileInputType.cpp          |  2 +-
+ Source/WebCore/html/HTMLAnchorElement.cpp      | 18 +++++++++---------
+ Source/WebCore/html/HTMLIFrameElement.cpp      |  2 +-
+ Source/WebCore/html/HTMLSelectElement.cpp      |  2 +-
+ Source/WebCore/html/PermissionsPolicy.cpp      |  2 +-
+ Source/WebCore/html/track/TrackBase.cpp        |  2 +-
+ Source/WebCore/loader/FrameLoader.cpp          |  6 +++---
+ Source/WebCore/loader/LinkLoader.cpp           | 16 ++++++++--------
+ Source/WebCore/loader/ThreadableLoader.cpp     |  3 ++-
+ .../loader/cache/CachedResourceLoader.cpp      |  2 +-
+ Source/WebCore/page/Chrome.cpp                 |  2 +-
+ Source/WebCore/page/DOMWindow.cpp              |  6 +++---
+ Source/WebCore/page/DOMWindow.h                |  3 ++-
+ Source/WebCore/page/EventSource.cpp            |  4 ++--
+ Source/WebCore/page/LocalDOMWindow.cpp         | 10 +++++-----
+ Source/WebCore/page/Location.cpp               |  2 +-
+ Source/WebCore/page/Quirks.cpp                 |  4 ++--
+ Source/WebCore/xml/XMLHttpRequest.cpp          |  6 +++---
+ .../UserInterface/Models/ConsoleMessage.js     |  1 +
+ .../UserInterface/Models/IssueMessage.js       |  3 ++-
+ .../NetworkProcess/NetworkResourceLoader.cpp   |  4 ++--
+ .../WebKit/UIProcess/Cocoa/NavigationState.mm  | 10 +++++-----
+ .../WKDigitalCredentialsPicker.mm              |  2 +-
+ .../WebProcess/Network/WebResourceLoader.cpp   |  5 +++--
+ Source/WebKit/WebProcess/WebPage/WebPage.cpp   |  2 +-
+ 52 files changed, 101 insertions(+), 95 deletions(-)
+
+diff --git a/Source/WebCore/Modules/applepay/ApplePaySession.cpp b/Source/WebCore/Modules/applepay/ApplePaySession.cpp
+index f8438a91ab5de..55803d9d5ffa3 100644
+--- a/Source/WebCore/Modules/applepay/ApplePaySession.cpp
++++ b/Source/WebCore/Modules/applepay/ApplePaySession.cpp
+@@ -643,7 +643,7 @@ ExceptionOr<void> ApplePaySession::completeMerchantValidation(JSC::JSGlobalObjec
+     String errorMessage;
+     auto merchantSession = PaymentMerchantSession::fromJS(state, asObject(merchantSessionValue), errorMessage);
+     if (!merchantSession) {
+-        window->printErrorMessage(errorMessage);
++        window->printErrorMessage(errorMessage, MessageSource::PaymentRequest);
+         return Exception { ExceptionCode::InvalidAccessError };
+     }
+ 
+diff --git a/Source/WebCore/Modules/beacon/NavigatorBeacon.cpp b/Source/WebCore/Modules/beacon/NavigatorBeacon.cpp
+index 7b45158852829..8f5e58f1ca372 100644
+--- a/Source/WebCore/Modules/beacon/NavigatorBeacon.cpp
++++ b/Source/WebCore/Modules/beacon/NavigatorBeacon.cpp
+@@ -107,7 +107,8 @@ void NavigatorBeacon::logError(const ResourceError& error)
+             messageMiddle = "."_s;
+     }
+ 
+-    document->addConsoleMessage(MessageSource::Network, MessageLevel::Error, makeString("Beacon API cannot load "_s, error.failingURL().string(), messageMiddle, description));
++    auto source = error.isAccessControl() ? MessageSource::Security : MessageSource::Network;
++    document->addConsoleMessage(source, MessageLevel::Error, makeString("Beacon API cannot load "_s, error.failingURL().string(), messageMiddle, description));
+ }
+ 
+ ExceptionOr<bool> NavigatorBeacon::sendBeacon(Document& document, const String& url, std::optional<FetchBody::Init>&& body)
+diff --git a/Source/WebCore/Modules/cache/DOMCacheEngine.cpp b/Source/WebCore/Modules/cache/DOMCacheEngine.cpp
+index 74d0a4ac4756c..c72f6e5fca683 100644
+--- a/Source/WebCore/Modules/cache/DOMCacheEngine.cpp
++++ b/Source/WebCore/Modules/cache/DOMCacheEngine.cpp
+@@ -65,7 +65,7 @@ Exception convertToExceptionAndLog(ScriptExecutionContext* context, Error error)
+ {
+     auto exception = convertToException(error);
+     if (context)
+-        context->addConsoleMessage(MessageSource::JS, MessageLevel::Error, makeString("Cache API operation failed: "_s, exception.message()));
++        context->addConsoleMessage(MessageSource::Storage, MessageLevel::Error, makeString("Cache API operation failed: "_s, exception.message()));
+     return exception;
+ }
+ 
+diff --git a/Source/WebCore/Modules/cache/DOMCacheStorage.cpp b/Source/WebCore/Modules/cache/DOMCacheStorage.cpp
+index cf212a22cd546..98d625487947b 100644
+--- a/Source/WebCore/Modules/cache/DOMCacheStorage.cpp
++++ b/Source/WebCore/Modules/cache/DOMCacheStorage.cpp
+@@ -228,7 +228,7 @@ static void logConsolePersistencyError(ScriptExecutionContext* context, const St
+     if (!context)
+         return;
+ 
+-    context->addConsoleMessage(MessageSource::JS, MessageLevel::Error, makeString("There was an error making "_s, cacheName, " persistent on the filesystem"_s));
++    context->addConsoleMessage(MessageSource::Storage, MessageLevel::Error, makeString("There was an error making "_s, cacheName, " persistent on the filesystem"_s));
+ }
+ 
+ void DOMCacheStorage::open(const String& name, DOMPromiseDeferred<IDLInterface<DOMCache>>&& promise)
+diff --git a/Source/WebCore/Modules/encryptedmedia/MediaKeySystemController.cpp b/Source/WebCore/Modules/encryptedmedia/MediaKeySystemController.cpp
+index d14d35af41080..29032ff2ecabb 100644
+--- a/Source/WebCore/Modules/encryptedmedia/MediaKeySystemController.cpp
++++ b/Source/WebCore/Modules/encryptedmedia/MediaKeySystemController.cpp
+@@ -59,7 +59,7 @@ void provideMediaKeySystemTo(Page& page, Ref<MediaKeySystemClient>&& client)
+ void MediaKeySystemController::logRequestMediaKeySystemDenial(Document& document)
+ {
+     if (RefPtr window = document.window())
+-        window->printErrorMessage("Not allowed to access MediaKeySystem."_str);
++        window->printErrorMessage("Not allowed to access MediaKeySystem."_str, MessageSource::Security);
+ }
+ 
+ } // namespace WebCore
+diff --git a/Source/WebCore/Modules/mediasource/MediaSource.cpp b/Source/WebCore/Modules/mediasource/MediaSource.cpp
+index 827cea2d9e475..4965dc2e4a8bf 100644
+--- a/Source/WebCore/Modules/mediasource/MediaSource.cpp
++++ b/Source/WebCore/Modules/mediasource/MediaSource.cpp
+@@ -1390,7 +1390,7 @@ void MediaSource::failedToCreateRenderer(RendererType type)
+     ERROR_LOG(LOGIDENTIFIER, type == RendererType::Video ? "video"_s : "audio"_s);
+ 
+     if (RefPtr context = scriptExecutionContext())
+-        context->addConsoleMessage(MessageSource::JS, MessageLevel::Error, makeString("MediaSource "_s, type == RendererType::Video ? "video"_s : "audio"_s, " renderer creation failed."_s));
++        context->addConsoleMessage(MessageSource::MediaSource, MessageLevel::Error, makeString("MediaSource "_s, type == RendererType::Video ? "video"_s : "audio"_s, " renderer creation failed."_s));
+ 
+     ensureWeakOnHTMLMediaElementContext([](auto& mediaElement) {
+         mediaElement.mediaLoadingFailedFatally(MediaPlayer::NetworkState::DecodeError);
+diff --git a/Source/WebCore/Modules/mediastream/MediaStreamTrack.cpp b/Source/WebCore/Modules/mediastream/MediaStreamTrack.cpp
+index c5f84aa6d1f05..0b00b79d4a7e6 100644
+--- a/Source/WebCore/Modules/mediastream/MediaStreamTrack.cpp
++++ b/Source/WebCore/Modules/mediastream/MediaStreamTrack.cpp
+@@ -120,7 +120,7 @@ MediaStreamTrack::~MediaStreamTrack()
+     if (isCaptureTrack() && !ended()) {
+         if (RefPtr context = scriptExecutionContext()) {
+             context->postTask([](auto& context) {
+-                context.addConsoleMessage(MessageSource::JS, MessageLevel::Warning, "A capture MediaStreamTrack was destroyed without having been stopped explicitly"_s);
++                context.addConsoleMessage(MessageSource::Media, MessageLevel::Warning, "A capture MediaStreamTrack was destroyed without having been stopped explicitly"_s);
+             });
+         }
+     }
+@@ -513,7 +513,7 @@ void MediaStreamTrack::trackEnded(MediaStreamTrackPrivate&)
+     ALWAYS_LOG(LOGIDENTIFIER);
+ 
+     if (m_isCaptureTrack && m_private->captureDidFail() && m_readyState != State::Ended)
+-        protect(scriptExecutionContext())->addConsoleMessage(MessageSource::JS, MessageLevel::Error, "A MediaStreamTrack ended due to a capture failure"_s);
++        protect(scriptExecutionContext())->addConsoleMessage(MessageSource::Media, MessageLevel::Error, "A MediaStreamTrack ended due to a capture failure"_s);
+ 
+     // http://w3c.github.io/mediacapture-main/#life-cycle
+     // When a MediaStreamTrack track ends for any reason other than the stop() method being invoked, the User Agent must
+diff --git a/Source/WebCore/Modules/mediastream/RTCDataChannel.cpp b/Source/WebCore/Modules/mediastream/RTCDataChannel.cpp
+index 0a9de4f4b1acc..f8c450e69446d 100644
+--- a/Source/WebCore/Modules/mediastream/RTCDataChannel.cpp
++++ b/Source/WebCore/Modules/mediastream/RTCDataChannel.cpp
+@@ -77,20 +77,20 @@ Ref<NetworkSendQueue> RTCDataChannel::createMessageQueue(ScriptExecutionContext&
+         if (!channel || !channel->m_handler)
+             return;
+         if (!channel->m_handler->sendStringData(utf8))
+-            protect(channel->scriptExecutionContext())->addConsoleMessage(MessageSource::JS, MessageLevel::Error, "Error sending string through RTCDataChannel."_s);
++            protect(channel->scriptExecutionContext())->addConsoleMessage(MessageSource::WebRTC, MessageLevel::Error, "Error sending string through RTCDataChannel."_s);
+     }, [weakChannel = WeakPtr { channel }](auto span) {
+         RefPtr channel = weakChannel;
+         if (!channel || !channel->m_handler)
+             return;
+         if (!channel->m_handler->sendRawData(span))
+-            protect(channel->scriptExecutionContext())->addConsoleMessage(MessageSource::JS, MessageLevel::Error, "Error sending binary data through RTCDataChannel."_s);
++            protect(channel->scriptExecutionContext())->addConsoleMessage(MessageSource::WebRTC, MessageLevel::Error, "Error sending binary data through RTCDataChannel."_s);
+     }, [weakChannel = WeakPtr { channel }](ExceptionCode errorCode) {
+         RefPtr channel = weakChannel;
+         if (!channel)
+             return NetworkSendQueue::Continue::Yes;
+         if (RefPtr context = channel->scriptExecutionContext()) {
+             auto code = static_cast<int>(errorCode);
+-            context->addConsoleMessage(MessageSource::JS, MessageLevel::Error, makeString("Error "_s, code, " in retrieving a blob data to be sent through RTCDataChannel."_s));
++            context->addConsoleMessage(MessageSource::WebRTC, MessageLevel::Error, makeString("Error "_s, code, " in retrieving a blob data to be sent through RTCDataChannel."_s));
+         }
+         return NetworkSendQueue::Continue::Yes;
+     });
+diff --git a/Source/WebCore/Modules/mediastream/UserMediaController.cpp b/Source/WebCore/Modules/mediastream/UserMediaController.cpp
+index 722acf9ce2528..d66174225183e 100644
+--- a/Source/WebCore/Modules/mediastream/UserMediaController.cpp
++++ b/Source/WebCore/Modules/mediastream/UserMediaController.cpp
+@@ -58,13 +58,13 @@ void provideUserMediaTo(Page* page, Ref<UserMediaClient>&& client)
+ void UserMediaController::logGetUserMediaDenial(Document& document)
+ {
+     if (RefPtr window = document.window())
+-        window->printErrorMessage("Not allowed to call getUserMedia."_s);
++        window->printErrorMessage("Not allowed to call getUserMedia."_s, MessageSource::Security);
+ }
+ 
+ void UserMediaController::logGetDisplayMediaDenial(Document& document)
+ {
+     if (RefPtr window = document.window())
+-        window->printErrorMessage("Not allowed to call getDisplayMedia."_s);
++        window->printErrorMessage("Not allowed to call getDisplayMedia."_s, MessageSource::Security);
+ }
+ 
+ void UserMediaController::logEnumerateDevicesDenial(Document& document)
+@@ -73,7 +73,7 @@ void UserMediaController::logEnumerateDevicesDenial(Document& document)
+     PermissionsPolicy::isFeatureEnabled(PermissionsPolicy::Feature::Camera, document);
+     PermissionsPolicy::isFeatureEnabled(PermissionsPolicy::Feature::Microphone, document);
+     if (RefPtr window = document.window())
+-        window->printErrorMessage("Not allowed to call enumerateDevices."_s);
++        window->printErrorMessage("Not allowed to call enumerateDevices."_s, MessageSource::Security);
+ }
+ 
+ void UserMediaController::setShouldListenToVoiceActivity(Document& document, bool shouldListen)
+diff --git a/Source/WebCore/Modules/mediastream/UserMediaRequest.cpp b/Source/WebCore/Modules/mediastream/UserMediaRequest.cpp
+index b208809ce3ddd..9d84952222915 100644
+--- a/Source/WebCore/Modules/mediastream/UserMediaRequest.cpp
++++ b/Source/WebCore/Modules/mediastream/UserMediaRequest.cpp
+@@ -188,7 +188,7 @@ void UserMediaRequest::allow(CaptureDevice&& audioDevice, CaptureDevice&& videoD
+             if (!privateStreamOrError) {
+                 RELEASE_LOG(MediaStream, "UserMediaRequest::allow failed to create media stream!");
+                 auto error = privateStreamOrError.error();
+-                protect(protectedThis->scriptExecutionContext())->addConsoleMessage(MessageSource::JS, MessageLevel::Error, error.errorMessage);
++                protect(protectedThis->scriptExecutionContext())->addConsoleMessage(MessageSource::Media, MessageLevel::Error, error.errorMessage);
+                 protectedThis->deny(error.denialReason, error.errorMessage, error.invalidConstraint);
+                 return;
+             }
+diff --git a/Source/WebCore/Modules/model-element/HTMLModelElement.cpp b/Source/WebCore/Modules/model-element/HTMLModelElement.cpp
+index 2aff07c849272..d3d78f3c552ee 100644
+--- a/Source/WebCore/Modules/model-element/HTMLModelElement.cpp
++++ b/Source/WebCore/Modules/model-element/HTMLModelElement.cpp
+@@ -846,7 +846,7 @@ void HTMLModelElement::logWarning(ModelPlayer& modelPlayer, const String& warnin
+     ASSERT_UNUSED(modelPlayer, &modelPlayer == m_modelPlayer);
+ #endif
+ 
+-    protect(document())->addConsoleMessage(MessageSource::Other, MessageLevel::Warning, warningMessage);
++    protect(document())->addConsoleMessage(MessageSource::Rendering, MessageLevel::Warning, warningMessage);
+ }
+ 
+ // MARK: - ModelPlayer support
+diff --git a/Source/WebCore/Modules/model-element/SpatialPortalController.cpp b/Source/WebCore/Modules/model-element/SpatialPortalController.cpp
+index ee08dcb6bd4b2..456f2ec6ebd7a 100644
+--- a/Source/WebCore/Modules/model-element/SpatialPortalController.cpp
++++ b/Source/WebCore/Modules/model-element/SpatialPortalController.cpp
+@@ -1564,7 +1564,7 @@ void SpatialPortalController::addConsoleWarning(const String& warningMessage) co
+         return;
+ 
+     Ref document = element->document();
+-    document->addConsoleMessage(MessageSource::Other, MessageLevel::Warning, warningMessage);
++    document->addConsoleMessage(MessageSource::Rendering, MessageLevel::Warning, warningMessage);
+ }
+ 
+ void SpatialPortalController::logWarning(ModelPlayer& player, const String& warningMessage)
+diff --git a/Source/WebCore/Modules/webaudio/IIRFilterNode.cpp b/Source/WebCore/Modules/webaudio/IIRFilterNode.cpp
+index cf04ccb8a9a5f..0febaa3a606ba 100644
+--- a/Source/WebCore/Modules/webaudio/IIRFilterNode.cpp
++++ b/Source/WebCore/Modules/webaudio/IIRFilterNode.cpp
+@@ -103,7 +103,7 @@ ExceptionOr<Ref<IIRFilterNode>> IIRFilterNode::create(ScriptExecutionContext& sc
+ 
+     bool isFilterStable = WebCore::isFilterStable(options.feedback);
+     if (!isFilterStable)
+-        scriptExecutionContext.addConsoleMessage(MessageSource::JS, MessageLevel::Warning, "IIRFilter is unstable with provided feedback coefficients"_s);
++        scriptExecutionContext.addConsoleMessage(MessageSource::Media, MessageLevel::Warning, "IIRFilter is unstable with provided feedback coefficients"_s);
+ 
+     auto node = adoptRef(*new IIRFilterNode(context, options.feedforward, options.feedback, isFilterStable));
+ 
+diff --git a/Source/WebCore/Modules/webaudio/OfflineAudioContext.cpp b/Source/WebCore/Modules/webaudio/OfflineAudioContext.cpp
+index 3f5983dd345b8..885b240fc35c6 100644
+--- a/Source/WebCore/Modules/webaudio/OfflineAudioContext.cpp
++++ b/Source/WebCore/Modules/webaudio/OfflineAudioContext.cpp
+@@ -53,7 +53,7 @@ OfflineAudioContext::OfflineAudioContext(Document& document, const OfflineAudioC
+     , m_length(options.length)
+ {
+     if (!renderTarget())
+-        document.addConsoleMessage(MessageSource::JS, MessageLevel::Warning, makeString("Failed to construct internal AudioBuffer with "_s, options.numberOfChannels, " channel(s), a sample rate of "_s, options.sampleRate, " and a length of "_s, options.length, '.'));
++        document.addConsoleMessage(MessageSource::Media, MessageLevel::Warning, makeString("Failed to construct internal AudioBuffer with "_s, options.numberOfChannels, " channel(s), a sample rate of "_s, options.sampleRate, " and a length of "_s, options.length, '.'));
+     else if (noiseInjectionPolicies().contains(NoiseInjectionPolicy::Minimal))
+         renderTarget()->increaseNoiseInjectionMultiplier();
+ }
+diff --git a/Source/WebCore/Modules/webcodecs/WebCodecsAudioEncoder.cpp b/Source/WebCore/Modules/webcodecs/WebCodecsAudioEncoder.cpp
+index 7ca45b5020019..e07883fb0121b 100644
+--- a/Source/WebCore/Modules/webcodecs/WebCodecsAudioEncoder.cpp
++++ b/Source/WebCore/Modules/webcodecs/WebCodecsAudioEncoder.cpp
+@@ -322,7 +322,7 @@ ExceptionOr<void> WebCodecsAudioEncoder::encode(Ref<WebCodecsAudioData>&& frame)
+ 
+             if (!result) {
+                 if (RefPtr context = protectedThis->scriptExecutionContext())
+-                    context->addConsoleMessage(MessageSource::JS, MessageLevel::Error, makeString("AudioEncoder encode failed: "_s, result.error()));
++                    context->addConsoleMessage(MessageSource::Media, MessageLevel::Error, makeString("AudioEncoder encode failed: "_s, result.error()));
+                 protectedThis->closeEncoder(Exception { ExceptionCode::EncodingError, WTF::move(result.error()) });
+                 return;
+             }
+diff --git a/Source/WebCore/Modules/webcodecs/WebCodecsVideoEncoder.cpp b/Source/WebCore/Modules/webcodecs/WebCodecsVideoEncoder.cpp
+index 2e3cbfa46ce8f..149c8f83b928b 100644
+--- a/Source/WebCore/Modules/webcodecs/WebCodecsVideoEncoder.cpp
++++ b/Source/WebCore/Modules/webcodecs/WebCodecsVideoEncoder.cpp
+@@ -343,7 +343,7 @@ ExceptionOr<void> WebCodecsVideoEncoder::encode(Ref<WebCodecsVideoFrame>&& frame
+ 
+             if (!result) {
+                 if (RefPtr context = protectedThis->scriptExecutionContext())
+-                    context->addConsoleMessage(MessageSource::JS, MessageLevel::Error, makeString("VideoEncoder encode failed: "_s, result.error()));
++                    context->addConsoleMessage(MessageSource::Media, MessageLevel::Error, makeString("VideoEncoder encode failed: "_s, result.error()));
+                 protectedThis->closeEncoder(Exception { ExceptionCode::EncodingError, WTF::move(result.error()) });
+                 return;
+             }
+diff --git a/Source/WebCore/Modules/webcodecs/WebCodecsVideoFrame.cpp b/Source/WebCore/Modules/webcodecs/WebCodecsVideoFrame.cpp
+index d77b5e99afcd7..6f73bf7314d5b 100644
+--- a/Source/WebCore/Modules/webcodecs/WebCodecsVideoFrame.cpp
++++ b/Source/WebCore/Modules/webcodecs/WebCodecsVideoFrame.cpp
+@@ -98,7 +98,7 @@ WebCodecsVideoFrame::~WebCodecsVideoFrame()
+         return;
+     if (RefPtr context = scriptExecutionContext()) {
+         context->postTask([](auto& context) {
+-            context.addConsoleMessage(MessageSource::JS, MessageLevel::Warning, "A VideoFrame was destroyed without having been closed explicitly"_s);
++            context.addConsoleMessage(MessageSource::Media, MessageLevel::Warning, "A VideoFrame was destroyed without having been closed explicitly"_s);
+         });
+     }
+ }
+diff --git a/Source/WebCore/Modules/websockets/WebSocket.cpp b/Source/WebCore/Modules/websockets/WebSocket.cpp
+index 000e14b1f4fc9..d8843275b467f 100644
+--- a/Source/WebCore/Modules/websockets/WebSocket.cpp
++++ b/Source/WebCore/Modules/websockets/WebSocket.cpp
+@@ -281,7 +281,7 @@ ExceptionOr<void> WebSocket::connect(const String& url, const Vector<String>& pr
+             message = makeString("WebSocket port "_s, m_url.port().value(), " blocked"_s);
+         else
+             message = "WebSocket without port blocked"_s;
+-        context->addConsoleMessage(MessageSource::JS, MessageLevel::Error, message);
++        context->addConsoleMessage(MessageSource::Security, MessageLevel::Error, message);
+         failAsynchronously();
+         return { };
+     }
+diff --git a/Source/WebCore/bindings/js/JSDOMBindingSecurity.cpp b/Source/WebCore/bindings/js/JSDOMBindingSecurity.cpp
+index c1454a98e6fd1..ee943cc402baf 100644
+--- a/Source/WebCore/bindings/js/JSDOMBindingSecurity.cpp
++++ b/Source/WebCore/bindings/js/JSDOMBindingSecurity.cpp
+@@ -89,7 +89,7 @@ static inline bool canAccessTargetOrigin(JSC::JSGlobalObject* lexicalGlobalObjec
+         break;
+     }
+     case LogSecurityError:
+-        active->printErrorMessage(targetDOMWindow->crossDomainAccessErrorMessage(active, IncludeTargetOrigin::Yes));
++        active->printErrorMessage(targetDOMWindow->crossDomainAccessErrorMessage(active, IncludeTargetOrigin::Yes), MessageSource::Security);
+         break;
+     case DoNotReportSecurityError:
+         break;
+diff --git a/Source/WebCore/css/StyleMedia.cpp b/Source/WebCore/css/StyleMedia.cpp
+index 575862705e7ff..65a851df2e278 100644
+--- a/Source/WebCore/css/StyleMedia.cpp
++++ b/Source/WebCore/css/StyleMedia.cpp
+@@ -35,7 +35,7 @@ StyleMedia::StyleMedia(LocalDOMWindow& window)
+     : LocalDOMWindowProperty(&window)
+ {
+     if (window.document()) {
+-        protect(window.document())->addConsoleMessage(makeUnique<Inspector::ConsoleMessage>(MessageSource::JS, MessageType::Log, MessageLevel::Warning,
++        protect(window.document())->addConsoleMessage(makeUnique<Inspector::ConsoleMessage>(MessageSource::CSS, MessageType::Log, MessageLevel::Warning,
+             "window.styleMedia is a deprecated draft version of window.matchMedia API, and it will be removed in the future."_s));
+     }
+ }
+diff --git a/Source/WebCore/dom/DeviceMotionEvent.cpp b/Source/WebCore/dom/DeviceMotionEvent.cpp
+index f813d30c13039..8b8b17f429831 100644
+--- a/Source/WebCore/dom/DeviceMotionEvent.cpp
++++ b/Source/WebCore/dom/DeviceMotionEvent.cpp
+@@ -147,7 +147,7 @@ void DeviceMotionEvent::requestPermission(Document& document, PermissionPromise&
+ 
+     String errorMessage;
+     if (!window->isAllowedToUseDeviceMotion(errorMessage)) {
+-        document.addConsoleMessage(MessageSource::JS, MessageLevel::Warning, makeString("Call to requestPermission() failed, reason: "_s, errorMessage, '.'));
++        document.addConsoleMessage(MessageSource::Security, MessageLevel::Warning, makeString("Call to requestPermission() failed, reason: "_s, errorMessage, '.'));
+         return promise.resolve(PermissionState::Denied);
+     }
+ 
+diff --git a/Source/WebCore/dom/DeviceOrientationEvent.cpp b/Source/WebCore/dom/DeviceOrientationEvent.cpp
+index 610c3efc62bb7..c1f2544d611c5 100644
+--- a/Source/WebCore/dom/DeviceOrientationEvent.cpp
++++ b/Source/WebCore/dom/DeviceOrientationEvent.cpp
+@@ -133,7 +133,7 @@ void DeviceOrientationEvent::requestPermission(Document& document, PermissionPro
+ 
+     String errorMessage;
+     if (!window->isAllowedToUseDeviceOrientation(errorMessage)) {
+-        document.addConsoleMessage(MessageSource::JS, MessageLevel::Warning, makeString("Call to requestPermission() failed, reason: "_s, errorMessage, '.'));
++        document.addConsoleMessage(MessageSource::Security, MessageLevel::Warning, makeString("Call to requestPermission() failed, reason: "_s, errorMessage, '.'));
+         return promise.resolve(PermissionState::Denied);
+     }
+ 
+diff --git a/Source/WebCore/dom/Document.cpp b/Source/WebCore/dom/Document.cpp
+index b2f90dca094b2..b2cfcfd3a83ec 100644
+--- a/Source/WebCore/dom/Document.cpp
++++ b/Source/WebCore/dom/Document.cpp
+@@ -607,7 +607,7 @@ static bool canAccessAncestor(const SecurityOrigin& activeSecurityOrigin, Frame*
+ static void printNavigationErrorMessage(Document& document, Frame& frame, const URL& activeURL, ASCIILiteral reason)
+ {
+     auto documentURL = frame.urlForConsoleLog();
+-    protect(document.window())->printErrorMessage(makeString("Unsafe JavaScript attempt to initiate navigation for frame with URL '"_s, documentURL.string(), "' from frame with URL '"_s, activeURL.string(), "'. "_s, reason, '\n'));
++    protect(document.window())->printErrorMessage(makeString("Unsafe JavaScript attempt to initiate navigation for frame with URL '"_s, documentURL.string(), "' from frame with URL '"_s, activeURL.string(), "'. "_s, reason, '\n'), MessageSource::Security);
+ }
+ 
+ uint64_t Document::s_globalTreeVersion = 0;
+@@ -4815,7 +4815,7 @@ const URL& Document::urlForBindings()
+                 if (areSameSiteIgnoringPublicSuffix(sourceURL.host(), currentHost))
+                     return false;
+             }
+-            addConsoleMessage(MessageSource::JS, MessageLevel::Info, makeLogMessage(m_url, ScriptTrackingPrivacyCategory::QueryParameters));
++            addConsoleMessage(MessageSource::Security, MessageLevel::Info, makeLogMessage(m_url, ScriptTrackingPrivacyCategory::QueryParameters));
+ 
+             return true;
+         };
+@@ -5450,7 +5450,7 @@ void Document::processMetaHttpEquiv(const String& equiv, const AtomString& conte
+ 
+     case HTTPHeaderName::SetCookie:
+         if (isHTMLDocument())
+-            addConsoleMessage(MessageSource::Security, MessageLevel::Error, "The Set-Cookie meta tag is obsolete and was ignored. Use the HTTP header Set-Cookie or document.cookie instead."_s);
++            addConsoleMessage(MessageSource::Storage, MessageLevel::Error, "The Set-Cookie meta tag is obsolete and was ignored. Use the HTTP header Set-Cookie or document.cookie instead."_s);
+         break;
+ 
+     case HTTPHeaderName::ContentLanguage:
+@@ -5832,7 +5832,7 @@ void Document::processReferrerPolicy(const String& policy, ReferrerPolicySource
+     auto referrerPolicy = parseReferrerPolicy(policy, source);
+     if (!referrerPolicy) {
+         // Unknown policy values are ignored (https://w3c.github.io/webappsec-referrer-policy/#unknown-policy-values).
+-        addConsoleMessage(MessageSource::Rendering, MessageLevel::Error, makeString("Failed to set referrer policy: The value '"_s, policy, "' is not one of 'no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin', 'origin-when-cross-origin', 'strict-origin-when-cross-origin' or 'unsafe-url'."_s));
++        addConsoleMessage(MessageSource::Network, MessageLevel::Error, makeString("Failed to set referrer policy: The value '"_s, policy, "' is not one of 'no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin', 'origin-when-cross-origin', 'strict-origin-when-cross-origin' or 'unsafe-url'."_s));
+         return;
+     }
+     setReferrerPolicy(referrerPolicy.value());
+@@ -8274,7 +8274,7 @@ void Document::logXSLTDeprecationWarningIfNeeded()
+     if (m_hasLoggedXSLTDeprecationWarning)
+         return;
+     m_hasLoggedXSLTDeprecationWarning = true;
+-    addConsoleMessage(MessageSource::JS, MessageLevel::Warning, "XSLT is deprecated and will be removed in a future version of WebKit."_s);
++    addConsoleMessage(MessageSource::XML, MessageLevel::Warning, "XSLT is deprecated and will be removed in a future version of WebKit."_s);
+ }
+ 
+ void Document::applyPendingXSLTransformsTimerFired()
+@@ -8334,7 +8334,7 @@ void Document::logXMLExternalEntityDeprecationWarningIfNeeded()
+     if (document->m_hasLoggedXMLExternalEntityDeprecationWarning)
+         return;
+     document->m_hasLoggedXMLExternalEntityDeprecationWarning = true;
+-    document->addConsoleMessage(MessageSource::JS, MessageLevel::Warning, "XML external entities are deprecated and will be removed in a future version of WebKit."_s);
++    document->addConsoleMessage(MessageSource::XML, MessageLevel::Warning, "XML external entities are deprecated and will be removed in a future version of WebKit."_s);
+ }
+ 
+ String Document::designMode() const
+diff --git a/Source/WebCore/dom/LoadableClassicScript.cpp b/Source/WebCore/dom/LoadableClassicScript.cpp
+index add2385aab1e7..a1fd0cda85662 100644
+--- a/Source/WebCore/dom/LoadableClassicScript.cpp
++++ b/Source/WebCore/dom/LoadableClassicScript.cpp
+@@ -96,7 +96,7 @@ void LoadableNonModuleScriptBase::notifyFinished(CachedResource& resource, const
+         m_error = Error {
+             ErrorType::CrossOriginLoad,
+             ConsoleMessage {
+-                MessageSource::JS,
++                MessageSource::Security,
+                 MessageLevel::Error,
+                 consoleMessage
+             },
+diff --git a/Source/WebCore/dom/LoadableSpeculationRules.cpp b/Source/WebCore/dom/LoadableSpeculationRules.cpp
+index 7b0ade1716b13..0c89bd2f3c67e 100644
+--- a/Source/WebCore/dom/LoadableSpeculationRules.cpp
++++ b/Source/WebCore/dom/LoadableSpeculationRules.cpp
+@@ -115,13 +115,13 @@ void LoadableSpeculationRules::notifyFinished(CachedResource& resource, const Ne
+     // 2. If response's status is not an ok status, then abort these steps.
+     RefPtr cachedScript = m_cachedScript;
+     if (cachedScript->errorOccurred()) {
+-        document->addConsoleMessage(MessageSource::Other, MessageLevel::Error, makeString("Failed to load speculation rules from "_s, m_url.string()));
++        document->addConsoleMessage(MessageSource::Network, MessageLevel::Error, makeString("Failed to load speculation rules from "_s, m_url.string()));
+         return;
+     }
+ 
+     // 3. If the result of extracting a MIME type from response's header list does not have an essence of "application/speculationrules+json", then abort these steps.
+     if (resource.mimeType() != "application/speculationrules+json") {
+-        document->addConsoleMessage(MessageSource::Other, MessageLevel::Error, makeString("Invalid speculation rules MIME type "_s, m_url.string()));
++        document->addConsoleMessage(MessageSource::Network, MessageLevel::Error, makeString("Invalid speculation rules MIME type "_s, m_url.string()));
+         return;
+     }
+ 
+diff --git a/Source/WebCore/dom/ScriptExecutionContext.cpp b/Source/WebCore/dom/ScriptExecutionContext.cpp
+index 17ad460a02c9e..ecb3f2247d64d 100644
+--- a/Source/WebCore/dom/ScriptExecutionContext.cpp
++++ b/Source/WebCore/dom/ScriptExecutionContext.cpp
+@@ -1107,7 +1107,7 @@ bool ScriptExecutionContext::requiresScriptTrackingPrivacyProtection(ScriptTrack
+     if ((includeConsoleLog == IncludeConsoleLog::No || !page->reportScriptTrackingPrivacy(taintedURL, category)) && !shouldApplyConsistently)
+         return true;
+ 
+-    addConsoleMessage(MessageSource::JS, MessageLevel::Info, makeLogMessage(taintedURL, category));
++    addConsoleMessage(MessageSource::Security, MessageLevel::Info, makeLogMessage(taintedURL, category));
+     return true;
+ }
+ 
+diff --git a/Source/WebCore/html/CanvasBase.cpp b/Source/WebCore/html/CanvasBase.cpp
+index afce1403fb14b..3b8fc90492de8 100644
+--- a/Source/WebCore/html/CanvasBase.cpp
++++ b/Source/WebCore/html/CanvasBase.cpp
+@@ -290,7 +290,7 @@ bool CanvasBase::validateArea() const
+         if (!m_hasWarnedExceedsArea) {
+             if (RefPtr scriptExecutionContext = this->scriptExecutionContext()) {
+                 auto message = makeString("Canvas area exceeds the maximum limit (width * height > "_s, maxCanvasArea(), ")."_s);
+-                scriptExecutionContext->addConsoleMessage(MessageSource::JS, MessageLevel::Warning, message);
++                scriptExecutionContext->addConsoleMessage(MessageSource::Rendering, MessageLevel::Warning, message);
+             }
+             m_hasWarnedExceedsArea = true;
+         }
+diff --git a/Source/WebCore/html/FileInputType.cpp b/Source/WebCore/html/FileInputType.cpp
+index f53970f305bbc..dc3f62b487d1e 100644
+--- a/Source/WebCore/html/FileInputType.cpp
++++ b/Source/WebCore/html/FileInputType.cpp
+@@ -165,7 +165,7 @@ void FileInputType::handleDOMActivateEvent(Event& event)
+ 
+     RefPtr window = element()->document().window();
+     if (!window || !window->consumeTransientActivation()) {
+-        protect(element()->document())->addConsoleMessage(MessageSource::JS, MessageLevel::Warning, "File chooser dialog can only be shown with a user activation."_s);
++        protect(element()->document())->addConsoleMessage(MessageSource::Security, MessageLevel::Warning, "File chooser dialog can only be shown with a user activation."_s);
+         return;
+     }
+ 
+diff --git a/Source/WebCore/html/HTMLAnchorElement.cpp b/Source/WebCore/html/HTMLAnchorElement.cpp
+index b6023e149f01c..1e133aad01611 100644
+--- a/Source/WebCore/html/HTMLAnchorElement.cpp
++++ b/Source/WebCore/html/HTMLAnchorElement.cpp
+@@ -372,7 +372,7 @@ std::optional<URL> HTMLAnchorElement::attributionDestinationURLForPCM() const
+     if (destinationURL.isValid() && destinationURL.protocolIsInHTTPFamily())
+         return destinationURL;
+ 
+-    protect(document())->addConsoleMessage(MessageSource::Other, MessageLevel::Warning, "attributiondestination could not be converted to a valid HTTP-family URL."_s);
++    protect(document())->addConsoleMessage(MessageSource::PrivateClickMeasurement, MessageLevel::Warning, "attributiondestination could not be converted to a valid HTTP-family URL."_s);
+     return std::nullopt;
+ }
+ 
+@@ -384,7 +384,7 @@ std::optional<RegistrableDomain> HTMLAnchorElement::mainDocumentRegistrableDomai
+             return RegistrableDomain(mainFrameURL);
+     }
+ 
+-    document->addConsoleMessage(MessageSource::Other, MessageLevel::Warning, "Could not find a main document to use as source site for Private Click Measurement."_s);
++    document->addConsoleMessage(MessageSource::PrivateClickMeasurement, MessageLevel::Warning, "Could not find a main document to use as source site for Private Click Measurement."_s);
+     return std::nullopt;
+ }
+ 
+@@ -396,7 +396,7 @@ std::optional<PCM::EphemeralNonce> HTMLAnchorElement::attributionSourceNonceForP
+ 
+     auto ephemeralNonce = PCM::EphemeralNonce { attributionSourceNonceAttr };
+     if (!ephemeralNonce.isValid()) {
+-        protect(document())->addConsoleMessage(MessageSource::Other, MessageLevel::Warning, "attributionsourcenonce was not valid."_s);
++        protect(document())->addConsoleMessage(MessageSource::PrivateClickMeasurement, MessageLevel::Warning, "attributionsourcenonce was not valid."_s);
+         return std::nullopt;
+     }
+ 
+@@ -469,36 +469,36 @@ std::optional<PrivateClickMeasurement> HTMLAnchorElement::parsePrivateClickMeasu
+     auto attributionDestinationAttr = attributeWithoutSynchronization(attributiondestinationAttr);
+ 
+     if (!hasAttributionSourceIDAttr || !hasAttributionDestinationAttr || attributionSourceIDAttr.isEmpty() || attributionDestinationAttr.isEmpty()) {
+-        protect(document())->addConsoleMessage(MessageSource::Other, MessageLevel::Warning, "Both attributionsourceid and attributiondestination need to be set for Private Click Measurement to work."_s);
++        protect(document())->addConsoleMessage(MessageSource::PrivateClickMeasurement, MessageLevel::Warning, "Both attributionsourceid and attributiondestination need to be set for Private Click Measurement to work."_s);
+         return std::nullopt;
+     }
+ 
+     auto attributionSourceID = parseHTMLNonNegativeInteger(attributionSourceIDAttr);
+     if (!attributionSourceID) {
+-        protect(document())->addConsoleMessage(MessageSource::Other, MessageLevel::Warning, "attributionsourceid is not a non-negative integer which is required for Private Click Measurement."_s);
++        protect(document())->addConsoleMessage(MessageSource::PrivateClickMeasurement, MessageLevel::Warning, "attributionsourceid is not a non-negative integer which is required for Private Click Measurement."_s);
+         return std::nullopt;
+     }
+     
+     if (attributionSourceID.value() > std::numeric_limits<uint8_t>::max()) {
+-        protect(document())->addConsoleMessage(MessageSource::Other, MessageLevel::Warning, makeString("attributionsourceid must have a non-negative value less than or equal to "_s, std::numeric_limits<uint8_t>::max(), " for Private Click Measurement."_s));
++        protect(document())->addConsoleMessage(MessageSource::PrivateClickMeasurement, MessageLevel::Warning, makeString("attributionsourceid must have a non-negative value less than or equal to "_s, std::numeric_limits<uint8_t>::max(), " for Private Click Measurement."_s));
+         return std::nullopt;
+     }
+ 
+     URL destinationURL { attributionDestinationAttr };
+     if (!destinationURL.isValid() || !destinationURL.protocolIsInHTTPFamily()) {
+-        protect(document())->addConsoleMessage(MessageSource::Other, MessageLevel::Warning, "attributiondestination could not be converted to a valid HTTP-family URL."_s);
++        protect(document())->addConsoleMessage(MessageSource::PrivateClickMeasurement, MessageLevel::Warning, "attributiondestination could not be converted to a valid HTTP-family URL."_s);
+         return std::nullopt;
+     }
+ 
+     auto& mainURL = page->mainFrameURL();
+     if (mainURL.isEmpty()) {
+-        protect(document())->addConsoleMessage(MessageSource::Other, MessageLevel::Warning, "Could not find a main document to use as source site for Private Click Measurement."_s);
++        protect(document())->addConsoleMessage(MessageSource::PrivateClickMeasurement, MessageLevel::Warning, "Could not find a main document to use as source site for Private Click Measurement."_s);
+         return std::nullopt;
+     }
+ 
+     RegistrableDomain mainDocumentRegistrableDomain = RegistrableDomain { mainURL };
+     if (mainDocumentRegistrableDomain.matches(destinationURL)) {
+-        protect(document())->addConsoleMessage(MessageSource::Other, MessageLevel::Warning, "attributiondestination can not be the same site as the current website."_s);
++        protect(document())->addConsoleMessage(MessageSource::PrivateClickMeasurement, MessageLevel::Warning, "attributiondestination can not be the same site as the current website."_s);
+         return std::nullopt;
+     }
+ 
+diff --git a/Source/WebCore/html/HTMLIFrameElement.cpp b/Source/WebCore/html/HTMLIFrameElement.cpp
+index bf0033b1108ce..f695ac19bb22f 100644
+--- a/Source/WebCore/html/HTMLIFrameElement.cpp
++++ b/Source/WebCore/html/HTMLIFrameElement.cpp
+@@ -135,7 +135,7 @@ void HTMLIFrameElement::attributeChanged(const QualifiedName& name, const AtomSt
+         String invalidTokens;
+         setSandboxFlags(newValue.isNull() ? SandboxFlags { } : SecurityContext::parseSandboxPolicy(newValue, invalidTokens));
+         if (!invalidTokens.isNull())
+-            protect(document())->addConsoleMessage(MessageSource::Other, MessageLevel::Error, makeString("Error while parsing the 'sandbox' attribute: "_s, invalidTokens));
++            protect(document())->addConsoleMessage(MessageSource::Security, MessageLevel::Error, makeString("Error while parsing the 'sandbox' attribute: "_s, invalidTokens));
+         break;
+     }
+     case AttributeNames::allowAttr:
+diff --git a/Source/WebCore/html/HTMLSelectElement.cpp b/Source/WebCore/html/HTMLSelectElement.cpp
+index 9e1a5f57b90ec..ea2fbf5dfd790 100644
+--- a/Source/WebCore/html/HTMLSelectElement.cpp
++++ b/Source/WebCore/html/HTMLSelectElement.cpp
+@@ -694,7 +694,7 @@ void HTMLSelectElement::queuePickerClose(PickerCloseReason reason)
+         auto message = reason == PickerCloseReason::Appearance
+             ? "The select element's appearance property changed while its picker was open. The picker has been closed."_s
+             : "The select element stopped being a dropdown box while its picker was open. The picker has been closed."_s;
+-        protect(select->document())->addConsoleMessage(MessageSource::Other, MessageLevel::Warning, message);
++        protect(select->document())->addConsoleMessage(MessageSource::Rendering, MessageLevel::Warning, message);
+         select->hidePickerPopoverElement();
+     });
+ }
+diff --git a/Source/WebCore/html/PermissionsPolicy.cpp b/Source/WebCore/html/PermissionsPolicy.cpp
+index d4a0d9ac80f51..e21633e574ea0 100644
+--- a/Source/WebCore/html/PermissionsPolicy.cpp
++++ b/Source/WebCore/html/PermissionsPolicy.cpp
+@@ -347,7 +347,7 @@ static bool computeFeatureEnabled(PermissionsPolicy::Feature feature, const Docu
+     // FIXME: Spec suggests generating violation report for Reporting API but we only add log now.
+     if (!enabled && shouldReportViolation == PermissionsPolicy::ShouldReportViolation::Yes) {
+         if (RefPtr window = document.window())
+-            window->printErrorMessage(makeString("Permission policy '"_s, toFeatureNameForLogging(feature), "' check failed for document with origin '"_s, origin.toString(), "'."_s));
++            window->printErrorMessage(makeString("Permission policy '"_s, toFeatureNameForLogging(feature), "' check failed for document with origin '"_s, origin.toString(), "'."_s), MessageSource::Security);
+     }
+ 
+     return enabled;
+diff --git a/Source/WebCore/html/track/TrackBase.cpp b/Source/WebCore/html/track/TrackBase.cpp
+index d96411bf86047..9fc30823428bc 100644
+--- a/Source/WebCore/html/track/TrackBase.cpp
++++ b/Source/WebCore/html/track/TrackBase.cpp
+@@ -205,7 +205,7 @@ void TrackBase::setLanguage(const AtomString& language)
+     else
+         message = makeString("The language '"_s, language, "' is not a valid BCP 47 language tag."_s);
+ 
+-    context->addConsoleMessage(MessageSource::Rendering, MessageLevel::Warning, message);
++    context->addConsoleMessage(MessageSource::Media, MessageLevel::Warning, message);
+ }
+ 
+ #if !RELEASE_LOG_DISABLED
+diff --git a/Source/WebCore/loader/FrameLoader.cpp b/Source/WebCore/loader/FrameLoader.cpp
+index 6ae3148ee91d3..15a803f108e9c 100644
+--- a/Source/WebCore/loader/FrameLoader.cpp
++++ b/Source/WebCore/loader/FrameLoader.cpp
+@@ -4403,7 +4403,7 @@ bool FrameLoader::dispatchBeforeUnloadEvent(Chrome& chrome, FrameLoader* frameLo
+             if (!parentDocument)
+                 return true;
+             if (RefPtr document = m_frame->document(); !document || !protect(document->securityOrigin())->isSameOriginDomain(protect(parentDocument->securityOrigin()))) {
+-                document->addConsoleMessage(MessageSource::JS, MessageLevel::Error, "Blocked attempt to show beforeunload confirmation dialog on behalf of a frame with different security origin. Protocols, domains, and ports must match."_s);
++                document->addConsoleMessage(MessageSource::Security, MessageLevel::Error, "Blocked attempt to show beforeunload confirmation dialog on behalf of a frame with different security origin. Protocols, domains, and ports must match."_s);
+                 return true;
+             }
+             
+@@ -4806,10 +4806,10 @@ bool FrameLoader::shouldInterruptLoadForXFrameOptions(const String& content, con
+     case XFrameOptionsDisposition::AllowAll:
+         return false;
+     case XFrameOptionsDisposition::Conflict:
+-        protect(m_frame->document())->addConsoleMessage(MessageSource::JS, MessageLevel::Error, makeString("Multiple 'X-Frame-Options' headers with conflicting values ('"_s, content, "') encountered when loading '"_s, url.stringCenterEllipsizedToLength(), "'. Falling back to 'DENY'."_s), requestIdentifier.toUInt64());
++        protect(m_frame->document())->addConsoleMessage(MessageSource::Security, MessageLevel::Error, makeString("Multiple 'X-Frame-Options' headers with conflicting values ('"_s, content, "') encountered when loading '"_s, url.stringCenterEllipsizedToLength(), "'. Falling back to 'DENY'."_s), requestIdentifier.toUInt64());
+         return true;
+     case XFrameOptionsDisposition::Invalid:
+-        protect(m_frame->document())->addConsoleMessage(MessageSource::JS, MessageLevel::Error, makeString("Invalid 'X-Frame-Options' header encountered when loading '"_s, url.stringCenterEllipsizedToLength(), "': '"_s, content, "' is not a recognized directive. The header will be ignored."_s), requestIdentifier.toUInt64());
++        protect(m_frame->document())->addConsoleMessage(MessageSource::Security, MessageLevel::Error, makeString("Invalid 'X-Frame-Options' header encountered when loading '"_s, url.stringCenterEllipsizedToLength(), "': '"_s, content, "' is not a recognized directive. The header will be ignored."_s), requestIdentifier.toUInt64());
+         return false;
+     case XFrameOptionsDisposition::None:
+         return false;
+diff --git a/Source/WebCore/loader/LinkLoader.cpp b/Source/WebCore/loader/LinkLoader.cpp
+index 3fa179d6fea0a..a24b705b69f2c 100644
+--- a/Source/WebCore/loader/LinkLoader.cpp
++++ b/Source/WebCore/loader/LinkLoader.cpp
+@@ -185,13 +185,13 @@ std::optional<CachedResource::Type> LinkLoader::resourceTypeFromAsAttribute(cons
+     auto destination = parseEnumerationFromString<FetchRequestDestination>(as.convertToASCIILowercase());
+     if (!destination) {
+         if (shouldLogError == ShouldLog::Yes)
+-            document.addConsoleMessage(MessageSource::Other, MessageLevel::Error, "<link rel=preload> must have a valid `as` value"_s);
++            document.addConsoleMessage(MessageSource::Network, MessageLevel::Error, "<link rel=preload> must have a valid `as` value"_s);
+         return std::nullopt;
+     }
+     switch (*destination) {
+     case FetchRequestDestination::EmptyString:
+         if (shouldLogError == ShouldLog::Yes)
+-            document.addConsoleMessage(MessageSource::Other, MessageLevel::Error, "<link rel=preload> cannot have the empty string as `as` value"_s);
++            document.addConsoleMessage(MessageSource::Network, MessageLevel::Error, "<link rel=preload> cannot have the empty string as `as` value"_s);
+         return std::nullopt;
+     case FetchRequestDestination::Audio:
+         if (document.settings().mediaPreloadingEnabled())
+@@ -217,7 +217,7 @@ std::optional<CachedResource::Type> LinkLoader::resourceTypeFromAsAttribute(cons
+         if (isModulePreload == IsModulePreload::Yes)
+             return CachedResource::Type::JSON;
+         if (shouldLogError == ShouldLog::Yes)
+-            document.addConsoleMessage(MessageSource::Other, MessageLevel::Error, "<link rel=preload> does not support `json` as `as` value"_s);
++            document.addConsoleMessage(MessageSource::Network, MessageLevel::Error, "<link rel=preload> does not support `json` as `as` value"_s);
+         return std::nullopt;
+     case FetchRequestDestination::Manifest:
+         return std::nullopt;
+@@ -243,7 +243,7 @@ std::optional<CachedResource::Type> LinkLoader::resourceTypeFromAsAttribute(cons
+         if (isModulePreload == IsModulePreload::Yes)
+             return CachedResource::Type::Text;
+         if (shouldLogError == ShouldLog::Yes)
+-            document.addConsoleMessage(MessageSource::Other, MessageLevel::Error, "<link rel=preload> does not support `text` as `as` value"_s);
++            document.addConsoleMessage(MessageSource::Network, MessageLevel::Error, "<link rel=preload> does not support `text` as `as` value"_s);
+         return std::nullopt;
+     case FetchRequestDestination::Track:
+ #if ENABLE(VIDEO)
+@@ -413,11 +413,11 @@ RefPtr<LinkPreloadResourceClient> LinkLoader::preloadIfNeeded(const LinkLoadPara
+ 
+     if (!url.isValid()) {
+         if (params.relAttribute.isLinkModulePreload)
+-            document.addConsoleMessage(MessageSource::Other, MessageLevel::Error, "<link rel=modulepreload> has an invalid `href` value"_s);
++            document.addConsoleMessage(MessageSource::Network, MessageLevel::Error, "<link rel=modulepreload> has an invalid `href` value"_s);
+         else if (params.imageSrcSet.isEmpty())
+-            document.addConsoleMessage(MessageSource::Other, MessageLevel::Error, "<link rel=preload> has an invalid `href` value"_s);
++            document.addConsoleMessage(MessageSource::Network, MessageLevel::Error, "<link rel=preload> has an invalid `href` value"_s);
+         else
+-            document.addConsoleMessage(MessageSource::Other, MessageLevel::Error, "<link rel=preload> has an invalid `imagesrcset` value"_s);
++            document.addConsoleMessage(MessageSource::Network, MessageLevel::Error, "<link rel=preload> has an invalid `imagesrcset` value"_s);
+         return nullptr;
+     }
+     auto queries = MQ::MediaQueryParser::parse(params.media, document.cssParserContext());
+@@ -534,7 +534,7 @@ RefPtr<LinkPreloadResourceClient> LinkLoader::loadCompressionDictionaryIfNeeded(
+ 
+     URL url = document.encodingParseURL(params.href.string());
+     if (!url.isValid()) {
+-        document.addConsoleMessage(MessageSource::Other, MessageLevel::Error, "rel=compression-dictionary has an invalid URL"_s);
++        document.addConsoleMessage(MessageSource::Network, MessageLevel::Error, "rel=compression-dictionary has an invalid URL"_s);
+         return nullptr;
+     }
+ 
+diff --git a/Source/WebCore/loader/ThreadableLoader.cpp b/Source/WebCore/loader/ThreadableLoader.cpp
+index 8d2463f303ef3..acbc3815d3676 100644
+--- a/Source/WebCore/loader/ThreadableLoader.cpp
++++ b/Source/WebCore/loader/ThreadableLoader.cpp
+@@ -167,7 +167,8 @@ void ThreadableLoader::logError(ScriptExecutionContext& context, const ResourceE
+         messageStart = "Cannot load "_s;
+ 
+     String messageEnd = error.isAccessControl() ? " due to access control checks."_s : "."_s;
+-    context.addConsoleMessage(MessageSource::JS, MessageLevel::Error, makeString(messageStart, error.failingURL().stringCenterEllipsizedToLength(), messageEnd));
++    auto source = error.isAccessControl() ? MessageSource::Security : MessageSource::Network;
++    context.addConsoleMessage(source, MessageLevel::Error, makeString(messageStart, error.failingURL().stringCenterEllipsizedToLength(), messageEnd));
+ }
+ 
+ } // namespace WebCore
+diff --git a/Source/WebCore/loader/cache/CachedResourceLoader.cpp b/Source/WebCore/loader/cache/CachedResourceLoader.cpp
+index 6d2298d6f88a0..59bc621e71842 100644
+--- a/Source/WebCore/loader/cache/CachedResourceLoader.cpp
++++ b/Source/WebCore/loader/cache/CachedResourceLoader.cpp
+@@ -2116,7 +2116,7 @@ void CachedResourceLoader::warnUnusedPreloads()
+ 
+     for (const auto& resource : *m_preloads) {
+         if (resource->isLinkPreload() && resource->preloadResult() == CachedResource::PreloadResult::PreloadNotReferenced) {
+-            document->addConsoleMessage(MessageSource::Other, MessageLevel::Warning,
++            document->addConsoleMessage(MessageSource::Network, MessageLevel::Warning,
+                 makeString("The resource "_s, resource->url().string(),
+                 " was preloaded using link preload but not used within a few seconds from the window's load event. Please make sure it wasn't preloaded for nothing."_s));
+         }
+diff --git a/Source/WebCore/page/Chrome.cpp b/Source/WebCore/page/Chrome.cpp
+index e1781a4b72b8a..a314c97e3ae91 100644
+--- a/Source/WebCore/page/Chrome.cpp
++++ b/Source/WebCore/page/Chrome.cpp
+@@ -399,7 +399,7 @@ bool Chrome::print(LocalFrame& frame)
+     // FIXME: This should have PageGroupLoadDeferrer, like runModal() or runJavaScriptAlert(), because it's no different from those.
+ 
+     if (frame.document()->isSandboxed(SandboxFlag::Modals)) {
+-        protect(frame.document()->window())->printErrorMessage("Use of window.print is not allowed in a sandboxed frame when the allow-modals flag is not set."_s);
++        protect(frame.document()->window())->printErrorMessage("Use of window.print is not allowed in a sandboxed frame when the allow-modals flag is not set."_s, MessageSource::Security);
+         return false;
+     }
+ 
+diff --git a/Source/WebCore/page/DOMWindow.cpp b/Source/WebCore/page/DOMWindow.cpp
+index 77177c2fe7d3f..d3119f5d039fa 100644
+--- a/Source/WebCore/page/DOMWindow.cpp
++++ b/Source/WebCore/page/DOMWindow.cpp
+@@ -996,13 +996,13 @@ bool DOMWindow::isCurrentlyDisplayedInFrame() const
+     return frame && frame->window() == this;
+ }
+ 
+-void DOMWindow::printErrorMessage(const String& message) const
++void DOMWindow::printErrorMessage(const String& message, MessageSource source) const
+ {
+     if (message.isEmpty())
+         return;
+ 
+     if (CheckedPtr frameConsole = console())
+-        frameConsole->addMessage(MessageSource::JS, MessageLevel::Error, message);
++        frameConsole->addMessage(source, MessageLevel::Error, message);
+ }
+ 
+ String DOMWindow::crossDomainAccessErrorMessage(const LocalDOMWindow& activeWindow, IncludeTargetOrigin includeTargetOrigin)
+@@ -1093,7 +1093,7 @@ bool DOMWindow::isInsecureScriptAccess(const LocalDOMWindow& activeWindow, const
+         }
+     }
+ 
+-    activeWindow.printErrorMessage(crossDomainAccessErrorMessage(activeWindow, IncludeTargetOrigin::Yes));
++    activeWindow.printErrorMessage(crossDomainAccessErrorMessage(activeWindow, IncludeTargetOrigin::Yes), MessageSource::Security);
+     return true;
+ }
+ 
+diff --git a/Source/WebCore/page/DOMWindow.h b/Source/WebCore/page/DOMWindow.h
+index 588ec8613eb37..5a8cc4edd6705 100644
+--- a/Source/WebCore/page/DOMWindow.h
++++ b/Source/WebCore/page/DOMWindow.h
+@@ -25,6 +25,7 @@
+ 
+ #pragma once
+ 
++#include <JavaScriptCore/ConsoleTypes.h>
+ #include <WebCore/DocumentEnums.h>
+ #include <WebCore/EventTarget.h>
+ #include <WebCore/EventTargetInterfaces.h>
+@@ -242,7 +243,7 @@ class DOMWindow : public RefCounted<DOMWindow>, public EventTarget {
+     // frame), we would like to zero out m_frame to avoid being confused
+     // by the document that is currently active in m_frame.
+     bool isCurrentlyDisplayedInFrame() const;
+-    void printErrorMessage(const String&) const;
++    void printErrorMessage(const String&, MessageSource = MessageSource::JS) const;
+     String crossDomainAccessErrorMessage(const LocalDOMWindow& activeWindow, IncludeTargetOrigin);
+     bool isInsecureScriptAccess(const LocalDOMWindow& activeWindow, const URL&);
+ 
+diff --git a/Source/WebCore/page/EventSource.cpp b/Source/WebCore/page/EventSource.cpp
+index 79819514569b3..d0a465c1c6a8c 100644
+--- a/Source/WebCore/page/EventSource.cpp
++++ b/Source/WebCore/page/EventSource.cpp
+@@ -209,7 +209,7 @@ bool EventSource::responseIsValid(const ResourceResponse& response) const
+     if (!equalLettersIgnoringASCIICase(response.mimeType(), "text/event-stream"_s)) {
+         auto message = makeString("EventSource's response has a MIME type (\""_s, response.mimeType(), "\") that is not \"text/event-stream\". Aborting the connection."_s);
+         // FIXME: Console message would be better with a source code location; where would we get that?
+-        protect(scriptExecutionContext())->addConsoleMessage(MessageSource::JS, MessageLevel::Error, WTF::move(message));
++        protect(scriptExecutionContext())->addConsoleMessage(MessageSource::Network, MessageLevel::Error, WTF::move(message));
+         return false;
+     }
+ 
+@@ -219,7 +219,7 @@ bool EventSource::responseIsValid(const ResourceResponse& response) const
+     if (!charset.isEmpty() && !equalLettersIgnoringASCIICase(charset, "utf-8"_s)) {
+         auto message = makeString("EventSource's response has a charset (\""_s, charset, "\") that is not UTF-8. The response will be decoded as UTF-8."_s);
+         // FIXME: Console message would be better with a source code location; where would we get that?
+-        protect(scriptExecutionContext())->addConsoleMessage(MessageSource::JS, MessageLevel::Error, WTF::move(message));
++        protect(scriptExecutionContext())->addConsoleMessage(MessageSource::Network, MessageLevel::Error, WTF::move(message));
+     }
+ 
+     return true;
+diff --git a/Source/WebCore/page/LocalDOMWindow.cpp b/Source/WebCore/page/LocalDOMWindow.cpp
+index 64e9be0c47937..fc5554f69d760 100644
+--- a/Source/WebCore/page/LocalDOMWindow.cpp
++++ b/Source/WebCore/page/LocalDOMWindow.cpp
+@@ -1259,7 +1259,7 @@ void LocalDOMWindow::alert(const String& message)
+ 
+     RefPtr document = this->document();
+     if (document->isSandboxed(SandboxFlag::Modals)) {
+-        printErrorMessage("Use of window.alert is not allowed in a sandboxed frame when the allow-modals flag is not set."_s);
++        printErrorMessage("Use of window.alert is not allowed in a sandboxed frame when the allow-modals flag is not set."_s, MessageSource::Security);
+         return;
+     }
+ 
+@@ -1288,7 +1288,7 @@ bool LocalDOMWindow::confirmForBindings(const String& message)
+ 
+     RefPtr document = this->document();
+     if (document->isSandboxed(SandboxFlag::Modals)) {
+-        printErrorMessage("Use of window.confirm is not allowed in a sandboxed frame when the allow-modals flag is not set."_s);
++        printErrorMessage("Use of window.confirm is not allowed in a sandboxed frame when the allow-modals flag is not set."_s, MessageSource::Security);
+         return false;
+     }
+ 
+@@ -1317,7 +1317,7 @@ String LocalDOMWindow::prompt(const String& message, const String& defaultValue)
+ 
+     RefPtr document = this->document();
+     if (document->isSandboxed(SandboxFlag::Modals)) {
+-        printErrorMessage("Use of window.prompt is not allowed in a sandboxed frame when the allow-modals flag is not set."_s);
++        printErrorMessage("Use of window.prompt is not allowed in a sandboxed frame when the allow-modals flag is not set."_s, MessageSource::Security);
+         return String();
+     }
+ 
+@@ -2384,7 +2384,7 @@ void LocalDOMWindow::startListeningForDeviceOrientationIfNecessary()
+     String innerMessage;
+     if (!isAllowedToUseDeviceOrientation(innerMessage) || !hasPermissionToReceiveDeviceMotionOrOrientationEvents(innerMessage)) {
+         if (RefPtr document = this->document())
+-            document->addConsoleMessage(MessageSource::JS, MessageLevel::Warning, makeString("No device orientation events will be fired, reason: "_s, innerMessage, '.'));
++            document->addConsoleMessage(MessageSource::Security, MessageLevel::Warning, makeString("No device orientation events will be fired, reason: "_s, innerMessage, '.'));
+         return;
+     }
+ 
+@@ -2413,7 +2413,7 @@ void LocalDOMWindow::startListeningForDeviceMotionIfNecessary()
+     if (!isAllowedToUseDeviceMotion(innerMessage) || !hasPermissionToReceiveDeviceMotionOrOrientationEvents(innerMessage)) {
+         failedToRegisterDeviceMotionEventListener();
+         if (RefPtr document = this->document())
+-            document->addConsoleMessage(MessageSource::JS, MessageLevel::Warning, makeString("No device motion events will be fired, reason: "_s, innerMessage, '.'));
++            document->addConsoleMessage(MessageSource::Security, MessageLevel::Warning, makeString("No device motion events will be fired, reason: "_s, innerMessage, '.'));
+         return;
+     }
+ 
+diff --git a/Source/WebCore/page/Location.cpp b/Source/WebCore/page/Location.cpp
+index 8838a13d3f6b4..b1819c63bd226 100644
+--- a/Source/WebCore/page/Location.cpp
++++ b/Source/WebCore/page/Location.cpp
+@@ -295,7 +295,7 @@ void Location::reload(LocalDOMWindow& activeWindow)
+     // Other location operations simply block use of JavaScript URLs cross origin.
+     if (!protect(activeDocument->securityOrigin())->isSameOriginDomain(protect(targetDocument->securityOrigin()))) {
+         Ref targetWindow = *targetDocument->window();
+-        targetWindow->printErrorMessage(targetWindow->crossDomainAccessErrorMessage(activeWindow, IncludeTargetOrigin::Yes));
++        targetWindow->printErrorMessage(targetWindow->crossDomainAccessErrorMessage(activeWindow, IncludeTargetOrigin::Yes), MessageSource::Security);
+         return;
+     }
+ 
+diff --git a/Source/WebCore/page/Quirks.cpp b/Source/WebCore/page/Quirks.cpp
+index 375fda360df17..b8d9e946d6f99 100644
+--- a/Source/WebCore/page/Quirks.cpp
++++ b/Source/WebCore/page/Quirks.cpp
+@@ -631,7 +631,7 @@ Quirks::StorageAccessResult Quirks::requestStorageAccessAndHandleClick(Completio
+         return Quirks::StorageAccessResult::ShouldNotCancelEvent;
+     }
+ 
+-    document->addConsoleMessage(MessageSource::Other, MessageLevel::Info, makeString("requestStorageAccess is invoked on behalf of domain \""_s, domainInNeedOfStorageAccess.string(), "\""_s));
++    document->addConsoleMessage(MessageSource::Storage, MessageLevel::Info, makeString("requestStorageAccess is invoked on behalf of domain \""_s, domainInNeedOfStorageAccess.string(), "\""_s));
+     DocumentStorageAccess::requestStorageAccessForNonDocumentQuirk(*document, WTF::move(domainInNeedOfStorageAccess), [firstPartyDomain, domainInNeedOfStorageAccess, completionHandler = WTF::move(completionHandler)](StorageAccessWasGranted storageAccessGranted) mutable {
+         if (storageAccessGranted == StorageAccessWasGranted::No) {
+             completionHandler(ShouldDispatchClick::Yes);
+@@ -995,7 +995,7 @@ ConsistentQueryParameterFilteringLevel Quirks::consistentQueryParameterFiltering
+ 
+     if (level != ConsistentQueryParameterFilteringLevel::Disabled && !wasLoggedOnce) {
+         RELEASE_LOG(Loading, "Quirks::consistentQueryParameterFilteringLevel: Enabling consistent privacy protections");
+-        protect(m_document)->addConsoleMessage(MessageSource::Other, MessageLevel::Info, "Enabling consistent privacy protections"_s);
++        protect(m_document)->addConsoleMessage(MessageSource::Security, MessageLevel::Info, "Enabling consistent privacy protections"_s);
+         wasLoggedOnce = true;
+     }
+ 
+diff --git a/Source/WebCore/xml/XMLHttpRequest.cpp b/Source/WebCore/xml/XMLHttpRequest.cpp
+index dc4bcf48b6c0f..3e44e7236ac19 100644
+--- a/Source/WebCore/xml/XMLHttpRequest.cpp
++++ b/Source/WebCore/xml/XMLHttpRequest.cpp
+@@ -94,13 +94,13 @@ static void replaceCharsetInMediaTypeIfNeeded(String& mediaType)
+     mediaType = parsedContentType->serialize();
+ }
+ 
+-static void logConsoleError(ScriptExecutionContext* context, const String& message)
++static void logConsoleError(ScriptExecutionContext* context, const String& message, MessageSource source = MessageSource::JS)
+ {
+     if (!context)
+         return;
+     // FIXME: It's not good to report the bad usage without indicating what source line it came from.
+     // We should pass additional parameters so we can tell the console where the mistake occurred.
+-    context->addConsoleMessage(MessageSource::JS, MessageLevel::Error, message);
++    context->addConsoleMessage(source, MessageLevel::Error, message);
+ }
+ 
+ Ref<XMLHttpRequest> XMLHttpRequest::create(ScriptExecutionContext& context)
+@@ -818,7 +818,7 @@ ExceptionOr<void> XMLHttpRequest::setRequestHeader(const String& name, const Str
+         return Exception { ExceptionCode::SyntaxError };
+ 
+     if (isForbiddenHeader(name, normalizedValue)) {
+-        logConsoleError(protect(scriptExecutionContext()).get(), makeString("Refused to set unsafe header \""_s, name, '"'));
++        logConsoleError(protect(scriptExecutionContext()).get(), makeString("Refused to set unsafe header \""_s, name, '"'), MessageSource::Security);
+         return { };
+     }
+ 
+diff --git a/Source/WebInspectorUI/UserInterface/Models/ConsoleMessage.js b/Source/WebInspectorUI/UserInterface/Models/ConsoleMessage.js
+index eadb9fcc40c51..6353014310b65 100644
+--- a/Source/WebInspectorUI/UserInterface/Models/ConsoleMessage.js
++++ b/Source/WebInspectorUI/UserInterface/Models/ConsoleMessage.js
+@@ -108,6 +108,7 @@ WI.ConsoleMessage.MessageSource = {
+     CSS: "css",
+     Accessibility: "accessibility",
+     Security: "security",
++    ContentBlocker: "content-blocker",
+     Media: "media",
+     MediaSource: "mediasource",
+     WebRTC: "webrtc",
+diff --git a/Source/WebInspectorUI/UserInterface/Models/IssueMessage.js b/Source/WebInspectorUI/UserInterface/Models/IssueMessage.js
+index dad739d4a14b1..5b3ef791a60da 100644
+--- a/Source/WebInspectorUI/UserInterface/Models/IssueMessage.js
++++ b/Source/WebInspectorUI/UserInterface/Models/IssueMessage.js
+@@ -65,8 +65,9 @@ WI.IssueMessage = class IssueMessage extends WI.Object
+         case WI.ConsoleMessage.MessageSource.ConsoleAPI:
+         case WI.ConsoleMessage.MessageSource.Storage:
+         case WI.ConsoleMessage.MessageSource.Rendering:
++        case WI.ConsoleMessage.MessageSource.ContentBlocker:
+         case WI.ConsoleMessage.MessageSource.Media:
+-        case WI.ConsoleMessage.MessageSource.Mediasource:
++        case WI.ConsoleMessage.MessageSource.MediaSource:
+         case WI.ConsoleMessage.MessageSource.WebRTC:
+         case WI.ConsoleMessage.MessageSource.ITPDebug:
+         case WI.ConsoleMessage.MessageSource.PrivateClickMeasurement:
+diff --git a/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp b/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp
+index e29ea8f157bec..e91106b2adf3a 100644
+--- a/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp
++++ b/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp
+@@ -867,12 +867,12 @@ bool NetworkResourceLoader::shouldInterruptLoadForXFrameOptions(const String& xF
+     }
+     case XFrameOptionsDisposition::Conflict: {
+         auto errorMessage = makeString("Multiple 'X-Frame-Options' headers with conflicting values ('"_s, xFrameOptions, "') encountered when loading '"_s, url.stringCenterEllipsizedToLength(), "'. Falling back to 'DENY'."_s);
+-        send(Messages::WebPage::AddConsoleMessage { frameID(),  MessageSource::JS, MessageLevel::Error, errorMessage, coreIdentifier() }, pageID());
++        send(Messages::WebPage::AddConsoleMessage { frameID(), MessageSource::Security, MessageLevel::Error, errorMessage, coreIdentifier() }, pageID());
+         return true;
+     }
+     case XFrameOptionsDisposition::Invalid: {
+         auto errorMessage = makeString("Invalid 'X-Frame-Options' header encountered when loading '"_s, url.stringCenterEllipsizedToLength(), "': '"_s, xFrameOptions, "' is not a recognized directive. The header will be ignored."_s);
+-        send(Messages::WebPage::AddConsoleMessage { frameID(),  MessageSource::JS, MessageLevel::Error, errorMessage, coreIdentifier() }, pageID());
++        send(Messages::WebPage::AddConsoleMessage { frameID(), MessageSource::Security, MessageLevel::Error, errorMessage, coreIdentifier() }, pageID());
+         return false;
+     }
+     }
+diff --git a/Source/WebKit/UIProcess/Cocoa/NavigationState.mm b/Source/WebKit/UIProcess/Cocoa/NavigationState.mm
+index e8aa4790d103e..8ae4370774528 100644
+--- a/Source/WebKit/UIProcess/Cocoa/NavigationState.mm
++++ b/Source/WebKit/UIProcess/Cocoa/NavigationState.mm
+@@ -467,12 +467,12 @@ static void interceptMarketplaceKitNavigation(Ref<API::NavigationAction>&& actio
+     if (RefPtr sourceFrame = action->sourceFrame())
+         sourceFrameID = sourceFrame->handle()->frameID();
+ 
+-    auto addConsoleError = [sourceFrameID, url = action->request().url(), weakPage = WeakPtr { page }](const String& error) {
++    auto addConsoleError = [sourceFrameID, url = action->request().url(), weakPage = WeakPtr { page }](MessageSource source, const String& error) {
+         RefPtr page = weakPage;
+         if (!sourceFrameID || !page)
+             return;
+ 
+-        page->addConsoleMessage(*sourceFrameID, MessageSource::Network, MessageLevel::Error, makeString("Can't handle MarketplaceKit link "_s, url.string(), " due to error: "_s, error));
++        page->addConsoleMessage(*sourceFrameID, source, MessageLevel::Error, makeString("Can't handle MarketplaceKit link "_s, url.string(), " due to error: "_s, error));
+     };
+ 
+     RefPtr mainFrame = page.mainFrame();
+@@ -481,9 +481,9 @@ static void interceptMarketplaceKitNavigation(Ref<API::NavigationAction>&& actio
+         RELEASE_LOG_ERROR(Loading, "NavigationState: can't handle MarketplaceKit navigation with shouldOpenExternalSchemes: %d, isProcessingUserGesture: %d, isRedirect: %d, requesterTopOriginIsNull: %d", action->shouldOpenExternalSchemes(), action->isProcessingUserGesture(), action->isRedirect(), topOrigin.isNull());
+ 
+         if (!action->isProcessingUserGesture())
+-            addConsoleError("must be activated via a user gesture"_s);
++            addConsoleError(MessageSource::Security, "must be activated via a user gesture"_s);
+         else if (action->isRedirect())
+-            addConsoleError("must be a direct link without a redirect"_s);
++            addConsoleError(MessageSource::Security, "must be a direct link without a redirect"_s);
+ 
+         return;
+     }
+@@ -501,7 +501,7 @@ static void interceptMarketplaceKitNavigation(Ref<API::NavigationAction>&& actio
+             return;
+ 
+         ensureOnMainRunLoop([addConsoleError = WTF::move(addConsoleError), error = protect(error)] mutable {
+-            addConsoleError([error description]);
++            addConsoleError(MessageSource::Other, [error description]);
+         });
+     }).get()];
+ }
+diff --git a/Source/WebKit/UIProcess/DigitalCredentials/WKDigitalCredentialsPicker.mm b/Source/WebKit/UIProcess/DigitalCredentials/WKDigitalCredentialsPicker.mm
+index 51154d56ef54b..508c2b58bc0bc 100644
+--- a/Source/WebKit/UIProcess/DigitalCredentials/WKDigitalCredentialsPicker.mm
++++ b/Source/WebKit/UIProcess/DigitalCredentials/WKDigitalCredentialsPicker.mm
+@@ -260,7 +260,7 @@ - (void)handlePresentmentCompletionWithResponse:(WKIdentityDocumentPresentmentRe
+                 consoleMessage = makeString(consoleMessage, " ("_s, String(debugDescription.get()), ")"_s);
+ 
+             auto targetFrameID = page->focusedFrame() ? page->focusedFrame()->frameID() : page->mainFrame()->frameID();
+-            page->addConsoleMessage(targetFrameID, MessageSource::JS, MessageLevel::Error, makeString("Digital Credential request failed: "_s, consoleMessage));
++            page->addConsoleMessage(targetFrameID, MessageSource::Other, MessageLevel::Error, makeString("Digital Credential request failed: "_s, consoleMessage));
+         }
+     }
+     [self completeWith:WTF::move(result)];
+diff --git a/Source/WebKit/WebProcess/Network/WebResourceLoader.cpp b/Source/WebKit/WebProcess/Network/WebResourceLoader.cpp
+index 0ce4bdf887511..62476796ae6e1 100644
+--- a/Source/WebKit/WebProcess/Network/WebResourceLoader.cpp
++++ b/Source/WebKit/WebProcess/Network/WebResourceLoader.cpp
+@@ -410,10 +410,11 @@ void WebResourceLoader::didFailServiceWorkerLoad(const ResourceError& error)
+ {
+     RefPtr coreLoader = m_coreLoader;
+     if (RefPtr document = coreLoader->frame() ? coreLoader->frame()->document() : nullptr) {
++        auto source = error.isAccessControl() ? MessageSource::Security : MessageSource::Network;
+         if (coreLoader->options().destination != FetchOptions::Destination::EmptyString || error.isGeneral())
+-            document->addConsoleMessage(MessageSource::JS, MessageLevel::Error, error.localizedDescription());
++            document->addConsoleMessage(source, MessageLevel::Error, error.localizedDescription());
+         if (coreLoader->options().destination != FetchOptions::Destination::EmptyString)
+-            document->addConsoleMessage(MessageSource::JS, MessageLevel::Error, makeString("Cannot load "_s, error.failingURL().string(), '.'));
++            document->addConsoleMessage(source, MessageLevel::Error, makeString("Cannot load "_s, error.failingURL().string(), '.'));
+     }
+ 
+     didFailResourceLoad(error);
+diff --git a/Source/WebKit/WebProcess/WebPage/WebPage.cpp b/Source/WebKit/WebProcess/WebPage/WebPage.cpp
+index e195b0c11f155..7267b9c37d862 100644
+--- a/Source/WebKit/WebProcess/WebPage/WebPage.cpp
++++ b/Source/WebKit/WebProcess/WebPage/WebPage.cpp
+@@ -2654,7 +2654,7 @@ void WebPage::dispatchCrossOriginBeforeUnloadCheckForFrame(WebCore::FrameIdentif
+     if (frameOrigin->isSameOriginDomain(navigatingFrameOrigin.securityOrigin()))
+         return;
+ 
+-    document->addConsoleMessage(MessageSource::JS, MessageLevel::Error, "Blocked attempt to show beforeunload confirmation dialog on behalf of a frame with different security origin. Protocols, domains, and ports must match."_s);
++    document->addConsoleMessage(MessageSource::Security, MessageLevel::Error, "Blocked attempt to show beforeunload confirmation dialog on behalf of a frame with different security origin. Protocols, domains, and ports must match."_s);
+ }
+ 
+ void WebPage::sendClose()

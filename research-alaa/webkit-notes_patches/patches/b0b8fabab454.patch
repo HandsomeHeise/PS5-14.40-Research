@@ -1,0 +1,330 @@
+From b0b8fabab454dd8123b588052bb46750535c744f Mon Sep 17 00:00:00 2001
+From: Darryl Parkinson <d_parkinson@apple.com>
+Date: Thu, 10 Dec 2026 09:23:42 -0800
+Subject: [PATCH] Prewarm an Enhanced Security process for the Site Isolation
+ shared process https://bugs.webkit.org/show_bug.cgi?id=332921
+ rdar://193564233
+
+Reviewed by Ben Nham.
+
+With SiteIsolationSharedProcessEnhancedSecurityEnabled on, the shared process has Enhanced Security, so it can never
+use one of the standard prewarmed processes and launches on demand.
+
+Site Isolation keeps two prewarmed processes so that cross site frames don't wait on a launch. Once a page in the pool
+has navigated with the flag on, WebProcessPool::prewarmProcess launches the second of them with Enhanced Security, after
+a standard one exists. The existing exact match in tryTakePrewarmedProcess lets the shared process, or any other
+EnabledPolicy request, take it, and keeps standard requests off it. Nothing changes with the flag off, which is the
+default, or when the default prewarmed process is a Lockdown Mode or Enhanced Security process.
+
+The new BrowsingContextGroup::shouldUseEnhancedSecurityForSharedProcess is shared by sharedProcessForSite and the pool.
+The pool records it from the navigating page's preferences, like m_hasUsedSiteIsolation, and doesn't reset it. With the
+flag on, standard pages in that pool have one prewarmed process instead of two.
+
+Test: Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurityPolicies.mm
+
+* Source/WebKit/UIProcess/API/Cocoa/WKProcessPool.mm:
+(-[_WKWebContentProcessInfo initWithTaskInfo:process:]):
+* Source/WebKit/UIProcess/API/Cocoa/WKProcessPoolPrivate.h:
+* Source/WebKit/UIProcess/BrowsingContextGroup.cpp:
+(WebKit::BrowsingContextGroup::sharedProcessForSite):
+(WebKit::BrowsingContextGroup::shouldUseEnhancedSecurityForSharedProcess):
+* Source/WebKit/UIProcess/BrowsingContextGroup.h:
+* Source/WebKit/UIProcess/WebProcessPool.cpp:
+(WebKit::WebProcessPool::prewarmProcess):
+(WebKit::WebProcessPool::shouldPrewarmEnhancedSecurityProcessForSharedProcess):
+(WebKit::WebProcessPool::processForNavigation):
+* Source/WebKit/UIProcess/WebProcessPool.h:
+* Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurityPolicies.mm:
+(enhancedSecurityTestConfiguration):
+(sharedProcessTestWebView):
+(prewarmingProcessPool):
+(prewarmedProcessCounts):
+(waitForPrewarmedProcessCounts):
+(TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityUsesPrewarmedProcess)):
+(TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityFlagOffPrewarmsStandardProcesses)):
+
+Canonical link: https://commits.webkit.org/329604@main
+---
+ .../UIProcess/API/Cocoa/WKProcessPool.mm      |  4 +
+ .../API/Cocoa/WKProcessPoolPrivate.h          |  1 +
+ .../WebKit/UIProcess/BrowsingContextGroup.cpp |  9 +-
+ .../WebKit/UIProcess/BrowsingContextGroup.h   |  1 +
+ Source/WebKit/UIProcess/WebProcessPool.cpp    | 25 ++++-
+ Source/WebKit/UIProcess/WebProcessPool.h      |  2 +
+ .../WKWebView/EnhancedSecurityPolicies.mm     | 98 ++++++++++++++++++-
+ 7 files changed, 133 insertions(+), 7 deletions(-)
+
+diff --git a/Source/WebKit/UIProcess/API/Cocoa/WKProcessPool.mm b/Source/WebKit/UIProcess/API/Cocoa/WKProcessPool.mm
+index 6ed2c91add7ca..c7210ae0ae6f2 100644
+--- a/Source/WebKit/UIProcess/API/Cocoa/WKProcessPool.mm
++++ b/Source/WebKit/UIProcess/API/Cocoa/WKProcessPool.mm
+@@ -908,6 +908,7 @@ @implementation _WKWebContentProcessInfo {
+     NSTimeInterval _totalForegroundTime;
+     NSTimeInterval _totalBackgroundTime;
+     NSTimeInterval _totalSuspendedTime;
++    BOOL _enhancedSecurity;
+ }
+ 
+ @synthesize webContentState = _webContentState;
+@@ -916,6 +917,7 @@ @implementation _WKWebContentProcessInfo {
+ @synthesize totalForegroundTime = _totalForegroundTime;
+ @synthesize totalBackgroundTime = _totalBackgroundTime;
+ @synthesize totalSuspendedTime = _totalSuspendedTime;
++@synthesize enhancedSecurity = _enhancedSecurity;
+ 
+ - (instancetype)initWithTaskInfo:(const WebKit::AuxiliaryProcessProxy::TaskInfo&)info process:(const WebKit::WebProcessProxy&)process
+ {
+@@ -945,6 +947,8 @@ - (instancetype)initWithTaskInfo:(const WebKit::AuxiliaryProcessProxy::TaskInfo&
+     _totalBackgroundTime = process.totalBackgroundTime().seconds();
+     _totalSuspendedTime = process.totalSuspendedTime().seconds();
+ 
++    _enhancedSecurity = WebKit::isEnhancedSecurityEnabledForState(process.enhancedSecurity());
++
+     return self;
+ }
+ 
+diff --git a/Source/WebKit/UIProcess/API/Cocoa/WKProcessPoolPrivate.h b/Source/WebKit/UIProcess/API/Cocoa/WKProcessPoolPrivate.h
+index f026b97997c0e..9acdb30e9fe75 100644
+--- a/Source/WebKit/UIProcess/API/Cocoa/WKProcessPoolPrivate.h
++++ b/Source/WebKit/UIProcess/API/Cocoa/WKProcessPoolPrivate.h
+@@ -76,6 +76,7 @@ WK_CLASS_AVAILABLE(macos(14.5), ios(17.5), visionos(1.2))
+ @property (nonatomic, readonly) NSTimeInterval totalForegroundTime;
+ @property (nonatomic, readonly) NSTimeInterval totalBackgroundTime;
+ @property (nonatomic, readonly) NSTimeInterval totalSuspendedTime;
++@property (nonatomic, readonly) BOOL enhancedSecurity WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
+ @end
+ 
+ @interface WKProcessPool ()
+diff --git a/Source/WebKit/UIProcess/BrowsingContextGroup.cpp b/Source/WebKit/UIProcess/BrowsingContextGroup.cpp
+index 4af1014fb4d62..0fc8cb603b339 100644
+--- a/Source/WebKit/UIProcess/BrowsingContextGroup.cpp
++++ b/Source/WebKit/UIProcess/BrowsingContextGroup.cpp
+@@ -125,8 +125,7 @@ void BrowsingContextGroup::sharedProcessForSite(WebsiteDataStore& websiteDataSto
+         return completionHandler(existingSharedProcess.get());
+     }
+ 
+-    if (!isEnhancedSecurityEnabledForState(enhancedSecurity) && lockdownMode == WebProcessProxy::LockdownMode::Disabled
+-        && preferences.siteIsolationSharedProcessEnhancedSecurityEnabled() && !preferences.enhancedSecurityForceDisabled())
++    if (!isEnhancedSecurityEnabledForState(enhancedSecurity) && shouldUseEnhancedSecurityForSharedProcess(preferences, lockdownMode))
+         enhancedSecurity = EnhancedSecurity::EnabledPolicy;
+ 
+     Ref process = protect(pageConfiguration.processPool())->processForSite(websiteDataStore, WebProcessProxy::IsolatedProcessType::Shared, site, mainFrameSite, lockdownMode, enhancedSecurity, pageConfiguration, processCrossOriginIsolationForBrowsingContextGroup(m_crossOriginMode));
+@@ -140,6 +139,12 @@ void BrowsingContextGroup::sharedProcessForSite(WebsiteDataStore& websiteDataSto
+     completionHandler(frameProcess.ptr());
+ }
+ 
++bool BrowsingContextGroup::shouldUseEnhancedSecurityForSharedProcess(const WebPreferences& preferences, WebProcessProxy::LockdownMode lockdownMode)
++{
++    return preferences.siteIsolationEnabled() && preferences.siteIsolationSharedProcessEnabled() && preferences.siteIsolationSharedProcessEnhancedSecurityEnabled()
++        && !preferences.enhancedSecurityForceDisabled() && lockdownMode == WebProcessProxy::LockdownMode::Disabled;
++}
++
+ bool BrowsingContextGroup::canUseProcessForCrossOriginIsolation(const WebProcessProxy& process) const
+ {
+     if (m_crossOriginMode == CrossOriginMode::Isolated)
+diff --git a/Source/WebKit/UIProcess/BrowsingContextGroup.h b/Source/WebKit/UIProcess/BrowsingContextGroup.h
+index f5a06a88dcaa4..97d36b5222a55 100644
+--- a/Source/WebKit/UIProcess/BrowsingContextGroup.h
++++ b/Source/WebKit/UIProcess/BrowsingContextGroup.h
+@@ -83,6 +83,7 @@ class BrowsingContextGroup : public RefCountedAndCanMakeWeakPtr<BrowsingContextG
+     NODELETE bool canUseProcessForNavigation(const WebProcessProxy&, const WebsiteDataStore&, WebProcessProxy::LockdownMode, EnhancedSecurity) const;
+     NODELETE bool hasSameModesAs(const BrowsingContextGroup&) const;
+ 
++    NODELETE static bool shouldUseEnhancedSecurityForSharedProcess(const WebPreferences&, WebProcessProxy::LockdownMode);
+     void sharedProcessForSite(WebsiteDataStore&, API::WebsitePolicies*, const WebPreferences&, const WebCore::Site&, const WebCore::Site& mainFrameSite, WebProcessProxy::LockdownMode, EnhancedSecurity, API::PageConfiguration&, IsMainFrame, CompletionHandler<void(FrameProcess*)>&&);
+     Ref<FrameProcess> ensureProcessForSite(const WebCore::Site&, const WebCore::Site& mainFrameSite, WebProcessProxy&, const WebPreferences&, LoadedWebArchive = LoadedWebArchive::No, BrowsingContextGroupUpdate = BrowsingContextGroupUpdate::AddProcessAndInjectBrowsingContext);
+     RefPtr<FrameProcess> processForSite(const WebCore::Site&);
+diff --git a/Source/WebKit/UIProcess/WebProcessPool.cpp b/Source/WebKit/UIProcess/WebProcessPool.cpp
+index cdaedc95e808c..724226f8d4fa7 100644
+--- a/Source/WebKit/UIProcess/WebProcessPool.cpp
++++ b/Source/WebKit/UIProcess/WebProcessPool.cpp
+@@ -1211,13 +1211,31 @@ void WebProcessPool::prewarmProcess(WebsiteDataStore* websiteDataStore)
+         return;
+     }
+ 
+-    WEBPROCESSPOOL_RELEASE_LOG(PerformanceLogging, "prewarmProcess: Prewarming a WebProcess for performance");
+-
+     auto lockdownMode = lockdownModeEnabledBySystem() ? WebProcessProxy::LockdownMode::Enabled : WebProcessProxy::LockdownMode::Disabled;
+     auto enhancedSecurity = defaultEnhancedSecurity(*this, lockdownMode, protect(m_defaultPageGroup->preferences()));
++    if (shouldPrewarmEnhancedSecurityProcessForSharedProcess(lockdownMode, enhancedSecurity))
++        enhancedSecurity = EnhancedSecurity::EnabledPolicy;
++
++    WEBPROCESSPOOL_RELEASE_LOG(PerformanceLogging, "prewarmProcess: Prewarming a WebProcess for performance (enhancedSecurity=%d)", isEnhancedSecurityEnabledForState(enhancedSecurity));
+     createNewWebProcess(websiteDataStore, lockdownMode, enhancedSecurity, WebProcessProxy::EnableWebAssemblyDebugger::No, WebProcessProxy::IsPrewarmed::Yes);
+ }
+ 
++bool WebProcessPool::shouldPrewarmEnhancedSecurityProcessForSharedProcess(WebProcessProxy::LockdownMode lockdownMode, EnhancedSecurity enhancedSecurity)
++{
++    if (!m_hasUsedSharedProcessEnhancedSecurity || lockdownMode == WebProcessProxy::LockdownMode::Enabled || isEnhancedSecurityEnabledForState(enhancedSecurity))
++        return false;
++
++    bool hasStandardProcess = false;
++    for (Ref process : m_prewarmedProcesses) {
++        if (process->wasTerminated() || process->lockdownMode() == WebProcessProxy::LockdownMode::Enabled)
++            continue;
++        if (isEnhancedSecurityEnabledForState(process->enhancedSecurity()))
++            return false;
++        hasStandardProcess = true;
++    }
++    return hasStandardProcess;
++}
++
+ void WebProcessPool::enableProcessTermination()
+ {
+     WEBPROCESSPOOL_RELEASE_LOG(Process, "enableProcessTermination:");
+@@ -2529,6 +2547,9 @@ void WebProcessPool::processForNavigation(WebPageProxy& page, WebFrameProxy& fra
+         m_webProcessCache->updateCapacity(*this);
+     }
+ 
++    if (!m_hasUsedSharedProcessEnhancedSecurity && BrowsingContextGroup::shouldUseEnhancedSecurityForSharedProcess(protect(page.preferences()), lockdownMode))
++        m_hasUsedSharedProcessEnhancedSecurity = true;
++
+     bool isMainFrameNavigation = frame.isMainFrame();
+     Ref sourceProcess = frame.process();
+ 
+diff --git a/Source/WebKit/UIProcess/WebProcessPool.h b/Source/WebKit/UIProcess/WebProcessPool.h
+index ecb9c377a5276..64f44922a6efa 100644
+--- a/Source/WebKit/UIProcess/WebProcessPool.h
++++ b/Source/WebKit/UIProcess/WebProcessPool.h
+@@ -677,6 +677,7 @@ class WebProcessPool final
+     Ref<WebProcessProxy> createNewWebProcess(WebsiteDataStore*, WebProcessProxy::LockdownMode, EnhancedSecurity, WebProcessProxy::EnableWebAssemblyDebugger = WebProcessProxy::EnableWebAssemblyDebugger::No, WebProcessProxy::IsPrewarmed = WebProcessProxy::IsPrewarmed::No, ProcessCrossOriginIsolation = ProcessCrossOriginIsolation::None, JSCOptionsForWebProcess = { });
+ 
+     RefPtr<WebProcessProxy> tryTakePrewarmedProcess(WebsiteDataStore&, WebProcessProxy::LockdownMode, EnhancedSecurity, const API::PageConfiguration&, ProcessCrossOriginIsolation);
++    bool shouldPrewarmEnhancedSecurityProcessForSharedProcess(WebProcessProxy::LockdownMode, EnhancedSecurity);
+     void shutDownPrewarmedProcessesForWebsiteDataStore(WebsiteDataStore&);
+ 
+     void initializeNewWebProcess(WebProcessProxy&, WebsiteDataStore*, WebProcessProxy::IsPrewarmed = WebProcessProxy::IsPrewarmed::No, WebProcessProxy::EnableWebAssemblyDebugger = WebProcessProxy::EnableWebAssemblyDebugger::No, JSCOptionsForWebProcess = { });
+@@ -824,6 +825,7 @@ class WebProcessPool final
+     WeakHashSet<WebProcessProxy> m_prewarmedProcesses;
+ 
+     bool m_hasUsedSiteIsolation { false };
++    bool m_hasUsedSharedProcessEnhancedSecurity { false };
+ 
+     HashMap<PAL::SessionID, WeakPtr<WebProcessProxy>> m_dummyProcessProxies; // Lightweight WebProcessProxy objects without backing process.
+ 
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurityPolicies.mm b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurityPolicies.mm
+index 2cc7838c78354..18ce89d36d596 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurityPolicies.mm
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurityPolicies.mm
+@@ -187,9 +187,12 @@ static void testAlertWithEnhancedSecurity(RetainPtr<TestUIDelegate> uiDelegate,
+     const TestWebKitAPI::HTTPServer* secureServer = nullptr,
+     bool useSiteIsolation = false,
+     bool useNonPersistentStore = true,
+-    UseSharedProcess useSharedProcess = UseSharedProcess::No)
++    UseSharedProcess useSharedProcess = UseSharedProcess::No,
++    WKProcessPool *processPool = nil)
+ {
+     auto configuration = [WKWebViewConfiguration _test_configurationWithTestPlugInClassName:@"WebProcessPlugInWithInternals" configureJSCForTesting:YES];
++    if (processPool)
++        [configuration setProcessPool:processPool];
+ 
+     [configuration preferences].javaScriptCanOpenWindowsAutomatically = YES;
+ 
+@@ -631,9 +634,9 @@ HTTPServer plaintextServer({
+ 
+ // MARK: - Site Isolation Shared Process Tests
+ 
+-static std::pair<RetainPtr<TestWKWebView>, RetainPtr<TestNavigationDelegate>> sharedProcessTestWebView(const HTTPServer& secureServer, UseSharedProcess useSharedProcess = UseSharedProcess::YesWithEnhancedSecurity)
++static std::pair<RetainPtr<TestWKWebView>, RetainPtr<TestNavigationDelegate>> sharedProcessTestWebView(const HTTPServer& secureServer, UseSharedProcess useSharedProcess = UseSharedProcess::YesWithEnhancedSecurity, WKProcessPool *processPool = nil)
+ {
+-    RetainPtr webView = enhancedSecurityTestConfiguration(nullptr, &secureServer, true, true, useSharedProcess);
++    RetainPtr webView = enhancedSecurityTestConfiguration(nullptr, &secureServer, true, true, useSharedProcess, processPool);
+     RetainPtr navigationDelegate = adoptNS([TestNavigationDelegate new]);
+     [navigationDelegate allowAnyTLSCertificate];
+     [webView setNavigationDelegate:navigationDelegate.get()];
+@@ -1421,6 +1424,95 @@ HTTPServer secureServer({
+     EXPECT_WK_STREQ(processVariantForFrame(webView.get(), adFrame.get()), "standard");
+ }
+ 
++// Enhanced Security is on by default on watchOS and tvOS, so prewarmed processes would all be Enhanced Security there.
++#if !PLATFORM(WATCHOS) && !PLATFORM(APPLETV)
++
++static RetainPtr<WKProcessPool> prewarmingProcessPool()
++{
++    RetainPtr configuration = adoptNS([[_WKProcessPoolConfiguration alloc] init]);
++    configuration.get().prewarmsProcessesAutomatically = YES;
++    return adoptNS([[WKProcessPool alloc] _initWithConfiguration:configuration.get()]);
++}
++
++struct PrewarmedProcessCounts {
++    unsigned standard { 0 };
++    unsigned enhancedSecurity { 0 };
++    unsigned total { 0 };
++};
++
++static PrewarmedProcessCounts prewarmedProcessCounts(WKProcessPool *processPool)
++{
++    PrewarmedProcessCounts counts;
++    RetainPtr prewarmedProcessIdentifiers = [processPool _prewarmedProcessIdentifiersForTesting];
++    counts.total = [prewarmedProcessIdentifiers count];
++    for (_WKWebContentProcessInfo *info in [WKProcessPool _webContentProcessInfoForTesting]) {
++        if (![prewarmedProcessIdentifiers containsObject:@(info.pid)])
++            continue;
++        if (info.enhancedSecurity)
++            ++counts.enhancedSecurity;
++        else
++            ++counts.standard;
++    }
++    return counts;
++}
++
++static bool waitForPrewarmedProcessCounts(WKProcessPool *processPool, unsigned standard, unsigned enhancedSecurity)
++{
++    return TestWebKitAPI::Util::waitFor([&] {
++        auto counts = prewarmedProcessCounts(processPool);
++        return counts.total == standard + enhancedSecurity && counts.standard == standard && counts.enhancedSecurity == enhancedSecurity;
++    });
++}
++
++TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityUsesPrewarmedProcess)
++{
++    HTTPServer secureServer({
++        { "/main"_s, { mainPageWithAdFrame } },
++        { "/ad"_s, { "ad"_s } },
++        { "/other"_s, { "<iframe src='https://apple.com/ad'></iframe>"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    RetainPtr processPool = prewarmingProcessPool();
++    auto [webView, navigationDelegate] = sharedProcessTestWebView(secureServer, UseSharedProcess::YesWithEnhancedSecurity, processPool.get());
++    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/main"]]];
++    [navigationDelegate waitForDidFinishNavigation];
++    EXPECT_WK_STREQ(processVariantForFrame(webView.get(), [webView firstChildFrame]), "security");
++
++    ASSERT_TRUE(waitForPrewarmedProcessCounts(processPool.get(), 1, 1));
++    RetainPtr prewarmedProcessIdentifiers = [processPool _prewarmedProcessIdentifiersForTesting];
++
++    auto [secondWebView, secondNavigationDelegate] = sharedProcessTestWebView(secureServer, UseSharedProcess::YesWithEnhancedSecurity, processPool.get());
++    [secondWebView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.org/other"]]];
++    [secondNavigationDelegate waitForDidFinishNavigation];
++
++    RetainPtr<WKFrameInfo> mainFrame = [secondWebView mainFrame].info;
++    RetainPtr<WKFrameInfo> adFrame = [secondWebView firstChildFrame];
++    EXPECT_TRUE([prewarmedProcessIdentifiers containsObject:@(mainFrame.get()._processIdentifier)]);
++    EXPECT_TRUE([prewarmedProcessIdentifiers containsObject:@(adFrame.get()._processIdentifier)]);
++    EXPECT_WK_STREQ(processVariantForFrame(secondWebView.get(), mainFrame.get()), "standard");
++    EXPECT_WK_STREQ(processVariantForFrame(secondWebView.get(), adFrame.get()), "security");
++
++    EXPECT_TRUE(waitForPrewarmedProcessCounts(processPool.get(), 1, 1));
++}
++
++TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityFlagOffPrewarmsStandardProcesses)
++{
++    HTTPServer secureServer({
++        { "/main"_s, { mainPageWithAdFrame } },
++        { "/ad"_s, { "ad"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    RetainPtr processPool = prewarmingProcessPool();
++    auto [webView, navigationDelegate] = sharedProcessTestWebView(secureServer, UseSharedProcess::Yes, processPool.get());
++    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/main"]]];
++    [navigationDelegate waitForDidFinishNavigation];
++    EXPECT_WK_STREQ(processVariantForFrame(webView.get(), [webView firstChildFrame]), "standard");
++
++    EXPECT_TRUE(waitForPrewarmedProcessCounts(processPool.get(), 2, 0));
++}
++
++#endif // !PLATFORM(WATCHOS) && !PLATFORM(APPLETV)
++
+ // MARK: - HTTPS First Upgrade Tests
+ 
+ static void runHttpsFirstUpgradeDisablesEnhancedSecurity(bool useSiteIsolation)

@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "chiaki-ng": {
+      "command": "python",
+      "args": [
+        "F:\\PS5-14.10-Research\\tools\\chiaki-mcp-stdio.py"
+      ]
+    }
+  }
+}

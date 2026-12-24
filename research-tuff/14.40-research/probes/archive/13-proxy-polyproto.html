@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>14.40 proxy poly-proto handler</title>
+<style>
+  body{background:#0e1014;color:#d6dae2;font:14px/1.55 ui-monospace,Consolas,monospace;margin:0;padding:24px;max-width:900px}
+  h1{font-size:16px;color:#d98a8a;margin:0 0 4px}
+  p.sub{color:#6c7686;margin:0 0 14px;font-size:12px}
+  button{background:#1a2230;color:#cfe4dc;border:1px solid #2c3a4c;padding:8px 14px;border-radius:4px;font:inherit;cursor:pointer}
+  #out{white-space:pre-wrap;font-size:12px;color:#9aa4b2;border-top:1px solid #232833;padding-top:12px;margin-top:16px}
+</style>
+</head>
+<body>
+<h1>proxy handler-traps cache vs poly-proto handler</h1>
+<p class="sub">
+  A poly-proto handler keeps its prototype in the object, so Object.setPrototypeOf(null)
+  leaves its StructureID unchanged. The handler-traps cache then treats a matching
+  StructureID as proof the prototype is still an object and dereferences a null JSValue.
+  Confirmed crash on the 1400-era JSC build; this probe checks whether 14.40 carries it.
+  Direct page load: the crash happens without a click.
+</p>
+<div id="out"></div>
+
+<script src="../lib/probe.js"></script>
+<script>
+(function () {
+  R.init("proxy-polyproto");
+
+  function log(k, v) {
+    var d = document.createElement("div");
+    d.textContent = k + "  " + v;
+    document.getElementById("out").appendChild(d);
+  }
+
+  function makePolyProtoObject() {
+    function foo() {
+      class C { constructor() { this._field = 42; } }
+      return new C;
+    }
+    for (var i = 0; i < 15; ++i) foo();
+    return foo();
+  }
+
+  R.event("step", { at: "start" });
+  R.flushNow();
+  log("start", "poly-proto handler");
+
+  var handler = makePolyProtoObject();
+  Object.setPrototypeOf(handler, Object.prototype);
+  handler.get = function (target, key) { return "got " + key; };
+
+  var proxy = new Proxy({}, handler);
+  var first = proxy.foo;
+  R.event("step", { at: "first-get", value: String(first).slice(0, 40) });
+  R.flushNow();
+  log("first get", String(first));
+
+  Object.setPrototypeOf(handler, null);
+
+  R.event("step", { at: "before-crash-get" });
+  R.flushNow();
+  log("about to re-enter with null prototype", "if the page never sends done, it crashed");
+
+  var second = proxy.foo;
+  R.event("step", { at: "second-get", value: String(second).slice(0, 40) });
+  R.flushNow();
+  log("second get", String(second));
+
+  /* second block from the upstream test: ownKeys path */
+  var h2 = makePolyProtoObject();
+  Object.setPrototypeOf(h2, Object.prototype);
+  var p2 = new Proxy({ a: 1 }, h2);
+  var keys1 = Object.keys(p2).join();
+  Object.setPrototypeOf(h2, null);
+  var keys2 = Object.keys(p2).join();
+  R.event("step", { at: "ownkeys", keys1: keys1, keys2: keys2 });
+  log("ownKeys", keys1 + " / " + keys2);
+
+  R.event("done", { fw: R.firmware });
+  R.flushNow();
+})();
+</script>
+</body>
+</html>

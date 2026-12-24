@@ -1,0 +1,697 @@
+From 24cbbc2e31f9cf2549ec8ec451171c625322b4dd Mon Sep 17 00:00:00 2001
+From: Anne van Kesteren <annevk@annevk.nl>
+Date: Wed, 18 Nov 2026 21:14:57 -0800
+Subject: [PATCH] Make the browsing context group own its pages' website data
+ store https://bugs.webkit.org/show_bug.cgi?id=331991 rdar://193020388
+
+Reviewed by Alex Christensen.
+
+A page held a website data store of its own next to its browsing context
+group's, as a main frame web archive load switched the page's store at
+navigation action time, both into the archive's ephemeral store and back
+out of it. A load that then failed or was cancelled left the page on the
+other store: after a cancelled archive load, later loads used the archive's
+ephemeral store, without the user's cookies. A second archive also made the
+first archive's store the one to return to.
+
+Like other data store changes, an archive load now only chooses its store,
+and the page takes it, and the store to return to, when the load commits.
+The store to return to stays the one from before the first archive.
+
+A page's store is then always its group's, so WebPageProxy no longer holds
+one, and the group keeps its store alive instead of referencing it weakly.
+Back/forward items no longer hold the store of an archive either, as their
+group does. The provisional page and the commit register the page with the
+stores it uses, so the page no longer stays registered with the store from
+before the archive, and an archive's popup no longer registers with it.
+swapToProvisionalPage() enables logging after it adopts the provisional
+page's group, whose store it now uses.
+
+Enhanced Security domain tracking now uses the navigation's store, which
+before the commit is no longer the page's. A site isolation assert in
+continueNavigationInNewProcess() that compared the new process's store with
+the page's is removed, as ensureProcessForSite() compares it with the
+group's.
+
+Tests: TestWebKitAPI.WebArchive.CancelledLoadKeepsWebsiteDataStore
+       TestWebKitAPI.WebArchive.LeavingSecondWebArchiveRestoresWebsiteDataStore
+
+Canonical link: https://commits.webkit.org/327264@main
+---
+ Source/WebKit/Shared/WebBackForwardListItem.h |  4 -
+ .../WebKit/UIProcess/BrowsingContextGroup.cpp |  6 +-
+ .../WebKit/UIProcess/BrowsingContextGroup.h   |  4 +-
+ .../WebKit/UIProcess/ProvisionalPageProxy.cpp |  2 +-
+ .../WebKit/UIProcess/WebBackForwardList.cpp   |  6 +-
+ Source/WebKit/UIProcess/WebBackForwardList.h  |  2 +-
+ .../WebKit/UIProcess/WebBackForwardList.swift |  7 --
+ Source/WebKit/UIProcess/WebPageProxy.cpp      | 93 +++++++++----------
+ Source/WebKit/UIProcess/WebPageProxy.h        |  8 +-
+ .../WebKit/WKWebView/CreateWebArchive.mm      | 93 +++++++++++++++++++
+ 10 files changed, 148 insertions(+), 77 deletions(-)
+
+diff --git a/Source/WebKit/Shared/WebBackForwardListItem.h b/Source/WebKit/Shared/WebBackForwardListItem.h
+index 4dcf51c4e31e5..80a69ccf48c31 100644
+--- a/Source/WebKit/Shared/WebBackForwardListItem.h
++++ b/Source/WebKit/Shared/WebBackForwardListItem.h
+@@ -72,8 +72,6 @@ class WebBackForwardListItem : public API::ObjectImpl<API::Object::Type::BackFor
+ 
+     const URL& resourceDirectoryURL() const LIFETIME_BOUND { return m_resourceDirectoryURL; }
+     void setResourceDirectoryURL(URL&& url) { m_resourceDirectoryURL = WTF::move(url); }
+-    RefPtr<WebsiteDataStore> dataStoreForWebArchive() const { return m_dataStoreForWebArchive; }
+-    void setDataStoreForWebArchive(WebsiteDataStore* dataStore) { m_dataStoreForWebArchive = dataStore; }
+ 
+     bool itemIsClone(const WebBackForwardListItem&);
+     bool hasSameMainFrameHistoryEntry(const WebBackForwardListItem&) const;
+@@ -115,8 +113,6 @@ class WebBackForwardListItem : public API::ObjectImpl<API::Object::Type::BackFor
+     friend class WebBackForwardCache;
+     void setBackForwardCacheEntry(RefPtr<WebBackForwardCacheEntry>&&);
+ 
+-    RefPtr<WebsiteDataStore> m_dataStoreForWebArchive;
+-
+     const WebCore::BackForwardItemIdentifier m_identifier;
+     const Ref<WebBackForwardListFrameItem> m_mainFrameItem;
+     Markable<WebCore::FrameIdentifier> m_navigatedFrameID;
+diff --git a/Source/WebKit/UIProcess/BrowsingContextGroup.cpp b/Source/WebKit/UIProcess/BrowsingContextGroup.cpp
+index ad966a784c6dd..ec73deed39360 100644
+--- a/Source/WebKit/UIProcess/BrowsingContextGroup.cpp
++++ b/Source/WebKit/UIProcess/BrowsingContextGroup.cpp
+@@ -69,7 +69,7 @@ static bool isLoopbackOrLocalNetworkSite(const Site& site, bool localNetworkAcce
+ void BrowsingContextGroup::sharedProcessForSite(WebsiteDataStore& websiteDataStore, API::WebsitePolicies* websitePolicies, const WebPreferences& preferences, const WebCore::Site& site, const WebCore::Site& mainFrameSite,
+     WebProcessProxy::LockdownMode lockdownMode, EnhancedSecurity enhancedSecurity, API::PageConfiguration& pageConfiguration, IsMainFrame isMainFrame, CompletionHandler<void(FrameProcess*)>&& completionHandler)
+ {
+-    ASSERT(&websiteDataStore == m_websiteDataStore.get());
++    ASSERT(&websiteDataStore == m_websiteDataStore.ptr());
+     ASSERT(lockdownMode == m_lockdownMode);
+ 
+     if (!preferences.siteIsolationEnabled() || !preferences.siteIsolationSharedProcessEnabled())
+@@ -158,7 +158,7 @@ bool BrowsingContextGroup::canUseProcessForEnhancedSecurity(const WebProcessProx
+ 
+ bool BrowsingContextGroup::canUseProcess(const WebProcessProxy& process, const WebPreferences& preferences) const
+ {
+-    return canUseProcessForCrossOriginIsolation(process) && process.websiteDataStore() == m_websiteDataStore.get() && process.lockdownMode() == m_lockdownMode && canUseProcessForEnhancedSecurity(process, preferences);
++    return canUseProcessForCrossOriginIsolation(process) && process.websiteDataStore() == m_websiteDataStore.ptr() && process.lockdownMode() == m_lockdownMode && canUseProcessForEnhancedSecurity(process, preferences);
+ }
+ 
+ // Unlike canUseProcess(), this doesn't allow a subframe process with Enhanced Security the navigation doesn't have.
+@@ -169,7 +169,7 @@ bool BrowsingContextGroup::canUseProcessForNavigation(const WebProcessProxy& pro
+ 
+ bool BrowsingContextGroup::hasSameModesAs(const BrowsingContextGroup& other) const
+ {
+-    return m_crossOriginMode == other.m_crossOriginMode && m_websiteDataStore.get() == other.m_websiteDataStore.get() && m_lockdownMode == other.m_lockdownMode && enhancedSecurityStatesAreConsistent(m_enhancedSecurity, other.m_enhancedSecurity);
++    return m_crossOriginMode == other.m_crossOriginMode && m_websiteDataStore.ptr() == other.m_websiteDataStore.ptr() && m_lockdownMode == other.m_lockdownMode && enhancedSecurityStatesAreConsistent(m_enhancedSecurity, other.m_enhancedSecurity);
+ }
+ 
+ Ref<FrameProcess> BrowsingContextGroup::ensureProcessForSite(const Site& site, const Site& mainFrameSite, WebProcessProxy& process, const WebPreferences& preferences, LoadedWebArchive loadedWebArchive, BrowsingContextGroupUpdate browsingContextGroupUpdate)
+diff --git a/Source/WebKit/UIProcess/BrowsingContextGroup.h b/Source/WebKit/UIProcess/BrowsingContextGroup.h
+index d0ef324cd56ef..803dcd7ffe10c 100644
+--- a/Source/WebKit/UIProcess/BrowsingContextGroup.h
++++ b/Source/WebKit/UIProcess/BrowsingContextGroup.h
+@@ -74,7 +74,7 @@ class BrowsingContextGroup : public RefCountedAndCanMakeWeakPtr<BrowsingContextG
+     WebCore::BrowsingContextGroupIdentifier identifier() const { return m_identifier; }
+ 
+     WebCore::CrossOriginMode crossOriginMode() const { return m_crossOriginMode; }
+-    WebsiteDataStore* websiteDataStore() const { return m_websiteDataStore.get(); }
++    WebsiteDataStore& websiteDataStore() const { return m_websiteDataStore; }
+     WebProcessProxy::LockdownMode lockdownMode() const { return m_lockdownMode; }
+     EnhancedSecurity enhancedSecurity() const { return m_enhancedSecurity; }
+     NODELETE bool canUseProcessForCrossOriginIsolation(const WebProcessProxy&) const;
+@@ -132,7 +132,7 @@ class BrowsingContextGroup : public RefCountedAndCanMakeWeakPtr<BrowsingContextG
+ 
+     WebCore::BrowsingContextGroupIdentifier m_identifier { WebCore::BrowsingContextGroupIdentifier::generate() };
+     const WebCore::CrossOriginMode m_crossOriginMode;
+-    const WeakPtr<WebsiteDataStore> m_websiteDataStore;
++    const Ref<WebsiteDataStore> m_websiteDataStore;
+     const WebProcessProxy::LockdownMode m_lockdownMode;
+     const EnhancedSecurity m_enhancedSecurity;
+ 
+diff --git a/Source/WebKit/UIProcess/ProvisionalPageProxy.cpp b/Source/WebKit/UIProcess/ProvisionalPageProxy.cpp
+index 6df690ed1f7e2..99f85e009eb13 100644
+--- a/Source/WebKit/UIProcess/ProvisionalPageProxy.cpp
++++ b/Source/WebKit/UIProcess/ProvisionalPageProxy.cpp
+@@ -692,7 +692,7 @@ void ProvisionalPageProxy::logDiagnosticMessageWithValueDictionaryFromWebProcess
+ void ProvisionalPageProxy::backForwardAddItem(IPC::Connection& connection, Ref<FrameState>&& navigatedFrameState)
+ {
+     if (RefPtr page = m_page.get())
+-        page->backForwardAddItemShared(connection, WTF::move(navigatedFrameState), m_replacedDataStoreForWebArchiveLoad ? LoadedWebArchive::Yes : LoadedWebArchive::No, m_browsingContextGroup);
++        page->backForwardAddItemShared(connection, WTF::move(navigatedFrameState), m_browsingContextGroup);
+ }
+ 
+ void ProvisionalPageProxy::didDestroyNavigation(WebCore::NavigationIdentifier navigationID)
+diff --git a/Source/WebKit/UIProcess/WebBackForwardList.cpp b/Source/WebKit/UIProcess/WebBackForwardList.cpp
+index 31831ed8fc977..9d6a1cd54f7b9 100644
+--- a/Source/WebKit/UIProcess/WebBackForwardList.cpp
++++ b/Source/WebKit/UIProcess/WebBackForwardList.cpp
+@@ -777,7 +777,7 @@ Ref<FrameState> WebBackForwardList::completeFrameStateForNavigation(Ref<FrameSta
+ void WebBackForwardList::backForwardAddItem(IPC::Connection& connection, Ref<FrameState>&& navigatedFrameState)
+ {
+     if (RefPtr webPageProxy = m_page.get())
+-        backForwardAddItemShared(connection, WTF::move(navigatedFrameState), webPageProxy->didLoadWebArchive() ? LoadedWebArchive::Yes : LoadedWebArchive::No, protect(webPageProxy->browsingContextGroup()));
++        backForwardAddItemShared(connection, WTF::move(navigatedFrameState), protect(webPageProxy->browsingContextGroup()));
+ }
+ 
+ static constexpr unsigned maxFrameStateDepthForMessageCheck = WebCore::Page::maxFrameDepth;
+@@ -808,7 +808,7 @@ static bool messageCheckItemURLs(Ref<FrameState>& frameState, Ref<WebProcessProx
+     return true;
+ }
+ 
+-void WebBackForwardList::backForwardAddItemShared(IPC::Connection& connection, Ref<FrameState>&& navigatedFrameState, LoadedWebArchive loadedWebArchive, BrowsingContextGroup& browsingContextGroup)
++void WebBackForwardList::backForwardAddItemShared(IPC::Connection& connection, Ref<FrameState>&& navigatedFrameState, BrowsingContextGroup& browsingContextGroup)
+ {
+     Ref process = WebProcessProxy::fromConnection(connection);
+ 
+@@ -845,8 +845,6 @@ void WebBackForwardList::backForwardAddItemShared(IPC::Connection& connection, R
+                 enhancedSecurity = mainFrame->process().enhancedSecurity();
+         }
+         item->setEnhancedSecurity(enhancedSecurity);
+-        if (loadedWebArchive == LoadedWebArchive::Yes)
+-            item->setDataStoreForWebArchive(protect(process->websiteDataStore()));
+         addItem(WTF::move(item));
+     }
+ }
+diff --git a/Source/WebKit/UIProcess/WebBackForwardList.h b/Source/WebKit/UIProcess/WebBackForwardList.h
+index b5a1bf884558b..0058495b9f677 100644
+--- a/Source/WebKit/UIProcess/WebBackForwardList.h
++++ b/Source/WebKit/UIProcess/WebBackForwardList.h
+@@ -100,7 +100,7 @@ class WebBackForwardList : public API::ObjectImpl<API::Object::Type::BackForward
+     void didReceiveProvisionalMessage(IPC::Connection&, IPC::Decoder&);
+     void didReceiveSyncMessage(IPC::Connection&, IPC::Decoder&, UniqueRef<IPC::Encoder>&);
+ 
+-    void backForwardAddItemShared(IPC::Connection&, Ref<FrameState>&&, LoadedWebArchive, BrowsingContextGroup&);
++    void backForwardAddItemShared(IPC::Connection&, Ref<FrameState>&&, BrowsingContextGroup&);
+     void backForwardGoToItemShared(IPC::Connection&, WebCore::BackForwardItemIdentifier);
+ 
+     RefPtr<FrameState> findFrameStateInItem(WebCore::BackForwardItemIdentifier, WebCore::FrameIdentifier parentFrameID, WebCore::FrameIdentifier childFrameID, uint64_t childFrameIndex, const String& childFrameName);
+diff --git a/Source/WebKit/UIProcess/WebBackForwardList.swift b/Source/WebKit/UIProcess/WebBackForwardList.swift
+index f7a8437574d1d..dac9faa69953e 100644
+--- a/Source/WebKit/UIProcess/WebBackForwardList.swift
++++ b/Source/WebKit/UIProcess/WebBackForwardList.swift
+@@ -1102,7 +1102,6 @@ final class WebBackForwardList {
+     func backForwardAddItemShared(
+         connection: IPC.Connection,
+         navigatedFrameState: WebKit.RefFrameState,
+-        loadedWebArchive: WebKit.LoadedWebArchive,
+         browsingContextGroup: WebKit.BrowsingContextGroup
+     ) {
+         // Also reached from C++ (WebPageProxy::backForwardAddItemShared), so this rather than
+@@ -1111,7 +1110,6 @@ final class WebBackForwardList {
+             try addItemInternal(
+                 connection: connection,
+                 navigatedFrameState: navigatedFrameState,
+-                loadedWebArchive: loadedWebArchive,
+                 browsingContextGroup: browsingContextGroup
+             )
+         }
+@@ -1120,7 +1118,6 @@ final class WebBackForwardList {
+     private func addItemInternal(
+         connection: IPC.Connection,
+         navigatedFrameState: WebKit.RefFrameState,
+-        loadedWebArchive: WebKit.LoadedWebArchive,
+         browsingContextGroup: WebKit.BrowsingContextGroup
+     ) throws(InvalidMessage) {
+         let process = WebKit.WebProcessProxy.fromConnection(connection)
+@@ -1198,9 +1195,6 @@ final class WebBackForwardList {
+             enhancedSecurity = frameProcessEnhancedSecurity(mainFrame)
+         }
+         item.setEnhancedSecurity(enhancedSecurity)
+-        if loadedWebArchive == WebKit.LoadedWebArchive.Yes {
+-            item.setDataStoreForWebArchive(process.ptr().websiteDataStore())
+-        }
+         addItem(newItem: item)
+     }
+ 
+@@ -1220,7 +1214,6 @@ final class WebBackForwardList {
+             try addItemInternal(
+                 connection: connection,
+                 navigatedFrameState: navigatedFrameState,
+-                loadedWebArchive: page.didLoadWebArchive() ? .Yes : .No,
+                 browsingContextGroup: page.browsingContextGroup()
+             )
+         }
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
+index 7598a6ffc9ce8..28f518bb56346 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.cpp
++++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
+@@ -992,7 +992,6 @@ WebPageProxy::WebPageProxy(PageClient& pageClient, WebProcessProxy& process, Ref
+     , m_weakWebExtensionController(configuration->weakWebExtensionController())
+ #endif
+     , m_visitedLinkStore(configuration->visitedLinkStore())
+-    , m_websiteDataStore(configuration->websiteDataStore())
+     , m_userAgent(standardUserAgent())
+     , m_overrideContentSecurityPolicy { configuration->overrideContentSecurityPolicy() }
+     , m_openedMainFrameName { configuration->openedMainFrameName() }
+@@ -1241,9 +1240,14 @@ PageClient* WebPageProxy::pageClient() const
+     return m_pageClient.get();
+ }
+ 
++WebsiteDataStore& WebPageProxy::websiteDataStore()
++{
++    return m_browsingContextGroup->websiteDataStore();
++}
++
+ PAL::SessionID WebPageProxy::sessionID() const
+ {
+-    return m_websiteDataStore->sessionID();
++    return m_browsingContextGroup->websiteDataStore().sessionID();
+ }
+ 
+ DrawingAreaProxy* WebPageProxy::provisionalDrawingArea() const
+@@ -1308,7 +1312,7 @@ bool WebPageProxy::hasRunningProcess() const
+ 
+ void WebPageProxy::notifyProcessPoolToPrewarm()
+ {
+-    protect(m_configuration->processPool())->didReachGoodTimeToPrewarm(m_websiteDataStore.ptr());
++    protect(m_configuration->processPool())->didReachGoodTimeToPrewarm(protect(websiteDataStore()).ptr());
+ }
+ 
+ void WebPageProxy::setPreferences(WebPreferences& preferences)
+@@ -1582,7 +1586,7 @@ bool WebPageProxy::suspendCurrentPageIfPossible(API::Navigation& navigation, con
+     mainFrame->frameLoadState().didSuspend();
+ 
+     // The page stays in its current process until swapToProvisionalPage().
+-    Ref placeholderBrowsingContextGroup = BrowsingContextGroup::create(protect(m_browsingContextGroup)->crossOriginMode(), *protect(protect(m_browsingContextGroup)->websiteDataStore()), protect(m_browsingContextGroup)->lockdownMode(), protect(m_browsingContextGroup)->enhancedSecurity());
++    Ref placeholderBrowsingContextGroup = BrowsingContextGroup::create(m_browsingContextGroup->crossOriginMode(), protect(websiteDataStore()), m_browsingContextGroup->lockdownMode(), m_browsingContextGroup->enhancedSecurity());
+     Ref suspendedPage = SuspendedPageProxy::create(*this, protect(legacyMainFrameProcess()), mainFrame.releaseNonNull(), std::exchange(m_browsingContextGroup, WTF::move(placeholderBrowsingContextGroup)));
+     std::optional<BackForwardFrameItemIdentifier> mainFrameItemID;
+     Ref preferences = this->preferences();
+@@ -1784,10 +1788,8 @@ void WebPageProxy::swapToProvisionalPage(Ref<ProvisionalPageProxy>&& provisional
+     if (RefPtr pageClient = this->pageClient())
+         pageClient->didChangeWebPageID();
+     internals().textExtractionCache.clear();
+-    ASSERT(m_legacyMainFrameProcess->websiteDataStore());
+-    m_websiteDataStore = *m_legacyMainFrameProcess->websiteDataStore();
+ #if ENABLE(WEB_ARCHIVE)
+-    if (provisionalPage->replacedDataStoreForWebArchiveLoad())
++    if (m_legacyMainFrameProcess->websiteDataStore() != &websiteDataStore())
+         m_replacedDataStoreForWebArchiveLoad = provisionalPage->replacedDataStoreForWebArchiveLoad();
+ #endif
+ 
+@@ -1798,10 +1800,6 @@ void WebPageProxy::swapToProvisionalPage(Ref<ProvisionalPageProxy>&& provisional
+ #endif
+ #endif
+ 
+-    // FIXME: Do we really need to disable this logging in ephemeral sessions?
+-    if (RefPtr logger = m_logger)
+-        logger->setEnabled(this, isAlwaysOnLoggingAllowed());
+-
+     ASSERT(!m_mainFrame);
+     m_mainFrame = provisionalPage->mainFrame();
+ 
+@@ -1810,6 +1808,11 @@ void WebPageProxy::swapToProvisionalPage(Ref<ProvisionalPageProxy>&& provisional
+ 
+     // The group was chosen in browsingContextGroupForNavigation(); adopt whatever the provisional page carries.
+     setBrowsingContextGroup(provisionalPage->browsingContextGroup());
++    ASSERT(m_legacyMainFrameProcess->websiteDataStore() == &websiteDataStore());
++
++    // FIXME: Do we really need to disable this logging in ephemeral sessions?
++    if (RefPtr logger = m_logger)
++        logger->setEnabled(this, isAlwaysOnLoggingAllowed());
+ 
+     protect(legacyMainFrameProcess())->addExistingWebPage(*this, WebProcessProxy::BeginsUsingDataStore::No);
+     addAllMessageReceivers();
+@@ -3543,7 +3546,7 @@ void WebPageProxy::setControlledByAutomation(bool controlled)
+     forEachWebContentProcess([&](auto& process, auto pageID) {
+         process.send(Messages::WebPage::SetControlledByAutomation(controlled), pageID);
+     });
+-    protect(protect(websiteDataStore())->networkProcess())->send(Messages::NetworkProcess::SetSessionIsControlledByAutomation(m_websiteDataStore->sessionID(), m_controlledByAutomation), 0);
++    protect(protect(websiteDataStore())->networkProcess())->send(Messages::NetworkProcess::SetSessionIsControlledByAutomation(sessionID(), m_controlledByAutomation), 0);
+ }
+ 
+ RefPtr<WebAutomationSession> WebPageProxy::activeAutomationSession() const
+@@ -6419,7 +6422,7 @@ static std::optional<WebArchiveSource> webArchiveSourceForNavigation(API::Naviga
+ }
+ 
+ #if ENABLE(WEB_ARCHIVE)
+-std::expected<WebPageProxy::DataStoreUpdateResult, WebCore::ResourceError> WebPageProxy::updateDataStoreForWebArchiveLoad(WebFrameProxy& frame, PolicyAction policyAction, NavigationType navigationType, API::Navigation& navigation)
++std::expected<WebPageProxy::DataStoreUpdateResult, WebCore::ResourceError> WebPageProxy::dataStoreForWebArchiveLoad(WebFrameProxy& frame, PolicyAction policyAction, NavigationType navigationType, API::Navigation& navigation)
+ {
+     RefPtr<WebsiteDataStore> updatedWebsiteDataStore;
+     LoadedWebArchive loadedWebArchive { LoadedWebArchive::No };
+@@ -6440,12 +6443,7 @@ std::expected<WebPageProxy::DataStoreUpdateResult, WebCore::ResourceError> WebPa
+     loadedWebArchive = webArchiveSource ? LoadedWebArchive::Yes : LoadedWebArchive::No;
+     if (!webArchiveSource) {
+         // If data store is changed for archive load, switch back to original data store.
+-        if (m_replacedDataStoreForWebArchiveLoad) {
+-            protect(m_configuration->processPool())->pageEndUsingWebsiteDataStore(*this, protect(websiteDataStore()));
+-            if (auto replacedDataStoreForWebArchiveLoad = std::exchange(m_replacedDataStoreForWebArchiveLoad, nullptr))
+-                m_websiteDataStore = *replacedDataStoreForWebArchiveLoad;
+-            updatedWebsiteDataStore = m_websiteDataStore.ptr();
+-        }
++        updatedWebsiteDataStore = m_replacedDataStoreForWebArchiveLoad;
+         return DataStoreUpdateResult { updatedWebsiteDataStore, loadedWebArchive };
+     }
+ 
+@@ -6458,22 +6456,19 @@ std::expected<WebPageProxy::DataStoreUpdateResult, WebCore::ResourceError> WebPa
+     }
+ #endif
+ 
+-    if (navigation.targetItem() && navigation.targetItem()->dataStoreForWebArchive()) {
+-        updatedWebsiteDataStore = navigation.targetItem()->dataStoreForWebArchive();
++    if (RefPtr targetItem = navigation.targetItem(); targetItem && targetItem->browsingContextGroup()) {
++        updatedWebsiteDataStore = &targetItem->browsingContextGroup()->websiteDataStore();
+         return DataStoreUpdateResult { updatedWebsiteDataStore, loadedWebArchive };
+     }
+ 
+     Ref newWebsiteDataStore = WebsiteDataStore::createNonPersistent();
+-    newWebsiteDataStore->setStorageSiteValidationEnabled(m_websiteDataStore->storageSiteValidationEnabled());
+-    m_websiteDataStore = newWebsiteDataStore;
+-    protect(m_configuration->processPool())->pageBeginUsingWebsiteDataStore(*this, newWebsiteDataStore);
++    newWebsiteDataStore->setStorageSiteValidationEnabled(websiteDataStore().storageSiteValidationEnabled());
+     updatedWebsiteDataStore = newWebsiteDataStore.ptr();
+     return DataStoreUpdateResult { updatedWebsiteDataStore, loadedWebArchive };
+ }
+ 
+ void WebPageProxy::setReplacedDataStoreForWebArchiveLoad(Ref<WebsiteDataStore>&& dataStore)
+ {
+-    protect(m_configuration->processPool())->pageBeginUsingWebsiteDataStore(*this, dataStore);
+     m_replacedDataStoreForWebArchiveLoad = WTF::move(dataStore);
+ }
+ #endif
+@@ -6507,7 +6502,7 @@ Ref<BrowsingContextGroup> WebPageProxy::browsingContextGroupForNavigation(WebFra
+     if (!frame.isMainFrame())
+         return m_browsingContextGroup;
+ 
+-    bool usesSameWebsiteDataStore = &websiteDataStore == protect(m_browsingContextGroup)->websiteDataStore();
++    bool usesSameWebsiteDataStore = &websiteDataStore == &this->websiteDataStore();
+     auto& requestedURL = navigation.currentRequest().url();
+     Site requestedSite { requestedURL };
+     bool mainFrameSiteChanges = !m_mainFrame || Site { m_mainFrame->url() } != requestedSite;
+@@ -6525,7 +6520,7 @@ Ref<BrowsingContextGroup> WebPageProxy::browsingContextGroupForNavigation(WebFra
+         return WTF::move(group);
+     };
+ 
+-    if (RefPtr targetBackForwardItem = navigation.targetItem(); targetBackForwardItem && targetBackForwardItem->browsingContextGroup() && targetBackForwardItem->browsingContextGroup()->websiteDataStore() == &websiteDataStore)
++    if (RefPtr targetBackForwardItem = navigation.targetItem(); targetBackForwardItem && targetBackForwardItem->browsingContextGroup() && &targetBackForwardItem->browsingContextGroup()->websiteDataStore() == &websiteDataStore)
+         return carriedOverGroup(Ref { *targetBackForwardItem->browsingContextGroup() });
+ 
+     if (processSwapRequestedByClient == ProcessSwapRequestedByClient::Yes || !usesSameWebsiteDataStore || (navigation.isRequestFromClientOrUserInput() && !navigation.isFromLoadData() && mainFrameSiteChanges))
+@@ -6619,7 +6614,7 @@ void WebPageProxy::receivedNavigationActionPolicyDecision(WebProcessProxy& proce
+     }
+ 
+     // A subframe navigation stays in its group, so it uses the group's data store.
+-    Ref websiteDataStore = frame.isMainFrame() ? m_websiteDataStore.get() : *protect(m_browsingContextGroup)->websiteDataStore();
++    Ref websiteDataStore = this->websiteDataStore();
+     RefPtr policies = navigation.websitePolicies();
+     if (policies) {
+         if (policies->websiteDataStore() && policies->websiteDataStore() != websiteDataStore.ptr()) {
+@@ -6709,8 +6704,8 @@ void WebPageProxy::receivedNavigationActionPolicyDecision(WebProcessProxy& proce
+     LoadedWebArchive loadedWebArchive { LoadedWebArchive::No };
+ #if ENABLE(WEB_ARCHIVE)
+     // If websiteDataStore is specified by website policies, we should not update it.
+-    if (m_websiteDataStore.ptr() == websiteDataStore.ptr()) {
+-        auto result = updateDataStoreForWebArchiveLoad(frame, policyAction, navigationAction->navigationType(), navigation);
++    if (&this->websiteDataStore() == websiteDataStore.ptr()) {
++        auto result = dataStoreForWebArchiveLoad(frame, policyAction, navigationAction->navigationType(), navigation);
+         if (!result) {
+             m_navigationClient->didFailProvisionalNavigationWithError(*this, FrameInfoData { frameInfo }, &navigation, navigation.currentRequest().url(), result.error(), nullptr);
+             receivedPolicyDecision(processInitiatingNavigation, PolicyAction::Ignore, &navigation, std::nullopt, WTF::move(navigationAction), WillContinueLoadInNewProcess::No, std::nullopt, WTF::move(message), WTF::move(completionHandler));
+@@ -6720,7 +6715,7 @@ void WebPageProxy::receivedNavigationActionPolicyDecision(WebProcessProxy& proce
+         loadedWebArchive = updatedLoadedWebArchive;
+         if (updatedWebsiteDataStore && updatedWebsiteDataStore.get() != websiteDataStore.ptr()) {
+             if (loadedWebArchive == LoadedWebArchive::Yes)
+-                replacedDataStoreForWebArchiveLoad = websiteDataStore.ptr();
++                replacedDataStoreForWebArchiveLoad = m_replacedDataStoreForWebArchiveLoad ? m_replacedDataStoreForWebArchiveLoad : RefPtr { websiteDataStore.ptr() };
+             websiteDataStore = *updatedWebsiteDataStore;
+             processSwapRequestedByClient = ProcessSwapRequestedByClient::Yes;
+         }
+@@ -6804,7 +6799,7 @@ void WebPageProxy::receivedNavigationActionPolicyDecision(WebProcessProxy& proce
+     }
+ 
+     if (shouldUseEnhancedSecurityHeuristics(preferences) && enhancedSecurity != EnhancedSecurity::EnabledPolicy)
+-        protect(this->websiteDataStore())->trackEnhancedSecurityForDomain(RegistrableDomain { navigation.currentRequest().url() }, enhancedSecurity);
++        websiteDataStore->trackEnhancedSecurityForDomain(RegistrableDomain { navigation.currentRequest().url() }, enhancedSecurity);
+ 
+     // A subframe belongs to the committed main frame document, not to a pending main frame load. The decision for a
+     // removed subframe can arrive after the web process exited, when there is no main frame.
+@@ -7194,9 +7189,9 @@ void WebPageProxy::receivedPolicyDecision(WebProcessProxy& processReceivingPolic
+         RefPtr<DownloadProxy> download;
+ 
+         if (navigation && (navigation->targetItem() || navigation->isRequestFromClientOrUserInput()))
+-            download = protect(m_configuration->processPool())->createDownloadProxy(protect(m_websiteDataStore), navigationAction->request(), downloadOriginatingPage(navigation).ptr(), std::nullopt);
++            download = protect(m_configuration->processPool())->createDownloadProxy(protect(this->websiteDataStore()), navigationAction->request(), downloadOriginatingPage(navigation).ptr(), std::nullopt);
+         else
+-            download = protect(m_configuration->processPool())->createDownloadProxy(protect(m_websiteDataStore), navigationAction->request(), downloadOriginatingPage(navigation).ptr(), navigation ? navigation->originatingFrameInfo() : std::optional(navigationAction->data().originatingFrameInfoData));
++            download = protect(m_configuration->processPool())->createDownloadProxy(protect(this->websiteDataStore()), navigationAction->request(), downloadOriginatingPage(navigation).ptr(), navigation ? navigation->originatingFrameInfo() : std::optional(navigationAction->data().originatingFrameInfoData));
+ 
+         download->setDidStartCallback([weakThis = WeakPtr { *this }, navigationAction = WTF::move(navigationAction)] (auto* downloadProxy) {
+             RefPtr protectedThis = weakThis.get();
+@@ -7268,9 +7263,9 @@ void WebPageProxy::receivedNavigationResponsePolicyDecision(WebProcessProxy& pro
+         RefPtr<DownloadProxy> download;
+ 
+         if (navigation && (navigation->targetItem() || navigation->isRequestFromClientOrUserInput()))
+-            download = protect(m_configuration->processPool())->createDownloadProxy(protect(m_websiteDataStore), request, downloadOriginatingPage(navigation).ptr(), std::nullopt);
++            download = protect(m_configuration->processPool())->createDownloadProxy(protect(this->websiteDataStore()), request, downloadOriginatingPage(navigation).ptr(), std::nullopt);
+         else
+-            download = protect(m_configuration->processPool())->createDownloadProxy(protect(m_websiteDataStore), request, downloadOriginatingPage(navigation).ptr(), navigation ? navigation->originatingFrameInfo() : std::nullopt);
++            download = protect(m_configuration->processPool())->createDownloadProxy(protect(this->websiteDataStore()), request, downloadOriginatingPage(navigation).ptr(), navigation ? navigation->originatingFrameInfo() : std::nullopt);
+ 
+         download->setDidStartCallback([weakThis = WeakPtr { *this }, navigationResponse = navigationResponse.copyRef()] (auto* downloadProxy) {
+             RefPtr protectedThis = weakThis.get();
+@@ -7388,7 +7383,7 @@ void WebPageProxy::commitProvisionalPage(IPC::Connection& connection, FrameIdent
+ 
+     // Defer shutting down old process as it might lead WebPageProxy to be closed and removeWebPage to be invoked again.
+     auto preventProcessShutdownScope = protect(legacyMainFrameProcess())->shutdownPreventingScope();
+-    protect(legacyMainFrameProcess())->removeWebPage(*this, m_websiteDataStore.ptr() == provisionalPage->process().websiteDataStore() ? WebProcessProxy::EndsUsingDataStore::No : WebProcessProxy::EndsUsingDataStore::Yes);
++    protect(legacyMainFrameProcess())->removeWebPage(*this, &websiteDataStore() == provisionalPage->process().websiteDataStore() ? WebProcessProxy::EndsUsingDataStore::No : WebProcessProxy::EndsUsingDataStore::Yes);
+ 
+     if (RefPtr mainFrameWebsitePolicies = provisionalPage->mainFrameWebsitePolicies())
+         m_mainFrameWebsitePolicies = mainFrameWebsitePolicies->copy();
+@@ -7617,8 +7612,6 @@ void WebPageProxy::continueNavigationInNewProcess(API::Navigation& navigation, W
+         return;
+     }
+ 
+-    // FIXME: Assert the equality of data stores regardless of whether site isolation is enabled or not.
+-    ASSERT(!siteIsolationEnabled || newProcess->websiteDataStore() == (websitePolicies && websitePolicies->websiteDataStore() ? websitePolicies->websiteDataStore() : &websiteDataStore()));
+     Ref frameProcess = browsingContextGroup.ensureProcessForSite(navigationSite, Site { mainFrame()->url() }, newProcess, preferences, loadedWebArchive, BrowsingContextGroupUpdate::None);
+     // Make sure we destroy any existing ProvisionalPageProxy object *before* we construct a new one.
+     // It is important from the previous provisional page to unregister itself before we register a
+@@ -9851,7 +9844,7 @@ void WebPageProxy::updateOpener(IPC::Connection& connection, WebCore::FrameIdent
+ 
+ void WebPageProxy::preconnectTo(ResourceRequest&& request, OptionSet<WebCore::AdvancedPrivacyProtections> advancedPrivacyProtections)
+ {
+-    Ref websiteDataStore = m_websiteDataStore;
++    Ref websiteDataStore = this->websiteDataStore();
+     if (!websiteDataStore->configuration().allowsServerPreconnect())
+         return;
+ 
+@@ -10485,7 +10478,7 @@ void WebPageProxy::didCommitLoadForFrame(IPC::Connection& connection, FrameIdent
+             RegistrableDomain currentDomain { currentRequest.url() };
+             URL requesterURL { requesterOrigin.toString() };
+             if (!currentDomain.matches(requesterURL)) {
+-                Ref websiteDataStore = m_websiteDataStore;
++                Ref websiteDataStore = this->websiteDataStore();
+                 protect(websiteDataStore->networkProcess())->didCommitCrossSiteLoadWithDataTransfer(websiteDataStore->sessionID(), RegistrableDomain { requesterURL }, currentDomain, navigationDataTransfer, identifier(), request.didFilterLinkDecoration() ? DidFilterKnownLinkDecoration::Yes : DidFilterKnownLinkDecoration::No);
+             }
+         }
+@@ -10500,7 +10493,7 @@ void WebPageProxy::didCommitLoadForFrame(IPC::Connection& connection, FrameIdent
+         if (restoredFromBackForwardCache == RestoredFromBackForwardCache::No && !committedDomain.isEmpty() && committedDomain != previouslyCommittedDomain)
+             m_domainsWithPageLevelStorageAccess.remove(committedDomain);
+ 
+-        protect(protect(m_websiteDataStore)->networkProcess())->didCommitMainFrameNavigation(m_websiteDataStore->sessionID(), identifier(), WTF::move(committedDomain), WTF::move(previouslyCommittedDomain), restoredFromBackForwardCache);
++        protect(protect(this->websiteDataStore())->networkProcess())->didCommitMainFrameNavigation(sessionID(), identifier(), WTF::move(committedDomain), WTF::move(previouslyCommittedDomain), restoredFromBackForwardCache);
+     }
+ 
+     if (redirectReplaceFrameState) {
+@@ -12375,7 +12368,7 @@ void WebPageProxy::logFrameNavigation(const WebFrameProxy& frame, const URL& pag
+     if (targetHost.isEmpty() || mainFrameHost.isEmpty() || targetHost == sourceURL.host())
+         return;
+ 
+-    protect(protect(websiteDataStore())->networkProcess())->send(Messages::NetworkProcess::LogFrameNavigation(m_websiteDataStore->sessionID(), RegistrableDomain { targetURL }, RegistrableDomain { pageURL }, RegistrableDomain { sourceURL }, isRedirect, frame.isMainFrame(), MonotonicTime::now() - internals().didFinishDocumentLoadForMainFrameTimestamp, wasPotentiallyInitiatedByUser), 0);
++    protect(protect(websiteDataStore())->networkProcess())->send(Messages::NetworkProcess::LogFrameNavigation(sessionID(), RegistrableDomain { targetURL }, RegistrableDomain { pageURL }, RegistrableDomain { sourceURL }, isRedirect, frame.isMainFrame(), MonotonicTime::now() - internals().didFinishDocumentLoadForMainFrameTimestamp, wasPotentiallyInitiatedByUser), 0);
+ }
+ 
+ void WebPageProxy::decidePolicyForNavigationActionSync(IPC::Connection& connection, NavigationActionData&& data, CompletionHandler<void(PolicyDecision&&)>&& reply)
+@@ -15040,12 +15033,12 @@ void WebPageProxy::requestDOMPasteAccess(IPC::Connection& connection, DOMPasteAc
+ 
+ // BackForwardList
+ 
+-void WebPageProxy::backForwardAddItemShared(IPC::Connection& connection, Ref<FrameState>&& navigatedFrameState, LoadedWebArchive loadedWebArchive, BrowsingContextGroup& browsingContextGroup)
++void WebPageProxy::backForwardAddItemShared(IPC::Connection& connection, Ref<FrameState>&& navigatedFrameState, BrowsingContextGroup& browsingContextGroup)
+ {
+ #if ENABLE(BACK_FORWARD_LIST_SWIFT)
+-    backForwardList().backForwardAddItemShared(&connection, WTF::move(navigatedFrameState), loadedWebArchive, &browsingContextGroup);
++    backForwardList().backForwardAddItemShared(&connection, WTF::move(navigatedFrameState), &browsingContextGroup);
+ #else
+-    backForwardList().backForwardAddItemShared(connection, WTF::move(navigatedFrameState), loadedWebArchive, browsingContextGroup);
++    backForwardList().backForwardAddItemShared(connection, WTF::move(navigatedFrameState), browsingContextGroup);
+ #endif
+ }
+ 
+@@ -15606,7 +15599,7 @@ void WebPageProxy::contextMenuItemSelected(const WebContextMenuItemData& item, c
+     }
+ 
+     if (downloadInfo) {
+-        Ref download = protect(m_configuration->processPool())->download(protect(m_websiteDataStore), this, URL { downloadInfo->url }, frameInfo, downloadInfo->suggestedFilename);
++        Ref download = protect(m_configuration->processPool())->download(protect(this->websiteDataStore()), this, URL { downloadInfo->url }, frameInfo, downloadInfo->suggestedFilename);
+         download->setDidStartCallback([weakThis = WeakPtr { *this }] (auto* download) {
+             RefPtr protectedThis = weakThis.get();
+             if (!protectedThis || !download)
+@@ -19464,7 +19457,7 @@ void WebPageProxy::setOverlayScrollbarStyle(std::optional<WebCore::ScrollbarOver
+ 
+ void WebPageProxy::getWebCryptoMasterKey(CompletionHandler<void(std::optional<Vector<uint8_t>>&&)>&& completionHandler)
+ {
+-    m_websiteDataStore->client().webCryptoMasterKey([completionHandler = WTF::move(completionHandler), protectedThis = Ref { *this }](std::optional<Vector<uint8_t>>&& key) mutable {
++    websiteDataStore().client().webCryptoMasterKey([completionHandler = WTF::move(completionHandler), protectedThis = Ref { *this }](std::optional<Vector<uint8_t>>&& key) mutable {
+         if (key)
+             return completionHandler(WTF::move(key));
+         protectedThis->m_navigationClient->legacyWebCryptoMasterKey(protectedThis, WTF::move(completionHandler));
+@@ -21892,13 +21885,13 @@ EnhancedSecurity WebPageProxy::currentEnhancedSecurityState(const API::WebsitePo
+ #if PLATFORM(COCOA)
+ void WebPageProxy::appPrivacyReportTestingData(CompletionHandler<void(const AppPrivacyReportTestingData&)>&& completionHandler)
+ {
+-    Ref websiteDataStore = m_websiteDataStore;
++    Ref websiteDataStore = this->websiteDataStore();
+     protect(websiteDataStore->networkProcess())->sendWithAsyncReply(Messages::NetworkProcess::AppPrivacyReportTestingData(websiteDataStore->sessionID()), WTF::move(completionHandler));
+ }
+ 
+ void WebPageProxy::clearAppPrivacyReportTestingData(CompletionHandler<void()>&& completionHandler)
+ {
+-    Ref websiteDataStore = m_websiteDataStore;
++    Ref websiteDataStore = this->websiteDataStore();
+     protect(websiteDataStore->networkProcess())->sendWithAsyncReply(Messages::NetworkProcess::ClearAppPrivacyReportTestingData(websiteDataStore->sessionID()), WTF::move(completionHandler));
+ }
+ #endif
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.h b/Source/WebKit/UIProcess/WebPageProxy.h
+index 6eb5f745d8e53..c23ffc00074c0 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.h
++++ b/Source/WebKit/UIProcess/WebPageProxy.h
+@@ -873,7 +873,7 @@ class WebPageProxy final : public API::ObjectImpl<API::Object::Type::Page>, publ
+ 
+     WebNavigationState& navigationState() LIFETIME_BOUND { return m_navigationState; }
+ 
+-    WebsiteDataStore& websiteDataStore() { return m_websiteDataStore; }
++    NODELETE WebsiteDataStore& websiteDataStore();
+ 
+     std::optional<SharedPreferencesForWebProcess> sharedPreferencesForWebProcess(IPC::Connection&) const;
+ 
+@@ -2577,7 +2577,7 @@ class WebPageProxy final : public API::ObjectImpl<API::Object::Type::Page>, publ
+     void startURLSchemeTaskShared(IPC::Connection&, Ref<WebProcessProxy>&&, WebCore::PageIdentifier, URLSchemeTaskParameters&&);
+     void loadDataWithNavigationShared(Ref<WebProcessProxy>&&, WebCore::PageIdentifier, API::Navigation&, Ref<WebCore::SharedBuffer>&&, const String& MIMEType, const String& encoding, const String& baseURL, API::Object* userData, WebCore::ShouldTreatAsContinuingLoad, std::optional<NavigatingToAppBoundDomain>, RefPtr<API::WebsitePolicies>&&, WebCore::ShouldOpenExternalURLsPolicy, WebCore::SessionHistoryVisibility);
+     void loadRequestWithNavigationShared(Ref<WebProcessProxy>&&, WebCore::PageIdentifier, API::Navigation&, WebCore::ResourceRequest&&, WebCore::ShouldOpenExternalURLsPolicy, WebCore::NavigationUpgradeToHTTPSBehavior, API::Object* userData, WebCore::ShouldTreatAsContinuingLoad, std::optional<NavigatingToAppBoundDomain>, RefPtr<API::WebsitePolicies>&&, std::optional<NetworkResourceLoadIdentifier> existingNetworkResourceLoadIdentifierToResume, MonotonicTime originalNavigationStartTime);
+-    void backForwardAddItemShared(IPC::Connection&, Ref<FrameState>&&, LoadedWebArchive, BrowsingContextGroup&);
++    void backForwardAddItemShared(IPC::Connection&, Ref<FrameState>&&, BrowsingContextGroup&);
+     void backForwardGoToItemShared(IPC::Connection&, WebCore::BackForwardItemIdentifier);
+     void didDestroyNavigationShared(Ref<WebProcessProxy>&&, WebCore::NavigationIdentifier);
+ #if USE(QUICK_LOOK)
+@@ -4092,7 +4092,7 @@ class WebPageProxy final : public API::ObjectImpl<API::Object::Type::Page>, publ
+ 
+ #if ENABLE(WEB_ARCHIVE)
+     using DataStoreUpdateResult = std::pair<RefPtr<WebsiteDataStore>, LoadedWebArchive>;
+-    std::expected<DataStoreUpdateResult, WebCore::ResourceError> updateDataStoreForWebArchiveLoad(WebFrameProxy&, WebCore::PolicyAction, WebCore::NavigationType, API::Navigation&);
++    std::expected<DataStoreUpdateResult, WebCore::ResourceError> dataStoreForWebArchiveLoad(WebFrameProxy&, WebCore::PolicyAction, WebCore::NavigationType, API::Navigation&);
+ #endif
+ 
+     void beginSiteHasStorageCheck(const URL&, API::Navigation&, WebFramePolicyListenerProxy&);
+@@ -4184,8 +4184,6 @@ class WebPageProxy final : public API::ObjectImpl<API::Object::Type::Page>, publ
+ #endif
+ 
+     const Ref<VisitedLinkStore> m_visitedLinkStore;
+-    // FIXME: This should be the browsing context group's data store, once web archive loads no longer switch stores before their navigation commits.
+-    Ref<WebsiteDataStore> m_websiteDataStore;
+ #if ENABLE(WEB_ARCHIVE)
+     RefPtr<WebsiteDataStore> m_replacedDataStoreForWebArchiveLoad;
+ #endif
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/CreateWebArchive.mm b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/CreateWebArchive.mm
+index 243a369ec3834..7271e9567b8ca 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/CreateWebArchive.mm
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/CreateWebArchive.mm
+@@ -2457,6 +2457,99 @@ static void runReplaceStateAfterLoadRequestTest(LoadWithEphemeralStorage loadWit
+         EXPECT_WK_STREQ([webView stringByEvaluatingJavaScript:@"window.result"], "string");
+ }
+ 
++TEST(WebArchive, CancelledLoadKeepsWebsiteDataStore)
++{
++    HTTPServer server({ { "/"_s, { "<p>page</p>"_s } } }, HTTPServer::Protocol::HttpsProxy);
++    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectZero configuration:server.httpsProxyConfiguration()]);
++    RetainPtr navigationDelegate = adoptNS([TestNavigationDelegate new]);
++    [navigationDelegate allowAnyTLSCertificate];
++    navigationDelegate.get().decidePolicyForNavigationResponse = ^(WKNavigationResponse *response, void (^completionHandler)(WKNavigationResponsePolicy)) {
++        completionHandler(response.response.URL.isFileURL ? WKNavigationResponsePolicyCancel : WKNavigationResponsePolicyAllow);
++    };
++    [webView setNavigationDelegate:navigationDelegate.get()];
++
++    __block bool done = false;
++    RetainPtr cookie = [NSHTTPCookie cookieWithProperties:@{
++        NSHTTPCookiePath: @"/",
++        NSHTTPCookieName: @"name",
++        NSHTTPCookieValue: @"value",
++        NSHTTPCookieDomain: @"example.com",
++    }];
++    [[webView configuration].websiteDataStore.httpCookieStore setCookie:cookie.get() completionHandler:^{
++        done = true;
++    }];
++    Util::run(&done);
++
++    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://webkit.org/"]]];
++    [navigationDelegate waitForDidFinishNavigation];
++
++    NSDictionary *archive = @{
++        @"WebMainResource" : @{
++            @"WebResourceData" : [@"<p>archive</p>" dataUsingEncoding:NSUTF8StringEncoding],
++            @"WebResourceFrameName" : @"",
++            @"WebResourceMIMEType" : @"text/html",
++            @"WebResourceTextEncodingName" : @"UTF-8",
++            @"WebResourceURL" : @"https://webkit.org/archive"
++        }
++    };
++    NSData *archiveData = [NSPropertyListSerialization dataWithPropertyList:archive format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
++    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"CancelledLoad-%@.webarchive", NSUUID.UUID.UUIDString]];
++    EXPECT_TRUE([archiveData writeToFile:path atomically:YES]);
++    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL fileURLWithPath:path isDirectory:NO]]];
++    [navigationDelegate waitForDidFailProvisionalNavigation];
++    [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
++
++    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/"]]];
++    [navigationDelegate waitForDidFinishNavigation];
++    EXPECT_WK_STREQ([webView stringByEvaluatingJavaScript:@"document.cookie"], "name=value");
++}
++
++TEST(WebArchive, LeavingSecondWebArchiveRestoresWebsiteDataStore)
++{
++    HTTPServer server({ { "/"_s, { "<p>page</p>"_s } } }, HTTPServer::Protocol::HttpsProxy);
++    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectZero configuration:server.httpsProxyConfiguration()]);
++    RetainPtr navigationDelegate = adoptNS([TestNavigationDelegate new]);
++    [navigationDelegate allowAnyTLSCertificate];
++    [webView setNavigationDelegate:navigationDelegate.get()];
++
++    __block bool done = false;
++    RetainPtr cookie = [NSHTTPCookie cookieWithProperties:@{
++        NSHTTPCookiePath: @"/",
++        NSHTTPCookieName: @"name",
++        NSHTTPCookieValue: @"value",
++        NSHTTPCookieDomain: @"example.com",
++    }];
++    [[webView configuration].websiteDataStore.httpCookieStore setCookie:cookie.get() completionHandler:^{
++        done = true;
++    }];
++    Util::run(&done);
++
++    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://webkit.org/"]]];
++    [navigationDelegate waitForDidFinishNavigation];
++
++    for (NSString *name in @[ @"first", @"second" ]) {
++        NSDictionary *archive = @{
++            @"WebMainResource" : @{
++                @"WebResourceData" : [@"<p>archive</p>" dataUsingEncoding:NSUTF8StringEncoding],
++                @"WebResourceFrameName" : @"",
++                @"WebResourceMIMEType" : @"text/html",
++                @"WebResourceTextEncodingName" : @"UTF-8",
++                @"WebResourceURL" : [NSString stringWithFormat:@"https://webkit.org/%@", name]
++            }
++        };
++        NSData *archiveData = [NSPropertyListSerialization dataWithPropertyList:archive format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
++        NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"%@-%@.webarchive", name, NSUUID.UUID.UUIDString]];
++        EXPECT_TRUE([archiveData writeToFile:path atomically:YES]);
++        [webView loadRequest:[NSURLRequest requestWithURL:[NSURL fileURLWithPath:path isDirectory:NO]]];
++        [navigationDelegate waitForDidFinishNavigation];
++        [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
++    }
++
++    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/"]]];
++    [navigationDelegate waitForDidFinishNavigation];
++    EXPECT_WK_STREQ([webView stringByEvaluatingJavaScript:@"document.cookie"], "name=value");
++}
++
+ } // namespace TestWebKitAPI
+ 
+ #endif // PLATFORM(MAC) || PLATFORM(IOS_FAMILY)

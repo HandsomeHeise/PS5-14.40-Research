@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>14.40 array hole / uninitialized slot oracle</title>
+<style>
+  body{background:#0e1014;color:#d6dae2;font:14px/1.55 ui-monospace,Consolas,monospace;margin:0;padding:20px;max-width:960px}
+  h1{font-size:16px;color:#7fd1ae;margin:0 0 4px}
+  p.sub{color:#6c7686;margin:0 0 12px;font-size:12px}
+  button{background:#1a2230;color:#cfe4dc;border:1px solid #2c3a4c;padding:8px 14px;border-radius:4px;font:inherit;cursor:pointer}
+  #out{white-space:pre-wrap;font-size:12px;color:#9aa4b2;border-top:1px solid #232833;padding-top:12px;margin-top:14px}
+  .bad{color:#d98a8a}.good{color:#7fd1ae}
+</style>
+</head>
+<body>
+<h1>Array hole / uninitialized slot oracle</h1>
+<p class="sub">
+  A hole must stay a hole: <code>i in a === false</code>, value <code>undefined</code>, JSON
+  <code>null</code>. If an engine hands back an uninitialized butterfly slot, the value is a
+  non-undefined JSValue while <code>in</code> is still false, or the length/content disagree
+  after slice / splice / map / flat / concat / sort. Auto-runs.
+</p>
+<button id="run">run</button>
+<div id="out"></div>
+
+<script src="lib/probe.js"></script>
+<script>
+(function () {
+  R.init("array-holes");
+  var out = document.getElementById("out");
+  function log(k, v, cls) {
+    var d = document.createElement("div");
+    d.className = cls || "";
+    d.textContent = k + "  " + v;
+    out.appendChild(d);
+  }
+  var stats = { cases: 0, fails: 0 };
+  var first = [];
+  function fail(r) { stats.fails++; if (first.length < 6) first.push(r); }
+
+  function tag(i) {
+    if (i === undefined) return "undef";
+    if (i === null) return "null";
+    if (typeof i === "object") return "obj:" + Object.prototype.toString.call(i);
+    return typeof i + ":" + String(i);
+  }
+
+  /* every index of a must be consistent with its own hasOwnProperty */
+  function checkArray(a, label) {
+    stats.cases++;
+    var len = a.length;
+    if (typeof len !== "number" || len < 0 || len !== Math.floor(len)) {
+      fail({ k: "length", label: label, len: tag(len) }); return false;
+    }
+    var step = Math.max(1, Math.floor(len / 200));
+    for (var i = 0; i < len; i += step) {
+      var own = Object.prototype.hasOwnProperty.call(a, i);
+      var v = a[i];
+      if (!own && v !== undefined) {
+        fail({ k: "hole-value", label: label, i: i, v: tag(v) }); return false;
+      }
+      if (own && v === undefined) {
+        /* a real undefined is legal, but it must be own */
+        if (!Object.prototype.hasOwnProperty.call(a, i)) {
+          fail({ k: "own-vanish", label: label, i: i }); return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  function phaseBasic() {
+    var lens = [0, 1, 2, 3, 5, 17, 64, 257];
+    for (var li = 0; li < lens.length; li++) {
+      var n = lens[li], a = new Array(n);
+      stats.cases++;
+      if (a.length !== n) { fail({ k: "ctor-len", n: n, got: a.length }); return; }
+      if (!checkArray(a, "new Array(" + n + ")")) return;
+      for (var i = 0; i < n; i++) {
+        if (i in a) { fail({ k: "ctor-own", n: n, i: i }); return; }
+      }
+      var j = JSON.stringify(a);
+      var want = "[" + (n ? new Array(n).fill("null").join(",") : "") + "]";
+      if (j !== want) { fail({ k: "json", n: n, got: j.slice(0, 60) }); return; }
+      var keys = Object.keys(a);
+      if (keys.length !== 0) { fail({ k: "keys", n: n, got: keys.length }); return; }
+    }
+  }
+
+  function phaseMethods() {
+    var base = new Array(8); /* all holes */
+    base[1] = "x";
+    base[4] = 0;
+    base[7] = undefined; /* explicit undefined */
+    var ops = [
+      ["slice", function () { return base.slice(0); }],
+      ["slice1", function () { return base.slice(1, 7); }],
+      ["concat", function () { return base.concat([]); }],
+      ["map", function () { return base.map(function (v) { return v; }); }],
+      ["filter", function () { return base.filter(function () { return true; }); }],
+      ["flat", function () { return base.flat(); }],
+      ["flatMap", function () { return base.flatMap(function (v) { return [v]; }); }],
+      ["reverse", function () { return base.slice().reverse(); }],
+      ["sort", function () { return base.slice().sort(); }],
+      ["fillU", function () { return new Array(8).fill(undefined); }],
+      ["from", function () { return Array.from(new Array(8)); }],
+      ["spread", function () { return [].concat.apply([], [base]); }],
+      ["splice", function () { var c = base.slice(); c.splice(2, 3); return c; }],
+      ["copyWithin", function () { var c = base.slice(); c.copyWithin(2, 0, 3); return c; }]
+    ];
+    for (var o = 0; o < ops.length; o++) {
+      var r;
+      try { r = ops[o][1](); } catch (e) { fail({ k: "throw", op: ops[o][0], e: e.name }); return; }
+      if (!checkArray(r, ops[o][0])) return;
+      /* slice/concat/reverse/sort must preserve hole positions where applicable */
+      if (ops[o][0] === "slice" && (1 in r) !== true) {
+        fail({ k: "slice-own", i: 1 }); return;
+      }
+      stats.cases++;
+      var j = JSON.stringify(r);
+      if (j.indexOf("undefined") !== -1) { fail({ k: "json-undef", op: ops[o][0], got: j.slice(0, 60) }); return; }
+    }
+    /* Array.from must materialize holes as real undefined */
+    stats.cases++;
+    var fromHoles = Array.from(new Array(4));
+    for (var f = 0; f < 4; f++) {
+      if (!(f in fromHoles) || fromHoles[f] !== undefined) {
+        fail({ k: "from-hole", i: f, own: f in fromHoles }); return;
+      }
+    }
+  }
+
+  function phaseDescriptors() {
+    var a = new Array(6);
+    a[2] = 1;
+    for (var i = 0; i < a.length; i++) {
+      stats.cases++;
+      var d = Object.getOwnPropertyDescriptor(a, i);
+      if (i === 2) {
+        if (!d || d.value !== 1 || d.enumerable !== true) { fail({ k: "desc-own", i: i }); return; }
+      } else if (d !== undefined) {
+        fail({ k: "desc-hole", i: i, got: JSON.stringify(d) }); return;
+      }
+    }
+    stats.cases++;
+    var vals = Object.values(a);
+    if (vals.length !== 1 || vals[0] !== 1) { fail({ k: "values", got: JSON.stringify(vals) }); return; }
+    var ents = Object.entries(a);
+    if (ents.length !== 1 || ents[0][0] !== "2") { fail({ k: "entries", got: JSON.stringify(ents) }); return; }
+    stats.cases++;
+    var seen = [];
+    a.forEach(function (v, idx) { seen.push(idx); });
+    if (seen.join(",") !== "2") { fail({ k: "forEach", got: seen.join(",") }); return; }
+    stats.cases++;
+    var some = a.some(function () { return true; });
+    var every = a.every(function () { return false; });
+    if (some !== true || every !== false) { fail({ k: "some-every", some: some, every: every }); return; }
+  }
+
+  function phaseGrow() {
+    /* holes created by length growth and deletion */
+    var a = [1, 2, 3];
+    a.length = 0;
+    a.length = 5;
+    if (!checkArray(a, "length-grow")) return;
+    for (var i = 0; i < 5; i++) {
+      if (i in a) { fail({ k: "grow-own", i: i }); return; }
+    }
+    var b = [1, 2, 3, 4];
+    delete b[1];
+    delete b[3];
+    if (!checkArray(b, "delete")) return;
+    stats.cases++;
+    if (b.length !== 4 || (1 in b) || (3 in b)) { fail({ k: "delete-hole" }); return; }
+    stats.cases++;
+    var s = b.slice();
+    if (!checkArray(s, "delete-slice")) return;
+    stats.cases++;
+    var j = JSON.stringify(b);
+    if (j !== "[1,null,3,null]") { fail({ k: "delete-json", got: j }); return; }
+  }
+
+  function phaseProxyThrows() {
+    /* getters/proxies that throw mid-iteration must not surface a partial array */
+    for (var t = 0; t < 40; t++) {
+      stats.cases++;
+      var n = 1 + (t % 6);
+      var trapAt = t % n;
+      var target = { length: n };
+      for (var i = 0; i < n; i++) target[i] = i;
+      var p = new Proxy(target, {
+        get: function (o, k) {
+          if (k === String(trapAt)) throw new Error("boom");
+          return o[k];
+        },
+        has: function (o, k) {
+          if (k === String(trapAt)) throw new Error("boom-has");
+          return k in o;
+        }
+      });
+      var threw = false;
+      var res;
+      try { res = Array.prototype.slice.call(p); } catch (e) { threw = true; }
+      if (!threw) {
+        /* if it did not throw it must at least be coherent */
+        if (!checkArray(res, "proxy-slice")) return;
+      }
+      threw = false;
+      try { res = Array.from(p); } catch (e) { threw = true; }
+      if (!threw) { if (!checkArray(res, "proxy-from")) return; }
+    }
+  }
+
+  function phaseLengthEdges() {
+    var bad = [-1, -0.5, 1.5, 2 ** 32, 2 ** 32 + 1, Infinity, NaN, "3", "x", null];
+    for (var i = 0; i < bad.length; i++) {
+      stats.cases++;
+      var obj = { length: bad[i], 0: "a", 1: "b", 2: "c", 3: "d" };
+      var r;
+      try { r = Array.prototype.slice.call(obj); }
+      catch (e) { continue; } /* RangeError on 2^32 is correct */
+      if (!checkArray(r, "len-" + tag(bad[i]))) return;
+      if (r.length !== (Number(bad[i]) >>> 0) && !(bad[i] === -1)) {
+        /* ToLength semantics: clamp negatives to 0, non-numeric to 0 */
+        var want = Number(bad[i]);
+        if (isNaN(want) || want < 0) want = 0;
+        want = Math.min(Math.floor(want), 2 ** 53 - 1);
+        if (r.length !== want) { fail({ k: "tolen", in: tag(bad[i]), got: r.length, want: want }); return; }
+      }
+    }
+  }
+
+  function run() {
+    out.textContent = "";
+    stats = { cases: 0, fails: 0 };
+    first = [];
+    R.event("start", { fw: R.firmware });
+    R.flushNow();
+    var ph = [["basic", phaseBasic], ["methods", phaseMethods], ["descriptors", phaseDescriptors],
+              ["grow", phaseGrow], ["proxy", phaseProxyThrows], ["length", phaseLengthEdges]];
+    for (var i = 0; i < ph.length; i++) {
+      ph[i][1]();
+      R.event("phase", { name: ph[i][0], cases: stats.cases, fails: stats.fails,
+                         first: stats.fails ? first[0] : null });
+      R.flushNow();
+      log(ph[i][0], stats.cases + " cases, " + stats.fails + " fails", stats.fails ? "bad" : "good");
+      if (stats.fails) return finish();
+    }
+    finish();
+  }
+  function finish() {
+    R.event("summary", { cases: stats.cases, fails: stats.fails, first: first });
+    log("summary", stats.cases + " cases, " + stats.fails + " fails", stats.fails ? "bad" : "good");
+    R.event("done", { fw: R.firmware });
+    R.flushNow();
+  }
+  document.getElementById("run").addEventListener("click", run);
+  setTimeout(run, 150);
+})();
+</script>
+</body>
+</html>

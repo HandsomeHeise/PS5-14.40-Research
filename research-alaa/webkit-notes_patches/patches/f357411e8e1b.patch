@@ -1,0 +1,718 @@
+From f357411e8e1b02327622c783222071e9ffae8875 Mon Sep 17 00:00:00 2001
+From: Anthony Tarbinian <atar137h@gmail.com>
+Date: Sat, 31 Oct 2026 08:41:22 -0700
+Subject: [PATCH] [Site Isolation] postMessage during a user gesture gives a
+ cross-site iframe user activation
+ https://bugs.webkit.org/show_bug.cgi?id=329383 rdar://191266922
+
+Reviewed by Ryosuke Niwa.
+
+When a frame posts a message to a frame in another process during a user
+gesture, the gesture is forwarded with the message.
+LocalDOMWindow::postMessageFromRemoteFrame recreated it as if it had happened
+in the receiving document, so the receiver got user activation and the gesture
+counted for its document.
+
+This is why http/tests/security/block-top-level-navigations-by-sandboxed-iframe-with-propagated-user-gesture.html
+failed with site isolation. The main frame posts a message during a gesture to
+a cross-origin iframe sandboxed with allow-top-navigation-by-user-activation.
+Because the gesture counted for the iframe's document, the iframe was allowed
+to navigate the top-level page.
+
+Fix this by sending the identifiers of the frame and document that had the
+gesture in UserGestureTokenData. The receiving process then uses the frame
+which had the gesture to determine which documents the gesture counts based on
+the same enforcement rules that were already in place (see
+UserGestureToken::UserGestureToken).  The main difference is that this decision
+now uses the frame where the gesture happened instead of always assuming the
+gesture happened in the iframe's document.  This keeps the cases that should
+still work such as when a gesture in a cross-site child still counts for its
+parent. The parent's process finds the child's RemoteFrame and adds its local
+ancestors.
+
+I also covered the case where a document has been changed by the time
+a message with a gesture arrives since the old document doesn't exist and
+shouldn't be used to count the gesture towards the new document.
+
+The test being fixed (http/tests/security/block-top-level-navigations-by-sandboxed-iframe-with-propagated-user-gesture.html)
+tests that navigating the top frame is blocked and logs a console message of
+the target frame's URL when passing.  The full URL isn't logged with site
+isolation so I checked in a site isolation specific result (precedent is
+https://commits.webkit.org/321571@main).
+
+This also reworks the API test
+SiteIsolation.TransientActivationFromForcedUserGesturePostedToCrossOriginIframeIsRevoked
+(added in https://commits.webkit.org/322935@main). It posted a message from a
+forced user gesture in the main frame to a cross-origin iframe and expected the
+iframe to be activated, which only happened because of this bug. It now posts
+from the iframe to the main frame instead since ancestor frames always receive
+activation. The test is renamed to
+SiteIsolation.TransientActivationFromForcedUserGesturePostedFromCrossOriginIframeIsRevoked.
+Like the other forced user gesture tests, it keeps the gesture alive
+with a pending timer until it checks for revocation.
+
+Tests: http/tests/site-isolation/user-gesture-in-cross-site-child-lets-sandboxed-parent-navigate-top.html
+       http/tests/site-isolation/user-gesture-in-main-frame-does-not-activate-cross-origin-iframe-via-postMessage.html
+       http/tests/site-isolation/user-gesture-parent-reply-to-replaced-document-does-not-let-sandboxed-child-navigate-top.html
+       Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation-1.mm
+
+* LayoutTests/http/tests/site-isolation/resources/post-message-to-parent-during-user-gesture.html: Added.
+* LayoutTests/http/tests/site-isolation/resources/replaced-document-navigates-top-on-message.html: Added.
+* LayoutTests/http/tests/site-isolation/resources/report-user-activation.html: Added.
+* LayoutTests/http/tests/site-isolation/resources/sandboxed-frame-asks-parent-then-replaces-itself.html: Added.
+* LayoutTests/http/tests/site-isolation/resources/sandboxed-frame-navigates-top-when-child-posts-during-user-gesture.html: Added.
+* LayoutTests/http/tests/site-isolation/user-gesture-in-cross-site-child-lets-sandboxed-parent-navigate-top-expected.txt: Added.
+* LayoutTests/http/tests/site-isolation/user-gesture-in-cross-site-child-lets-sandboxed-parent-navigate-top.html: Added.
+* LayoutTests/http/tests/site-isolation/user-gesture-in-main-frame-does-not-activate-cross-origin-iframe-via-postMessage-expected.txt: Added.
+* LayoutTests/http/tests/site-isolation/user-gesture-in-main-frame-does-not-activate-cross-origin-iframe-via-postMessage.html: Added.
+* LayoutTests/http/tests/site-isolation/user-gesture-parent-reply-to-replaced-document-does-not-let-sandboxed-child-navigate-top-expected.txt: Added.
+* LayoutTests/http/tests/site-isolation/user-gesture-parent-reply-to-replaced-document-does-not-let-sandboxed-child-navigate-top.html: Added.
+* LayoutTests/platform/ios-site-isolation/TestExpectations:
+* LayoutTests/platform/ios-site-isolation/http/tests/security/block-top-level-navigations-by-sandboxed-iframe-with-propagated-user-gesture-expected.txt: Added.
+* LayoutTests/platform/mac-site-isolation/TestExpectations:
+* LayoutTests/platform/mac-site-isolation/http/tests/security/block-top-level-navigations-by-sandboxed-iframe-with-propagated-user-gesture-expected.txt: Added.
+* Source/WebCore/dom/UserGestureIndicator.cpp:
+(WebCore::UserGestureToken::UserGestureToken):
+(WebCore::UserGestureToken::create):
+(WebCore::UserGestureIndicator::UserGestureIndicator):
+* Source/WebCore/dom/UserGestureIndicator.h:
+* Source/WebCore/page/LocalDOMWindow.cpp:
+(WebCore::LocalDOMWindow::postMessageFromRemoteFrame):
+* Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in:
+* Tools/Scripts/webkitpy/api_tests/allowlist.txt:
+* Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation-1.mm:
+
+Canonical link: https://commits.webkit.org/325378@main
+---
+ ...message-to-parent-during-user-gesture.html | 12 +++++
+ ...ced-document-navigates-top-on-message.html | 27 ++++++++++
+ .../resources/report-user-activation.html     | 16 ++++++
+ ...rame-asks-parent-then-replaces-itself.html | 11 ++++
+ ...-when-child-posts-during-user-gesture.html | 18 +++++++
+ ...sandboxed-parent-navigate-top-expected.txt |  5 ++
+ ...ld-lets-sandboxed-parent-navigate-top.html | 24 +++++++++
+ ...origin-iframe-via-postMessage-expected.txt | 19 +++++++
+ ...e-cross-origin-iframe-via-postMessage.html | 51 +++++++++++++++++++
+ ...-sandboxed-child-navigate-top-expected.txt |  7 +++
+ ...-not-let-sandboxed-child-navigate-top.html | 50 ++++++++++++++++++
+ .../ios-site-isolation/TestExpectations       |  3 --
+ ...-with-propagated-user-gesture-expected.txt | 13 +++++
+ .../mac-site-isolation/TestExpectations       |  3 --
+ ...-with-propagated-user-gesture-expected.txt | 13 +++++
+ Source/WebCore/dom/UserGestureIndicator.cpp   | 49 +++++++++++++++---
+ Source/WebCore/dom/UserGestureIndicator.h     | 11 +++-
+ Source/WebCore/page/LocalDOMWindow.cpp        |  2 +-
+ .../WebCoreArgumentCoders.serialization.in    |  2 +
+ .../Scripts/webkitpy/api_tests/allowlist.txt  |  2 +-
+ .../Tests/WebKit/WKWebView/SiteIsolation-1.mm | 14 ++---
+ 21 files changed, 327 insertions(+), 25 deletions(-)
+ create mode 100644 LayoutTests/http/tests/site-isolation/resources/post-message-to-parent-during-user-gesture.html
+ create mode 100644 LayoutTests/http/tests/site-isolation/resources/replaced-document-navigates-top-on-message.html
+ create mode 100644 LayoutTests/http/tests/site-isolation/resources/report-user-activation.html
+ create mode 100644 LayoutTests/http/tests/site-isolation/resources/sandboxed-frame-asks-parent-then-replaces-itself.html
+ create mode 100644 LayoutTests/http/tests/site-isolation/resources/sandboxed-frame-navigates-top-when-child-posts-during-user-gesture.html
+ create mode 100644 LayoutTests/http/tests/site-isolation/user-gesture-in-cross-site-child-lets-sandboxed-parent-navigate-top-expected.txt
+ create mode 100644 LayoutTests/http/tests/site-isolation/user-gesture-in-cross-site-child-lets-sandboxed-parent-navigate-top.html
+ create mode 100644 LayoutTests/http/tests/site-isolation/user-gesture-in-main-frame-does-not-activate-cross-origin-iframe-via-postMessage-expected.txt
+ create mode 100644 LayoutTests/http/tests/site-isolation/user-gesture-in-main-frame-does-not-activate-cross-origin-iframe-via-postMessage.html
+ create mode 100644 LayoutTests/http/tests/site-isolation/user-gesture-parent-reply-to-replaced-document-does-not-let-sandboxed-child-navigate-top-expected.txt
+ create mode 100644 LayoutTests/http/tests/site-isolation/user-gesture-parent-reply-to-replaced-document-does-not-let-sandboxed-child-navigate-top.html
+ create mode 100644 LayoutTests/platform/ios-site-isolation/http/tests/security/block-top-level-navigations-by-sandboxed-iframe-with-propagated-user-gesture-expected.txt
+ create mode 100644 LayoutTests/platform/mac-site-isolation/http/tests/security/block-top-level-navigations-by-sandboxed-iframe-with-propagated-user-gesture-expected.txt
+
+diff --git a/LayoutTests/http/tests/site-isolation/resources/post-message-to-parent-during-user-gesture.html b/LayoutTests/http/tests/site-isolation/resources/post-message-to-parent-during-user-gesture.html
+new file mode 100644
+index 0000000000000..af7cefa78552a
+--- /dev/null
++++ b/LayoutTests/http/tests/site-isolation/resources/post-message-to-parent-during-user-gesture.html
+@@ -0,0 +1,12 @@
++<!DOCTYPE html>
++<html>
++<body>
++<script>
++onload = function() {
++    internals.withUserGesture(function() {
++        parent.postMessage("go", "*");
++    });
++};
++</script>
++</body>
++</html>
+diff --git a/LayoutTests/http/tests/site-isolation/resources/replaced-document-navigates-top-on-message.html b/LayoutTests/http/tests/site-isolation/resources/replaced-document-navigates-top-on-message.html
+new file mode 100644
+index 0000000000000..65d18d1745e88
+--- /dev/null
++++ b/LayoutTests/http/tests/site-isolation/resources/replaced-document-navigates-top-on-message.html
+@@ -0,0 +1,27 @@
++<!DOCTYPE html>
++<html>
++<body>
++<script>
++var isControl = false;
++
++window.addEventListener("message", function() {
++    var landing = isControl ? "should-have-loaded.html" : "should-not-have-loaded.html";
++    try {
++        top.location = "http://localhost:8000/security/resources/" + landing;
++    } catch (e) {
++        if (isControl) {
++            parent.postMessage("the control navigation was blocked: " + e.name, "*");
++            return;
++        }
++        // This time the user gesture happens in this document, so the reply must let it navigate.
++        isControl = true;
++        internals.withUserGesture(function() {
++            parent.postMessage("ask", "*");
++        });
++    }
++}, false);
++
++parent.postMessage("new document ready", "*");
++</script>
++</body>
++</html>
+diff --git a/LayoutTests/http/tests/site-isolation/resources/report-user-activation.html b/LayoutTests/http/tests/site-isolation/resources/report-user-activation.html
+new file mode 100644
+index 0000000000000..a484a5830e1aa
+--- /dev/null
++++ b/LayoutTests/http/tests/site-isolation/resources/report-user-activation.html
+@@ -0,0 +1,16 @@
++<!DOCTYPE html>
++<html>
++<body>
++<script>
++window.addEventListener("message", function(event) {
++    parent.postMessage({
++        type: event.data,
++        isActive: navigator.userActivation.isActive,
++        hasBeenActive: navigator.userActivation.hasBeenActive
++    }, "*");
++}, false);
++
++parent.postMessage({ type: "ready" }, "*");
++</script>
++</body>
++</html>
+diff --git a/LayoutTests/http/tests/site-isolation/resources/sandboxed-frame-asks-parent-then-replaces-itself.html b/LayoutTests/http/tests/site-isolation/resources/sandboxed-frame-asks-parent-then-replaces-itself.html
+new file mode 100644
+index 0000000000000..98357c63abce0
+--- /dev/null
++++ b/LayoutTests/http/tests/site-isolation/resources/sandboxed-frame-asks-parent-then-replaces-itself.html
+@@ -0,0 +1,11 @@
++<!DOCTYPE html>
++<html>
++<body>
++<script>
++internals.withUserGesture(function() {
++    parent.postMessage("ask", "*");
++    location.href = "replaced-document-navigates-top-on-message.html";
++});
++</script>
++</body>
++</html>
+diff --git a/LayoutTests/http/tests/site-isolation/resources/sandboxed-frame-navigates-top-when-child-posts-during-user-gesture.html b/LayoutTests/http/tests/site-isolation/resources/sandboxed-frame-navigates-top-when-child-posts-during-user-gesture.html
+new file mode 100644
+index 0000000000000..10567f145ae60
+--- /dev/null
++++ b/LayoutTests/http/tests/site-isolation/resources/sandboxed-frame-navigates-top-when-child-posts-during-user-gesture.html
+@@ -0,0 +1,18 @@
++<!DOCTYPE html>
++<html>
++<body>
++<script>
++function navigateTop()
++{
++    try {
++        top.location = "http://localhost:8000/security/resources/should-have-loaded.html";
++    } catch (e) {
++        parent.postMessage("the navigation was blocked: " + e.name, "*");
++    }
++}
++
++window.addEventListener("message", navigateTop, false);
++</script>
++<iframe src="http://127.0.0.1:8000/site-isolation/resources/post-message-to-parent-during-user-gesture.html"></iframe>
++</body>
++</html>
+diff --git a/LayoutTests/http/tests/site-isolation/user-gesture-in-cross-site-child-lets-sandboxed-parent-navigate-top-expected.txt b/LayoutTests/http/tests/site-isolation/user-gesture-in-cross-site-child-lets-sandboxed-parent-navigate-top-expected.txt
+new file mode 100644
+index 0000000000000..63cb84f06c583
+--- /dev/null
++++ b/LayoutTests/http/tests/site-isolation/user-gesture-in-cross-site-child-lets-sandboxed-parent-navigate-top-expected.txt
+@@ -0,0 +1,5 @@
++PASS Did the load
++PASS successfullyParsed is true
++
++TEST COMPLETE
++
+diff --git a/LayoutTests/http/tests/site-isolation/user-gesture-in-cross-site-child-lets-sandboxed-parent-navigate-top.html b/LayoutTests/http/tests/site-isolation/user-gesture-in-cross-site-child-lets-sandboxed-parent-navigate-top.html
+new file mode 100644
+index 0000000000000..e4f4cda04e0a5
+--- /dev/null
++++ b/LayoutTests/http/tests/site-isolation/user-gesture-in-cross-site-child-lets-sandboxed-parent-navigate-top.html
+@@ -0,0 +1,24 @@
++<!-- webkit-test-runner [ SiteIsolationEnabled=true ] -->
++
++<!DOCTYPE html>
++<html>
++<body>
++<p>Tests that a user gesture in a cross-site child frame lets its parent, which is in another process and sandboxed with
++allow-top-navigation-by-user-activation, navigate the top-level page when the child posts it a message.</p>
++<p>On success, the top-level page is replaced by one that says PASS.</p>
++<script>
++if (window.testRunner) {
++    testRunner.dumpAsText();
++    testRunner.waitUntilDone();
++}
++
++// Only reached when the navigation was blocked, since it replaces this page otherwise.
++window.addEventListener("message", function(event) {
++    document.body.append("FAIL: " + event.data);
++    if (window.testRunner)
++        testRunner.notifyDone();
++}, false);
++</script>
++<iframe sandbox="allow-scripts allow-top-navigation-by-user-activation" src="http://localhost:8000/site-isolation/resources/sandboxed-frame-navigates-top-when-child-posts-during-user-gesture.html"></iframe>
++</body>
++</html>
+diff --git a/LayoutTests/http/tests/site-isolation/user-gesture-in-main-frame-does-not-activate-cross-origin-iframe-via-postMessage-expected.txt b/LayoutTests/http/tests/site-isolation/user-gesture-in-main-frame-does-not-activate-cross-origin-iframe-via-postMessage-expected.txt
+new file mode 100644
+index 0000000000000..3690e5beda991
+--- /dev/null
++++ b/LayoutTests/http/tests/site-isolation/user-gesture-in-main-frame-does-not-activate-cross-origin-iframe-via-postMessage-expected.txt
+@@ -0,0 +1,19 @@
++Tests that posting a message to a cross-origin iframe in another process while the main frame is processing a user gesture does not give the iframe user activation.
++
++On success, you will see a series of "PASS" messages, followed by "TEST COMPLETE".
++
++
++The main frame handled a user gesture:
++PASS navigator.userActivation.isActive is true
++
++The iframe before the main frame posted a message during its user gesture:
++PASS iframeBeforeGesture.isActive is false
++PASS iframeBeforeGesture.hasBeenActive is false
++
++The iframe after the main frame posted a message during its user gesture:
++PASS iframeAfterGesture.isActive is false
++PASS iframeAfterGesture.hasBeenActive is false
++PASS successfullyParsed is true
++
++TEST COMPLETE
++
+diff --git a/LayoutTests/http/tests/site-isolation/user-gesture-in-main-frame-does-not-activate-cross-origin-iframe-via-postMessage.html b/LayoutTests/http/tests/site-isolation/user-gesture-in-main-frame-does-not-activate-cross-origin-iframe-via-postMessage.html
+new file mode 100644
+index 0000000000000..979a2295e8297
+--- /dev/null
++++ b/LayoutTests/http/tests/site-isolation/user-gesture-in-main-frame-does-not-activate-cross-origin-iframe-via-postMessage.html
+@@ -0,0 +1,51 @@
++<!-- webkit-test-runner [ SiteIsolationEnabled=true ] -->
++
++<!DOCTYPE html>
++<html>
++<body>
++<script src="/js-test-resources/js-test.js"></script>
++<script>
++description("Tests that posting a message to a cross-origin iframe in another process while the main frame is processing a user gesture does not give the iframe user activation.");
++
++var jsTestIsAsync = true;
++var iframeBeforeGesture;
++var iframeAfterGesture;
++var testFrame;
++
++window.addEventListener("message", function(event) {
++    if (event.data.type == "ready") {
++        // The iframe has not seen a user gesture yet.
++        testFrame.contentWindow.postMessage("before-gesture", "*");
++    } else if (event.data.type == "before-gesture") {
++        iframeBeforeGesture = event.data;
++        // Only the main frame is processing a user gesture. The iframe is cross-origin and gets nothing but a message.
++        internals.withUserGesture(function() {
++            testFrame.contentWindow.postMessage("after-gesture", "*");
++        });
++    } else if (event.data.type == "after-gesture") {
++        iframeAfterGesture = event.data;
++        checkResults();
++    }
++}, false);
++
++function checkResults()
++{
++    debug("The main frame handled a user gesture:");
++    shouldBeTrue("navigator.userActivation.isActive");
++    debug("");
++    debug("The iframe before the main frame posted a message during its user gesture:");
++    shouldBeFalse("iframeBeforeGesture.isActive");
++    shouldBeFalse("iframeBeforeGesture.hasBeenActive");
++    debug("");
++    debug("The iframe after the main frame posted a message during its user gesture:");
++    shouldBeFalse("iframeAfterGesture.isActive");
++    shouldBeFalse("iframeAfterGesture.hasBeenActive");
++    finishJSTest();
++}
++
++testFrame = document.createElement("iframe");
++testFrame.src = "http://localhost:8000/site-isolation/resources/report-user-activation.html";
++document.body.appendChild(testFrame);
++</script>
++</body>
++</html>
+diff --git a/LayoutTests/http/tests/site-isolation/user-gesture-parent-reply-to-replaced-document-does-not-let-sandboxed-child-navigate-top-expected.txt b/LayoutTests/http/tests/site-isolation/user-gesture-parent-reply-to-replaced-document-does-not-let-sandboxed-child-navigate-top-expected.txt
+new file mode 100644
+index 0000000000000..4035b509b25fe
+--- /dev/null
++++ b/LayoutTests/http/tests/site-isolation/user-gesture-parent-reply-to-replaced-document-does-not-let-sandboxed-child-navigate-top-expected.txt
+@@ -0,0 +1,7 @@
++CONSOLE MESSAGE: Unsafe JavaScript attempt to initiate navigation for frame with URL 'http://127.0.0.1:8000/' from frame with URL 'http://localhost:8000/site-isolation/resources/replaced-document-navigates-top-on-message.html'. The frame attempting navigation of the top-level window is sandboxed, but the 'allow-top-navigation' flag is not set.
++
++PASS Did the load
++PASS successfullyParsed is true
++
++TEST COMPLETE
++
+diff --git a/LayoutTests/http/tests/site-isolation/user-gesture-parent-reply-to-replaced-document-does-not-let-sandboxed-child-navigate-top.html b/LayoutTests/http/tests/site-isolation/user-gesture-parent-reply-to-replaced-document-does-not-let-sandboxed-child-navigate-top.html
+new file mode 100644
+index 0000000000000..5b6aa8bd5c06e
+--- /dev/null
++++ b/LayoutTests/http/tests/site-isolation/user-gesture-parent-reply-to-replaced-document-does-not-let-sandboxed-child-navigate-top.html
+@@ -0,0 +1,50 @@
++<!-- webkit-test-runner [ SiteIsolationEnabled=true ] -->
++
++<!DOCTYPE html>
++<html>
++<body>
++<p>Tests that a sandboxed cross-site iframe with allow-top-navigation-by-user-activation can't navigate the top-level page
++when the user gesture happened in a document it has replaced since, even though its parent replies with that gesture. As a
++control, the new document then asks with a user gesture of its own, and the reply must let it navigate.</p>
++<p>On success, the top-level page is replaced by one that says PASS.</p>
++<script>
++if (window.testRunner) {
++    testRunner.dumpAsText();
++    testRunner.waitUntilDone();
++}
++
++function fail(message)
++{
++    document.body.append("FAIL: " + message);
++    if (window.testRunner)
++        testRunner.notifyDone();
++}
++
++var newDocumentReady = false;
++
++window.addEventListener("message", function(event) {
++    if (event.data == "ask") {
++        // Timers carry the user gesture, so the reply still has it once the iframe has replaced its document.
++        var start = performance.now();
++        (function replyOnceDocumentIsReplaced() {
++            if (!newDocumentReady) {
++                setTimeout(replyOnceDocumentIsReplaced, 10);
++                return;
++            }
++            if (!internals.isProcessingUserGesture() || performance.now() - start > 800) {
++                fail("the reply would not carry the user gesture.");
++                return;
++            }
++            frames[0].postMessage("reply", "*");
++        })();
++    } else if (event.data == "new document ready")
++        newDocumentReady = true;
++    else {
++        // Only reached when the control navigation was blocked.
++        fail(event.data);
++    }
++}, false);
++</script>
++<iframe sandbox="allow-scripts allow-top-navigation-by-user-activation" src="http://localhost:8000/site-isolation/resources/sandboxed-frame-asks-parent-then-replaces-itself.html"></iframe>
++</body>
++</html>
+diff --git a/LayoutTests/platform/ios-site-isolation/TestExpectations b/LayoutTests/platform/ios-site-isolation/TestExpectations
+index 81c973e0bbe26..63ce26b0733be 100644
+--- a/LayoutTests/platform/ios-site-isolation/TestExpectations
++++ b/LayoutTests/platform/ios-site-isolation/TestExpectations
+@@ -56,9 +56,6 @@ svg/animations/mozilla/animateMotion-mpath-pathLength-1.svg [ ImageOnlyFailure ]
+ ####################################
+ fast/block/float/independent-align-positioning.html [ Missing ]
+ 
+-# Top-level navigation by a sandboxed iframe with a propagated user gesture is not blocked.
+-http/tests/security/block-top-level-navigations-by-sandboxed-iframe-with-propagated-user-gesture.html [ Failure ]
+-
+ # Document-Isolation-Policy is partially implemented.
+ imported/w3c/web-platform-tests/html/document-isolation-policy/agent-cluster.tentative.https.html [ Pass ]
+ imported/w3c/web-platform-tests/html/document-isolation-policy/back-forward-cache-frames.tentative.https.html [ Pass ]
+diff --git a/LayoutTests/platform/ios-site-isolation/http/tests/security/block-top-level-navigations-by-sandboxed-iframe-with-propagated-user-gesture-expected.txt b/LayoutTests/platform/ios-site-isolation/http/tests/security/block-top-level-navigations-by-sandboxed-iframe-with-propagated-user-gesture-expected.txt
+new file mode 100644
+index 0000000000000..2914796d57d57
+--- /dev/null
++++ b/LayoutTests/platform/ios-site-isolation/http/tests/security/block-top-level-navigations-by-sandboxed-iframe-with-propagated-user-gesture-expected.txt
+@@ -0,0 +1,13 @@
++CONSOLE MESSAGE: Unsafe JavaScript attempt to initiate navigation for frame with URL 'http://127.0.0.1:8000/' from frame with URL 'http://localhost:8000/security/resources/navigate-top-level-frame-to-failure-page-via-message-handler.html'. The frame attempting navigation of the top-level window is sandboxed, but the 'allow-top-navigation' flag is not set.
++
++CONSOLE MESSAGE: SecurityError: The operation is insecure.
++Test blocking of top-level navigations by an iframe with `sandbox=allow-top-navigation-by-user-activation` when the user gesture is propagated from another context.
++
++On success, you will see a series of "PASS" messages, followed by "TEST COMPLETE".
++
++
++PASS All navigations by subframes have been blocked
++PASS successfullyParsed is true
++
++TEST COMPLETE
++
+diff --git a/LayoutTests/platform/mac-site-isolation/TestExpectations b/LayoutTests/platform/mac-site-isolation/TestExpectations
+index 9fb0a19890550..1b655c53e7825 100644
+--- a/LayoutTests/platform/mac-site-isolation/TestExpectations
++++ b/LayoutTests/platform/mac-site-isolation/TestExpectations
+@@ -86,9 +86,6 @@ imported/w3c/web-platform-tests/html/browsers/windows/iframe-cross-origin-scaled
+ imported/w3c/web-platform-tests/html/semantics/embedded-content/the-img-element/adopt-from-image-document.html [ Pass ImageOnlyFailure ]
+ imported/w3c/web-platform-tests/svg/path/closepath/segment-completing.svg [ ImageOnlyFailure ]
+ 
+-# Top-level navigation by a sandboxed iframe with a propagated user gesture is not blocked.
+-http/tests/security/block-top-level-navigations-by-sandboxed-iframe-with-propagated-user-gesture.html [ Failure ]
+-
+ # This test has different output with site isolation enabled. It is symlinked and run with site isolation
+ # enabled at http/tests/site-isolation/inspector/unit-tests/target-manager.html.
+ inspector/unit-tests/target-manager.html [ Failure ]
+diff --git a/LayoutTests/platform/mac-site-isolation/http/tests/security/block-top-level-navigations-by-sandboxed-iframe-with-propagated-user-gesture-expected.txt b/LayoutTests/platform/mac-site-isolation/http/tests/security/block-top-level-navigations-by-sandboxed-iframe-with-propagated-user-gesture-expected.txt
+new file mode 100644
+index 0000000000000..2914796d57d57
+--- /dev/null
++++ b/LayoutTests/platform/mac-site-isolation/http/tests/security/block-top-level-navigations-by-sandboxed-iframe-with-propagated-user-gesture-expected.txt
+@@ -0,0 +1,13 @@
++CONSOLE MESSAGE: Unsafe JavaScript attempt to initiate navigation for frame with URL 'http://127.0.0.1:8000/' from frame with URL 'http://localhost:8000/security/resources/navigate-top-level-frame-to-failure-page-via-message-handler.html'. The frame attempting navigation of the top-level window is sandboxed, but the 'allow-top-navigation' flag is not set.
++
++CONSOLE MESSAGE: SecurityError: The operation is insecure.
++Test blocking of top-level navigations by an iframe with `sandbox=allow-top-navigation-by-user-activation` when the user gesture is propagated from another context.
++
++On success, you will see a series of "PASS" messages, followed by "TEST COMPLETE".
++
++
++PASS All navigations by subframes have been blocked
++PASS successfullyParsed is true
++
++TEST COMPLETE
++
+diff --git a/Source/WebCore/dom/UserGestureIndicator.cpp b/Source/WebCore/dom/UserGestureIndicator.cpp
+index 9fd1f818994ea..c0d543610f27e 100644
+--- a/Source/WebCore/dom/UserGestureIndicator.cpp
++++ b/Source/WebCore/dom/UserGestureIndicator.cpp
+@@ -67,25 +67,32 @@ static void setCurrentToken(JSC::VM& vm, RefPtr<UserGestureToken>&& token)
+     vm.setCrossTaskToken(WTF::move(token));
+ }
+ 
+-UserGestureToken::UserGestureToken(IsProcessingUserGesture isProcessingUserGesture, UserGestureType gestureType, Document* document, std::optional<WTF::UUID> authorizationToken, CanRequestDOMPaste canRequestDOMPaste, MonotonicTime startTime, DOMPasteAccessPolicy domPasteAccessPolicy, GestureScope gestureScope, RemoveTransientActivation removeTransientActivation)
+-    : m_data { authorizationToken, startTime, isProcessingUserGesture, gestureType, canRequestDOMPaste, domPasteAccessPolicy, gestureScope, removeTransientActivation == RemoveTransientActivation::Yes }
++UserGestureToken::UserGestureToken(const UserGestureTokenData& data, Frame* documentFrame, Document* document)
++    : m_data { data }
+ {
+-    if (!document || !processingUserGesture())
++    if (!processingUserGesture())
+         return;
+ 
+     // User gesture is valid for the document that received the user gesture, all of its ancestors
+     // as well as all same-origin documents on the page.
+-    m_documentsImpactedByUserGesture.add(*document);
++    if (document) {
++        m_data.documentID = document->identifier();
++        m_documentsImpactedByUserGesture.add(*document);
++    }
+ 
+-    RefPtr documentFrame = document->frame();
+     if (!documentFrame)
+         return;
+ 
++    m_data.frameID = documentFrame->frameID();
++
+     for (Ref localAncestor : ancestorFrames<LocalFrame>(*documentFrame)) {
+         if (RefPtr ancestorDocument = localAncestor->document())
+             m_documentsImpactedByUserGesture.add(*ancestorDocument);
+     }
+ 
++    if (!document)
++        return;
++
+     Ref documentOrigin = document->securityOrigin();
+     for (RefPtr frame = documentFrame->tree().top(); frame; frame = frame->tree().traverseNext()) {
+         RefPtr localFrame = dynamicDowncast<LocalFrame>(frame);
+@@ -114,7 +121,33 @@ UserGestureToken::~UserGestureToken()
+ 
+ Ref<UserGestureToken> UserGestureToken::create(IsProcessingUserGesture isProcessingUserGesture, UserGestureType gestureType, Document* document, std::optional<WTF::UUID> authorizationToken, CanRequestDOMPaste canRequestDOMPaste, MonotonicTime startTime, DOMPasteAccessPolicy domPasteAccessPolicy, GestureScope gestureScope, RemoveTransientActivation removeTransientActivation)
+ {
+-    return adoptRef(*new UserGestureToken(isProcessingUserGesture, gestureType, document, authorizationToken, canRequestDOMPaste, startTime, domPasteAccessPolicy, gestureScope, removeTransientActivation));
++    UserGestureTokenData data { authorizationToken, startTime, isProcessingUserGesture, gestureType, canRequestDOMPaste, domPasteAccessPolicy, gestureScope, removeTransientActivation == RemoveTransientActivation::Yes, std::nullopt, std::nullopt };
++    RefPtr documentFrame = document ? document->frame() : nullptr;
++    return adoptRef(*new UserGestureToken(data, documentFrame.get(), document));
++}
++
++Ref<UserGestureToken> UserGestureToken::create(const UserGestureTokenData& data, LocalFrame& receivingFrame)
++{
++    RefPtr frame = [&] -> RefPtr<Frame> {
++        if (!data.frameID)
++            return nullptr;
++        Ref top = receivingFrame.tree().top();
++        if (top->frameID() == *data.frameID)
++            return top;
++        return top->tree().descendantByFrameID(*data.frameID);
++    }();
++
++    RefPtr document = [&] -> RefPtr<Document> {
++        RefPtr localFrame = dynamicDowncast<LocalFrame>(frame);
++        if (!localFrame)
++            return nullptr;
++        RefPtr frameDocument = localFrame->document();
++        if (!frameDocument || frameDocument->identifier() != data.documentID)
++            return nullptr;
++        return frameDocument;
++    }();
++
++    return adoptRef(*new UserGestureToken(data, frame.get(), document.get()));
+ }
+ 
+ void UserGestureToken::didGrantForcedActivation(LocalDOMWindow& window)
+@@ -188,8 +221,8 @@ RefPtr<JSC::MicrotaskDispatcher> UserGestureToken::createMicrotaskDispatcher(JSC
+     return UserGestureInitiatedMicrotaskDispatcher::create(context->eventLoop(), Ref { *this });
+ }
+ 
+-UserGestureIndicator::UserGestureIndicator(const UserGestureTokenData& data, Document* document)
+-    : UserGestureIndicator(data.isProcessingUserGesture, document, data.userGestureType, ProcessInteractionStyle::Immediate, data.authorizationToken, data.canRequestDOMPaste, data.startTime, data.domPasteAccessPolicy, data.scope, data.removesTransientActivation ? RemoveTransientActivation::Yes : RemoveTransientActivation::No)
++UserGestureIndicator::UserGestureIndicator(const UserGestureTokenData& data, LocalFrame& receivingFrame)
++    : UserGestureIndicator(UserGestureToken::create(data, receivingFrame), data.scope)
+ {
+ }
+ 
+diff --git a/Source/WebCore/dom/UserGestureIndicator.h b/Source/WebCore/dom/UserGestureIndicator.h
+index 58c836f2e9800..dd70211ec2d92 100644
+--- a/Source/WebCore/dom/UserGestureIndicator.h
++++ b/Source/WebCore/dom/UserGestureIndicator.h
+@@ -27,6 +27,8 @@
+ 
+ #include <JavaScriptCore/CrossTaskToken.h>
+ #include <WebCore/DOMPasteAccess.h>
++#include <WebCore/FrameIdentifier.h>
++#include <WebCore/ScriptExecutionContextIdentifier.h>
+ #include <WebCore/UserGestureTokenIdentifier.h>
+ #include <wtf/CanMakeWeakPtr.h>
+ #include <wtf/Function.h>
+@@ -44,6 +46,7 @@ class VM;
+ namespace WebCore {
+ 
+ class Document;
++class Frame;
+ class LocalDOMWindow;
+ class LocalFrame;
+ class WeakPtrImplWithEventTargetData;
+@@ -66,6 +69,8 @@ struct UserGestureTokenData {
+     DOMPasteAccessPolicy domPasteAccessPolicy { DOMPasteAccessPolicy::NotRequestedYet };
+     GestureScope scope { GestureScope::All };
+     bool removesTransientActivation { false };
++    Markable<FrameIdentifier> frameID;
++    Markable<ScriptExecutionContextIdentifier> documentID;
+ 
+     bool hasExpired(Seconds expirationInterval) const
+     {
+@@ -83,6 +88,8 @@ class UserGestureToken : public JSC::CrossTaskToken {
+ 
+     static Ref<UserGestureToken> create(IsProcessingUserGesture, UserGestureType, Document*, std::optional<WTF::UUID> authorizationToken, CanRequestDOMPaste, MonotonicTime, DOMPasteAccessPolicy, GestureScope, RemoveTransientActivation);
+ 
++    static Ref<UserGestureToken> create(const UserGestureTokenData&, LocalFrame& receivingFrame);
++
+     WEBCORE_EXPORT ~UserGestureToken();
+ 
+     IsProcessingUserGesture isProcessingUserGesture() const { return m_data.isProcessingUserGesture; }
+@@ -142,7 +149,7 @@ class UserGestureToken : public JSC::CrossTaskToken {
+     const UserGestureTokenData& data() const { return m_data; }
+ 
+ private:
+-    UserGestureToken(IsProcessingUserGesture, UserGestureType, Document*, std::optional<WTF::UUID> authorizationToken, CanRequestDOMPaste, MonotonicTime, DOMPasteAccessPolicy, GestureScope, RemoveTransientActivation);
++    UserGestureToken(const UserGestureTokenData&, Frame* documentFrame, Document*);
+ 
+     const UserGestureTokenIdentifier m_identifier { UserGestureTokenIdentifier::generate() };
+     UserGestureTokenData m_data;
+@@ -163,7 +170,7 @@ class UserGestureIndicator {
+ 
+     // If a document is provided, its last known user gesture timestamp is updated.
+     using ProcessInteractionStyle = WebCore::ProcessInteractionStyle;
+-    WEBCORE_EXPORT explicit UserGestureIndicator(const UserGestureTokenData&, Document*);
++    WEBCORE_EXPORT explicit UserGestureIndicator(const UserGestureTokenData&, LocalFrame& receivingFrame);
+     WEBCORE_EXPORT explicit UserGestureIndicator(std::optional<IsProcessingUserGesture>, Document* = nullptr, UserGestureType = UserGestureType::ActivationTriggering, ProcessInteractionStyle = ProcessInteractionStyle::Immediate, std::optional<WTF::UUID> authorizationToken = std::nullopt, CanRequestDOMPaste = CanRequestDOMPaste::Yes, MonotonicTime startTime = MonotonicTime::now(), DOMPasteAccessPolicy = DOMPasteAccessPolicy::NotRequestedYet, GestureScope = GestureScope::All);
+     UserGestureIndicator(std::optional<IsProcessingUserGesture>, Document*, UserGestureType, ProcessInteractionStyle, RemoveTransientActivation);
+     // With ActivationNotification::Deferred, the caller must call notifyActivation() once it knows the document in which the activation triggering event fires.
+diff --git a/Source/WebCore/page/LocalDOMWindow.cpp b/Source/WebCore/page/LocalDOMWindow.cpp
+index 7ba5a1dc34df9..ac9857e05863c 100644
+--- a/Source/WebCore/page/LocalDOMWindow.cpp
++++ b/Source/WebCore/page/LocalDOMWindow.cpp
+@@ -1109,7 +1109,7 @@ void LocalDOMWindow::postMessageFromRemoteFrame(JSC::JSGlobalObject& lexicalGlob
+     if (userGestureToForward && userGestureToForward->hasExpired(UserGestureToken::maximumIntervalForUserGestureForwarding))
+         userGestureToForward = std::nullopt;
+ 
+-    auto userGestureIndicator = userGestureToForward ? UserGestureIndicator(*userGestureToForward, protect(frame()->document())) : UserGestureIndicator(std::nullopt);
++    auto userGestureIndicator = userGestureToForward ? UserGestureIndicator(*userGestureToForward, *protect(frame())) : UserGestureIndicator(std::nullopt);
+ 
+     processPostMessage(lexicalGlobalObject, sourceOrigin.securityOrigin(), message, WTF::move(source), WTF::move(targetOrigin));
+ }
+diff --git a/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in b/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in
+index 0c91d8bc1f823..ea3e5fd1143ea 100644
+--- a/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in
++++ b/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in
+@@ -7689,6 +7689,8 @@ header: <WebCore/UserGestureIndicator.h>
+     WebCore::DOMPasteAccessPolicy domPasteAccessPolicy;
+     WebCore::GestureScope scope;
+     bool removesTransientActivation;
++    Markable<WebCore::FrameIdentifier> frameID;
++    Markable<WebCore::ScriptExecutionContextIdentifier> documentID;
+ };
+ 
+ header: <WebCore/ViewportSegments.h>
+diff --git a/Tools/Scripts/webkitpy/api_tests/allowlist.txt b/Tools/Scripts/webkitpy/api_tests/allowlist.txt
+index 1671cb4d899a5..4c80f0ef98512 100644
+--- a/Tools/Scripts/webkitpy/api_tests/allowlist.txt
++++ b/Tools/Scripts/webkitpy/api_tests/allowlist.txt
+@@ -3595,7 +3595,7 @@ TestWebKitAPI.SiteIsolation.TransientActivationFromForcedUserGestureInCrossOrigi
+ TestWebKitAPI.SiteIsolation.TransientActivationFromForcedUserGestureIsRevokedWhenCrossOriginIframeIsRemoved
+ TestWebKitAPI.SiteIsolation.TransientActivationFromForcedUserGestureIsRevokedWhenCrossOriginIframeNavigatesToAnotherSite
+ TestWebKitAPI.SiteIsolation.TransientActivationFromForcedUserGestureIsRevokedWhenCrossOriginIframeProcessExits
+-TestWebKitAPI.SiteIsolation.TransientActivationFromForcedUserGesturePostedToCrossOriginIframeIsRevoked
++TestWebKitAPI.SiteIsolation.TransientActivationFromForcedUserGesturePostedFromCrossOriginIframeIsRevoked
+ TestWebKitAPI.SiteIsolation.URLSchemeTaskCancellationDoesNotCrossProcesses
+ TestWebKitAPI.SiteIsolation.URLSchemeTaskIdentifierCollisionAcrossProcesses
+ TestWebKitAPI.SiteIsolation.URLSchemeTaskIdentifierCollisionWithoutSiteIsolation
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation-1.mm b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation-1.mm
+index a4a6c9d165b5f..bc227934ec87b 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation-1.mm
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation-1.mm
+@@ -2446,11 +2446,11 @@ HTTPServer server({
+     EXPECT_FALSE(hasTransientActivationInFrame(webView.get(), nil));
+ }
+ 
+-TEST(SiteIsolation, TransientActivationFromForcedUserGesturePostedToCrossOriginIframeIsRevoked)
++TEST(SiteIsolation, TransientActivationFromForcedUserGesturePostedFromCrossOriginIframeIsRevoked)
+ {
+     HTTPServer server({
+-        { "/mainframe"_s, { mainFrameTextWithCrossOriginIframe } },
+-        { "/iframe"_s, { "<script>addEventListener('message', () => window.webkit.messageHandlers.testHandler.postMessage(navigator.userActivation.isActive ? 'active' : 'inactive'))</script>"_s } }
++        { "/mainframe"_s, { "<script>addEventListener('message', () => window.webkit.messageHandlers.testHandler.postMessage(navigator.userActivation.isActive ? 'active' : 'inactive'))</script><iframe id='iframe' style='width: 400px; height: 300px; border: none;' src='https://webkit.org/iframe'></iframe>"_s } },
++        { "/iframe"_s, { "iframe text"_s } }
+     }, HTTPServer::Protocol::HttpsProxy);
+ 
+     auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(configurationWithInternals(server), CGRectMake(0, 0, 800, 600));
+@@ -2458,16 +2458,16 @@ HTTPServer server({
+     [navigationDelegate waitForDidFinishNavigation];
+     RetainPtr childFrame = [webView firstChildFrame];
+ 
+-    // The forced user gesture is forwarded with the message, so the iframe has activation while it handles it.
++    // The pending timer keeps the forced user gesture in the iframe alive. Its activation was also given to the main
++    // frame, which is in another process, so the main frame has activation while it handles the message.
+     __block bool receivedMessage = false;
+     [webView performAfterReceivingMessage:@"active" action:^{
+         receivedMessage = true;
+     }];
+-    evaluateJavaScriptInFrame(webView.get(), @"frames[0].postMessage('hello', '*'); 1", nil, YES);
++    evaluateJavaScriptInFrame(webView.get(), @"window.pendingTimer = setTimeout(() => { }, 100000); parent.postMessage('hello', '*'); 1", childFrame.get(), YES);
+     Util::run(&receivedMessage);
+ 
+-    // Querying the iframe first makes sure that it has finished handling the message, and that the main frame's
+-    // process received the revocation of the activation that it gave the main frame.
++    evaluateJavaScriptInFrame(webView.get(), @"clearTimeout(window.pendingTimer)", childFrame.get(), NO);
+     EXPECT_FALSE(hasTransientActivationInFrame(webView.get(), childFrame.get()));
+     EXPECT_FALSE(hasTransientActivationInFrame(webView.get(), nil));
+ }

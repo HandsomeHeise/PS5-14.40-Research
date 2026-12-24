@@ -1,0 +1,155 @@
+From d495a43fe617d1d1bda644d61604c23ff0c2836d Mon Sep 17 00:00:00 2001
+From: Anne van Kesteren <annevk@annevk.nl>
+Date: Tue, 24 Nov 2026 23:37:32 -0800
+Subject: [PATCH] Settle the rest of a document's security context before it
+ becomes current https://bugs.webkit.org/show_bug.cgi?id=332942
+ rdar://193572507
+
+Reviewed by Chris Dumez.
+
+327009@main settled a frame's document's origin and content security policy
+before LocalFrame::setDocument(), but FrameLoader::didBeginDocument() still set
+the rest of its security context from the response afterwards: its embedder,
+opener, integrity, and referrer policies, its IP address space, its origin
+keying, and its Document-Isolation-Policy. Set these in DocumentWriter::begin()
+as well, so that the security context is decided in one place before the
+document is installed. This is groundwork for deciding it before the document
+is created, as HTML does.
+
+Canonical link: https://commits.webkit.org/327746@main
+---
+ Source/WebCore/loader/DocumentWriter.cpp | 43 +++++++++++++++++++++++-
+ Source/WebCore/loader/FrameLoader.cpp    | 37 --------------------
+ 2 files changed, 42 insertions(+), 38 deletions(-)
+
+diff --git a/Source/WebCore/loader/DocumentWriter.cpp b/Source/WebCore/loader/DocumentWriter.cpp
+index caeedc4396c24..e78d7aefe4399 100644
+--- a/Source/WebCore/loader/DocumentWriter.cpp
++++ b/Source/WebCore/loader/DocumentWriter.cpp
+@@ -31,8 +31,11 @@
+ #include "DocumentWriter.h"
+ 
+ #include "ContentSecurityPolicy.h"
++#include "CrossOriginEmbedderPolicy.h"
++#include "CrossOriginOpenerPolicy.h"
+ #include "DOMImplementation.h"
+ #include "DocumentInlines.h"
++#include "DocumentIsolationPolicy.h"
+ #include "DocumentLoader.h"
+ #include "DocumentPage.h"
+ #include "DocumentView.h"
+@@ -40,6 +43,7 @@
+ #include "FrameLoaderStateMachine.h"
+ #include "HistoryController.h"
+ #include "HistoryItem.h"
++#include "IntegrityPolicy.h"
+ #include "LocalDOMWindow.h"
+ #include "LocalFrame.h"
+ #include "LocalFrameInlines.h"
+@@ -277,10 +281,47 @@ bool DocumentWriter::begin(const URL& urlReference, bool dispatch, Document* own
+     if (m_decoder)
+         document->setDecoder(m_decoder.copyRef());
+ 
+-    // Documents that inherit their origin, such as about:blank, keep the identifier they inherited.
+     if (RefPtr documentLoader = frameLoader->documentLoader()) {
++        // Documents that inherit their origin, such as about:blank, keep the identifier they inherited.
+         if (auto agentClusterIdentifier = documentLoader->agentClusterAssignment().identifier; agentClusterIdentifier && !frameLoader->stateMachine().creatingInitialEmptyDocument())
+             document->setAgentClusterIdentifier(agentClusterIdentifier);
++
++        if (document->url().protocolIsInHTTPFamilyOrBlob()) {
++            auto isSecureContext = document->isSecureContext() ? IsSecureContext::Yes : IsSecureContext::No;
++            document->setCrossOriginEmbedderPolicy(obtainCrossOriginEmbedderPolicy(documentLoader->response(), isSecureContext, credentiallessSupport(document->settingsValues()), document.ptr()));
++
++            if (auto ipAddressSpace = documentLoader->response().ipAddressSpace(); ipAddressSpace != IPAddressSpace::Unknown)
++                document->setIPAddressSpace(ipAddressSpace);
++
++            if (!frameLoader->stateMachine().creatingInitialEmptyDocument()) {
++                auto& agentClusterAssignment = documentLoader->agentClusterAssignment();
++                if (frame->settings().originAgentClusterEnabled())
++                    document->setIsOriginKeyed(agentClusterAssignment.isOriginKeyed);
++                // The UI process decides the value, since it determines the agent cluster. The rest is only for reporting.
++                DocumentIsolationPolicy documentIsolationPolicy;
++                if (frame->settings().documentIsolationPolicyEnabled() && frame->settings().siteIsolationEnabled())
++                    documentIsolationPolicy = obtainDocumentIsolationPolicy(documentLoader->response(), isSecureContext, credentiallessSupport(document->settingsValues()));
++                ASSERT(documentIsolationPolicy.value == agentClusterAssignment.documentIsolationPolicy);
++                documentIsolationPolicy.value = agentClusterAssignment.documentIsolationPolicy;
++                document->setDocumentIsolationPolicy(documentIsolationPolicy);
++            }
++        }
++
++        String referrerPolicy = documentLoader->response().httpHeaderField(HTTPHeaderName::ReferrerPolicy);
++        if (!referrerPolicy.isNull())
++            document->processReferrerPolicy(referrerPolicy, ReferrerPolicySource::HTTPHeader);
++
++        // https://html.spec.whatwg.org/multipage/browsing-the-web.html#initialise-the-document-object (Step 7)
++        if (frame->isMainFrame()) {
++            if (auto crossOriginOpenerPolicy = documentLoader->crossOriginOpenerPolicy())
++                document->setCrossOriginOpenerPolicy(WTF::move(*crossOriginOpenerPolicy));
++        }
++
++        if (auto integrityPolicy = documentLoader->integrityPolicy())
++            document->setIntegrityPolicy(WTF::move(integrityPolicy));
++
++        if (auto integrityPolicyReportOnly = documentLoader->integrityPolicyReportOnly())
++            document->setIntegrityPolicyReportOnly(WTF::move(integrityPolicyReportOnly));
+     }
+ 
+     frame->setDocument(document.copyRef());
+diff --git a/Source/WebCore/loader/FrameLoader.cpp b/Source/WebCore/loader/FrameLoader.cpp
+index 8009bcd883742..0f3c26b74f43b 100644
+--- a/Source/WebCore/loader/FrameLoader.cpp
++++ b/Source/WebCore/loader/FrameLoader.cpp
+@@ -953,31 +953,6 @@ void FrameLoader::didBeginDocument(bool dispatch, LocalDOMWindow* previousWindow
+     std::optional<NavigationNavigationType> navigationType;
+ 
+     if (RefPtr documentLoader = m_documentLoader) {
+-        if (document->url().protocolIsInHTTPFamilyOrBlob()) {
+-            auto isSecureContext = document->isSecureContext() ? IsSecureContext::Yes : IsSecureContext::No;
+-            document->setCrossOriginEmbedderPolicy(obtainCrossOriginEmbedderPolicy(documentLoader->response(), isSecureContext, credentiallessSupport(document->settingsValues()), document.ptr()));
+-
+-            if (auto ipAddressSpace = documentLoader->response().ipAddressSpace(); ipAddressSpace != IPAddressSpace::Unknown)
+-                document->setIPAddressSpace(ipAddressSpace);
+-
+-            if (!m_stateMachine.creatingInitialEmptyDocument()) {
+-                auto& agentClusterAssignment = documentLoader->agentClusterAssignment();
+-                if (frame->settings().originAgentClusterEnabled())
+-                    document->setIsOriginKeyed(agentClusterAssignment.isOriginKeyed);
+-                // The UI process decides the value, since it determines the agent cluster. The rest is only for reporting.
+-                DocumentIsolationPolicy documentIsolationPolicy;
+-                if (settings->documentIsolationPolicyEnabled() && settings->siteIsolationEnabled())
+-                    documentIsolationPolicy = obtainDocumentIsolationPolicy(documentLoader->response(), isSecureContext, credentiallessSupport(document->settingsValues()));
+-                ASSERT(documentIsolationPolicy.value == agentClusterAssignment.documentIsolationPolicy);
+-                documentIsolationPolicy.value = agentClusterAssignment.documentIsolationPolicy;
+-                document->setDocumentIsolationPolicy(documentIsolationPolicy);
+-            }
+-        }
+-
+-        String referrerPolicy = documentLoader->response().httpHeaderField(HTTPHeaderName::ReferrerPolicy);
+-        if (!referrerPolicy.isNull())
+-            document->processReferrerPolicy(referrerPolicy, ReferrerPolicySource::HTTPHeader);
+-
+         String headerContentLanguage = documentLoader->response().httpHeaderField(HTTPHeaderName::ContentLanguage);
+         if (!headerContentLanguage.isEmpty()) {
+             auto contentLanguage = extractContentLanguageFromHeader(headerContentLanguage);
+@@ -989,21 +964,9 @@ void FrameLoader::didBeginDocument(bool dispatch, LocalDOMWindow* previousWindow
+         if (!reportingEndpoints.isEmpty())
+             protect(document->reportingScope())->parseReportingEndpoints(reportingEndpoints, documentLoader->response().url());
+ 
+-        // https://html.spec.whatwg.org/multipage/browsing-the-web.html#initialise-the-document-object (Step 7)
+-        if (frame->isMainFrame()) {
+-            if (auto crossOriginOpenerPolicy = documentLoader->crossOriginOpenerPolicy())
+-                document->setCrossOriginOpenerPolicy(WTF::move(*crossOriginOpenerPolicy));
+-        }
+-
+         if (!m_stateMachine.creatingInitialEmptyDocument() && document->url().protocolIsInHTTPFamily())
+             logCrossOriginIsolationDiagnostics(document, documentLoader->response(), frame->isMainFrame());
+ 
+-        if (auto integrityPolicy = documentLoader->integrityPolicy())
+-            document->setIntegrityPolicy(WTF::move(integrityPolicy));
+-
+-        if (auto integrityPolicyReportOnly = documentLoader->integrityPolicyReportOnly())
+-            document->setIntegrityPolicyReportOnly(WTF::move(integrityPolicyReportOnly));
+-
+         navigationType = documentLoader->triggeringAction().navigationAPIType();
+     }
+ 

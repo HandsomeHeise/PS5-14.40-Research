@@ -1,0 +1,397 @@
+From 182c292c0aa36d37eac7d1e68e9f15a49b3f85a1 Mon Sep 17 00:00:00 2001
+From: Jessica Lee <jlee53@apple.com>
+Date: Thu, 10 Dec 2026 12:10:45 -0800
+Subject: [PATCH] [Site Isolation] Add tests to check CSP frame-ancestors is
+ enforced for a service worker response in a cross-site iframe
+ https://bugs.webkit.org/show_bug.cgi?id=334232 rdar://194236821
+
+Reviewed by Zak Ridouh and Roberto Rodriguez.
+
+Add tests to check CSP frame-ancestors is enforced for a service worker response in a cross-site iframe
+
+Add a WPT and an API test that check frame-ancestors is enforced on service worker
+responses when the frame's ancestors are in other processes.
+
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/frame-ancestors/frame-ancestors-from-serviceworker-cross-site.https.sub-expected.txt: Added.
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/frame-ancestors/frame-ancestors-from-serviceworker-cross-site.https.sub.html: Added.
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/frame-ancestors/support/service-worker-frame-ancestors.js: Added.
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/frame-ancestors/support/service-worker-frame-helper.html: Added.
+* Tools/Scripts/webkitpy/api_tests/blocklist.txt:
+* Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation-1.mm:
+(TEST(SiteIsolation, FrameAncestorsBlocksServiceWorkerResponseInCrossOriginIframe)): Added.
+
+Canonical link: https://commits.webkit.org/329642@main
+---
+ ...ceworker-cross-site.https.sub-expected.txt |   9 +
+ ...om-serviceworker-cross-site.https.sub.html | 191 ++++++++++++++++++
+ .../support/service-worker-frame-ancestors.js |  27 +++
+ .../support/service-worker-frame-helper.html  |  56 +++++
+ .../Scripts/webkitpy/api_tests/blocklist.txt  |   1 +
+ .../Tests/WebKit/WKWebView/SiteIsolation-1.mm |  31 +++
+ 6 files changed, 315 insertions(+)
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/content-security-policy/frame-ancestors/frame-ancestors-from-serviceworker-cross-site.https.sub-expected.txt
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/content-security-policy/frame-ancestors/frame-ancestors-from-serviceworker-cross-site.https.sub.html
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/content-security-policy/frame-ancestors/support/service-worker-frame-ancestors.js
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/content-security-policy/frame-ancestors/support/service-worker-frame-helper.html
+
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/frame-ancestors/frame-ancestors-from-serviceworker-cross-site.https.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/frame-ancestors/frame-ancestors-from-serviceworker-cross-site.https.sub-expected.txt
+new file mode 100644
+index 0000000000000..0ecccd33829f8
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/frame-ancestors/frame-ancestors-from-serviceworker-cross-site.https.sub-expected.txt
+@@ -0,0 +1,9 @@
++
++PASS A 'frame-ancestors' CSP directive of 'none' on a cross-site service worker response blocks a new iframe.
++PASS A 'frame-ancestors' CSP directive matching the embedder on a cross-site service worker response allows a new iframe.
++PASS A 'frame-ancestors' CSP directive of 'none' on a service worker response blocks same-site navigation in an already-committed cross-site iframe.
++PASS A 'frame-ancestors' CSP directive matching the embedder on a service worker response allows same-site navigation in an already-committed cross-site iframe.
++PASS A 'frame-ancestors' CSP directive of 'self' on a service worker response blocks nested A -> B -> A framing across sites.
++PASS A 'frame-ancestors' CSP directive allowing only the cross-site parent on a service worker response blocks nested A -> B -> A framing due to the top-level ancestor.
++PASS A 'frame-ancestors' CSP directive allowing both 'self' and the cross-site parent on a service worker response allows nested A -> B -> A framing.
++
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/frame-ancestors/frame-ancestors-from-serviceworker-cross-site.https.sub.html b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/frame-ancestors/frame-ancestors-from-serviceworker-cross-site.https.sub.html
+new file mode 100644
+index 0000000000000..1e04a210ee7c2
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/frame-ancestors/frame-ancestors-from-serviceworker-cross-site.https.sub.html
+@@ -0,0 +1,191 @@
++<!DOCTYPE html>
++<html>
++<head>
++  <meta charset="utf-8">
++  <meta name="timeout" content="long">
++  <title>CSP frame-ancestors enforcement for cross-site and nested service worker responses</title>
++  <script src="/resources/testharness.js"></script>
++  <script src="/resources/testharnessreport.js"></script>
++</head>
++<body>
++<script>
++"use strict";
++
++const EMBEDDER_ORIGIN = "https://{{host}}:{{ports[https][0]}}";
++const CROSS_SITE_ORIGIN = "https://{{hosts[alt][]}}:{{ports[https][0]}}";
++const SUPPORT_PATH = "/content-security-policy/frame-ancestors/support";
++
++let nextId = 0;
++function uniqueId(prefix) {
++  return `${prefix}-${++nextId}`;
++}
++
++function waitForMessage(id, expectedState) {
++  return new Promise(resolve => {
++    window.addEventListener("message", function onMessage(event) {
++      if (event.data && event.data.id === id && event.data.state === expectedState) {
++        window.removeEventListener("message", onMessage);
++        resolve(event.data);
++      }
++    });
++  });
++}
++
++async function registerServiceWorkerOnOrigin(origin) {
++  const id = uniqueId("register");
++  const iframe = document.createElement("iframe");
++  const registered = waitForMessage(id, "registered");
++  const params = new URLSearchParams({ action: "register", id });
++  iframe.src = `${origin}${SUPPORT_PATH}/service-worker-frame-helper.html?${params}`;
++  document.body.appendChild(iframe);
++  await registered;
++  iframe.remove();
++}
++
++function swFrameURL(origin, id, policy) {
++  const params = new URLSearchParams({ id, policy });
++  return `${origin}${SUPPORT_PATH}/sw-scope/frame.html?${params}`;
++}
++
++async function expectFrameBlocked(t, iframe, id, startNavigation) {
++  let didLoadDocument = false;
++  function onMessage(event) {
++    if (event.data && event.data.id === id && event.data.state === "loaded")
++      didLoadDocument = true;
++  }
++  window.addEventListener("message", onMessage);
++  t.add_cleanup(() => window.removeEventListener("message", onMessage));
++
++  const loadSettled = new Promise(resolve => {
++    iframe.addEventListener("load", () => t.step_timeout(resolve, 0), { once: true });
++  });
++  startNavigation();
++  await loadSettled;
++  assert_false(didLoadDocument, "Service worker response disallowed by frame-ancestors should be blocked.");
++}
++
++async function expectFrameAllowed(iframe, id, startNavigation) {
++  const loaded = waitForMessage(id, "loaded");
++  const loadEvent = new Promise(resolve => iframe.addEventListener("load", resolve, { once: true }));
++  startNavigation();
++  await Promise.all([loaded, loadEvent]);
++}
++
++async function createCommittedCrossSiteFrame(t) {
++  const bootstrapId = uniqueId("committed-bootstrap");
++  const iframe = document.createElement("iframe");
++  t.add_cleanup(() => iframe.remove());
++
++  const bootstrapDone = Promise.all([
++    waitForMessage(bootstrapId, "ready"),
++    new Promise(resolve => iframe.addEventListener("load", resolve, { once: true }))
++  ]);
++  iframe.src = `${CROSS_SITE_ORIGIN}${SUPPORT_PATH}/service-worker-frame-helper.html?action=bootstrap&id=${bootstrapId}`;
++  document.body.appendChild(iframe);
++  await bootstrapDone;
++  return { iframe, bootstrapId };
++}
++
++async function runNestedFrameTest(t, policy, { expectAllowed }) {
++  const innerId = uniqueId("aba-inner");
++  const outerId = uniqueId("aba-outer");
++
++  const outer = document.createElement("iframe");
++  t.add_cleanup(() => outer.remove());
++
++  const innerSrc = swFrameURL(EMBEDDER_ORIGIN, innerId, policy);
++  const outerParams = new URLSearchParams({ action: "nest", id: outerId, src: innerSrc });
++
++  if (expectAllowed) {
++    const loaded = waitForMessage(innerId, "loaded");
++    const childOnload = waitForMessage(outerId, "child-onload");
++    outer.src = `${CROSS_SITE_ORIGIN}${SUPPORT_PATH}/service-worker-frame-helper.html?${outerParams}`;
++    document.body.appendChild(outer);
++    await Promise.all([loaded, childOnload]);
++    return;
++  }
++
++  let innerLoaded = false;
++  function onMessage(event) {
++    if (event.data && event.data.id === innerId && event.data.state === "loaded")
++      innerLoaded = true;
++  }
++  window.addEventListener("message", onMessage);
++  t.add_cleanup(() => window.removeEventListener("message", onMessage));
++
++  const childOnload = waitForMessage(outerId, "child-onload");
++  outer.src = `${CROSS_SITE_ORIGIN}${SUPPORT_PATH}/service-worker-frame-helper.html?${outerParams}`;
++  document.body.appendChild(outer);
++  await childOnload;
++  await new Promise(resolve => t.step_timeout(resolve, 0));
++  assert_false(innerLoaded, "Nested iframe disallowed by frame-ancestors should be blocked.");
++}
++
++promise_setup(async () => {
++  await registerServiceWorkerOnOrigin(CROSS_SITE_ORIGIN);
++  await registerServiceWorkerOnOrigin(EMBEDDER_ORIGIN);
++});
++
++// Provisional cross-site subframe path (frame is not in the frame tree yet).
++promise_test(async t => {
++  const id = uniqueId("cross-site-block");
++  const iframe = document.createElement("iframe");
++  t.add_cleanup(() => iframe.remove());
++
++  await expectFrameBlocked(t, iframe, id, () => {
++    iframe.src = swFrameURL(CROSS_SITE_ORIGIN, id, "'none'");
++    document.body.appendChild(iframe);
++  });
++}, "A 'frame-ancestors' CSP directive of 'none' on a cross-site service worker response blocks a new iframe.");
++
++promise_test(async t => {
++  const id = uniqueId("cross-site-allow");
++  const iframe = document.createElement("iframe");
++  t.add_cleanup(() => iframe.remove());
++
++  await expectFrameAllowed(iframe, id, () => {
++    iframe.src = swFrameURL(CROSS_SITE_ORIGIN, id, EMBEDDER_ORIGIN);
++    document.body.appendChild(iframe);
++  });
++}, "A 'frame-ancestors' CSP directive matching the embedder on a cross-site service worker response allows a new iframe.");
++
++// Committed cross-site subframe path (frame is in the frame tree with a remote parent).
++promise_test(async t => {
++  const { iframe, bootstrapId } = await createCommittedCrossSiteFrame(t);
++  const navId = uniqueId("committed-block");
++
++  await expectFrameBlocked(t, iframe, navId, () => {
++    iframe.contentWindow.postMessage({
++      id: bootstrapId,
++      navigateTo: swFrameURL(CROSS_SITE_ORIGIN, navId, "'none'")
++    }, "*");
++  });
++}, "A 'frame-ancestors' CSP directive of 'none' on a service worker response blocks same-site navigation in an already-committed cross-site iframe.");
++
++promise_test(async t => {
++  const { iframe, bootstrapId } = await createCommittedCrossSiteFrame(t);
++  const navId = uniqueId("committed-allow");
++
++  await expectFrameAllowed(iframe, navId, () => {
++    iframe.contentWindow.postMessage({
++      id: bootstrapId,
++      navigateTo: swFrameURL(CROSS_SITE_ORIGIN, navId, EMBEDDER_ORIGIN)
++    }, "*");
++  });
++}, "A 'frame-ancestors' CSP directive matching the embedder on a service worker response allows same-site navigation in an already-committed cross-site iframe.");
++
++// Nested A -> B -> A path (provisional inner frame walking remote parent B then local top-level A).
++promise_test(async t => {
++  await runNestedFrameTest(t, "'self'", { expectAllowed: false });
++}, "A 'frame-ancestors' CSP directive of 'self' on a service worker response blocks nested A -> B -> A framing across sites.");
++
++promise_test(async t => {
++  await runNestedFrameTest(t, CROSS_SITE_ORIGIN, { expectAllowed: false });
++}, "A 'frame-ancestors' CSP directive allowing only the cross-site parent on a service worker response blocks nested A -> B -> A framing due to the top-level ancestor.");
++
++promise_test(async t => {
++  await runNestedFrameTest(t, `'self' ${CROSS_SITE_ORIGIN}`, { expectAllowed: true });
++}, "A 'frame-ancestors' CSP directive allowing both 'self' and the cross-site parent on a service worker response allows nested A -> B -> A framing.");
++</script>
++</body>
++</html>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/frame-ancestors/support/service-worker-frame-ancestors.js b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/frame-ancestors/support/service-worker-frame-ancestors.js
+new file mode 100644
+index 0000000000000..db8e6503fca4d
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/frame-ancestors/support/service-worker-frame-ancestors.js
+@@ -0,0 +1,27 @@
++self.addEventListener("install", event => {
++  event.waitUntil(self.skipWaiting());
++});
++
++self.addEventListener("activate", event => {
++  event.waitUntil(self.clients.claim());
++});
++
++self.addEventListener("fetch", event => {
++  const url = new URL(event.request.url);
++  if (!url.pathname.endsWith("/sw-scope/frame.html"))
++    return;
++
++  const id = url.searchParams.get("id") || "";
++  const policy = url.searchParams.get("policy") || "'none'";
++  const headers = new Headers({
++    "Content-Type": "text/html; charset=utf-8",
++    "Content-Security-Policy": `frame-ancestors ${policy}`
++  });
++
++  const body = `<!DOCTYPE html>
++<script>
++  window.top.postMessage({ id: ${JSON.stringify(id)}, state: "loaded" }, "*");
++</script>`;
++
++  event.respondWith(new Response(body, { status: 200, headers }));
++});
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/frame-ancestors/support/service-worker-frame-helper.html b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/frame-ancestors/support/service-worker-frame-helper.html
+new file mode 100644
+index 0000000000000..16ebea1242805
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/frame-ancestors/support/service-worker-frame-helper.html
+@@ -0,0 +1,56 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<body>
++<script>
++"use strict";
++
++const params = new URLSearchParams(location.search);
++const action = params.get("action");
++const id = params.get("id");
++
++async function waitForActivated(registration) {
++  const worker = registration.installing || registration.waiting || registration.active;
++  if (worker.state === "activated")
++    return;
++  await new Promise(resolve => {
++    worker.addEventListener("statechange", function onStateChange() {
++      if (worker.state === "activated") {
++        worker.removeEventListener("statechange", onStateChange);
++        resolve();
++      }
++    });
++  });
++}
++
++async function run() {
++  if (action === "register") {
++    const existing = await navigator.serviceWorker.getRegistration("./sw-scope/");
++    if (existing)
++      await existing.unregister();
++    const registration = await navigator.serviceWorker.register(
++      "./service-worker-frame-ancestors.js",
++      { scope: "./sw-scope/" }
++    );
++    await waitForActivated(registration);
++    window.top.postMessage({ id, state: "registered" }, "*");
++  } else if (action === "bootstrap") {
++    window.addEventListener("message", event => {
++      if (event.data && event.data.id === id && event.data.navigateTo)
++        location.href = event.data.navigateTo;
++    });
++    window.addEventListener("load", () => {
++      window.top.postMessage({ id, state: "ready" }, "*");
++    }, { once: true });
++  } else if (action === "nest") {
++    const iframe = document.createElement("iframe");
++    iframe.addEventListener("load", () => {
++      window.top.postMessage({ id, state: "child-onload" }, "*");
++    }, { once: true });
++    iframe.src = params.get("src");
++    document.body.appendChild(iframe);
++  }
++}
++
++run();
++</script>
++</body>
+diff --git a/Tools/Scripts/webkitpy/api_tests/blocklist.txt b/Tools/Scripts/webkitpy/api_tests/blocklist.txt
+index 209760d1ef863..2f1bb718e5bd8 100644
+--- a/Tools/Scripts/webkitpy/api_tests/blocklist.txt
++++ b/Tools/Scripts/webkitpy/api_tests/blocklist.txt
+@@ -201,6 +201,7 @@ TestWebKitAPI.SiteIsolation.DictationAlternativesAnchorInScrolledCrossOriginIfra
+ TestWebKitAPI.SiteIsolation.DictationAlternativesAnchorInScrolledCrossOriginIframeWithScrolledMainFrame
+ TestWebKitAPI.SiteIsolation.ExtendedProofreadingGrammarMarkerInCrossOriginIframe
+ TestWebKitAPI.SiteIsolation.ExtendedProofreadingReplyReachesCrossOriginIframe
++TestWebKitAPI.SiteIsolation.FrameAncestorsBlocksServiceWorkerResponseInCrossOriginIframe
+ TestWebKitAPI.SiteIsolation.GPUProcessDrawsWhatPrintProcessCannot
+ TestWebKitAPI.SiteIsolation.HandleAcceptedCandidateInCrossOriginIframe
+ TestWebKitAPI.SiteIsolation.ImageServiceControlledImageBoundsInCrossOriginIframe
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation-1.mm b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation-1.mm
+index 1f1766684e07f..4d8bb85a494aa 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation-1.mm
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation-1.mm
+@@ -1238,6 +1238,37 @@ HTTPServer server({
+     }));
+ }
+ 
++TEST(SiteIsolation, FrameAncestorsBlocksServiceWorkerResponseInCrossOriginIframe)
++{
++    static constexpr auto serviceWorkerScript = "self.addEventListener('install', () => self.skipWaiting());"
++        "self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));"
++        "self.addEventListener('fetch', (event) => {"
++        "    if (event.request.url.endsWith('/framed'))"
++        "        event.respondWith(new Response('<body>served by service worker</body>', { headers: { 'Content-Type': 'text/html', 'Content-Security-Policy': \"frame-ancestors 'self'\" } }));"
++        "});"_s;
++    HTTPServer server({
++        { "/mainframe"_s, { "<body><iframe src='https://webkit.org/register'></iframe></body>"_s } },
++        { "/register"_s, { "<script>navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready).then(() => alert('ready'))</script>"_s } },
++        { "/sw.js"_s, { { { "Content-Type"_s, "application/javascript"_s } }, serviceWorkerScript } },
++        { "/framed"_s, { "<body>served by network</body>"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(server);
++    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/mainframe"]]];
++    EXPECT_WK_STREQ([webView _test_waitForAlert], "ready");
++
++    [webView objectByEvaluatingJavaScript:@"window.iframeLoadCount = 0; document.querySelector('iframe').onload = () => { window.iframeLoadCount++ }; true"];
++    RetainPtr childFrame = [webView firstChildFrame];
++    [webView evaluateJavaScript:@"location.href = '/framed'" inFrame:childFrame.get() completionHandler:nil];
++    EXPECT_TRUE(Util::waitFor([&] {
++        return [[webView objectByEvaluatingJavaScript:@"window.iframeLoadCount"] intValue] == 1;
++    }));
++
++    NSString *bodyText = [webView stringByEvaluatingJavaScript:@"document.body ? document.body.innerText : ''" inFrame:[webView firstChildFrame]];
++    EXPECT_FALSE([bodyText containsString:@"served by network"]);
++    EXPECT_FALSE([bodyText containsString:@"served by service worker"]);
++}
++
+ TEST(SiteIsolation, BackgroundExtendsBeyondPageInCrossOriginIframe)
+ {
+     HTTPServer server({

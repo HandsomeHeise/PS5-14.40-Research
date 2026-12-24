@@ -1,0 +1,126 @@
+From 265863121458764b7b077e91ddc8abe2ce3e8d78 Mon Sep 17 00:00:00 2001
+From: Chris Dumez <cdumez@apple.com>
+Date: Tue, 17 Nov 2026 14:46:34 -0800
+Subject: [PATCH] REGRESSION(323720@main): Heap use-after-free in
+ RenderMenuList::updateOptionsWidth() with text-transform
+ https://bugs.webkit.org/show_bug.cgi?id=331938 rdar://190968014
+
+Reviewed by Alan Baradlay.
+
+RenderMenuList::updateOptionsWidth() built a TextRun from the temporary String returned by
+applyTextTransform(). RenderBlock::constructTextRun(const String&) went through StringView
+and toStringWithoutCopying(), so the TextRun did not own its characters. The temporary was
+destroyed before font->width(run) read them.
+
+Keep the transformed string in a local in RenderMenuList. Also have the String and AtomString
+overloads of constructTextRun() retain the string instead of creating a non-owning StringImpl.
+This makes passing a temporary safe and avoids allocating a StringImpl per call.
+
+Test: fast/forms/select/select-multiple-text-transform-crash.html
+
+* LayoutTests/fast/forms/select/select-multiple-text-transform-crash-expected.txt: Added.
+* LayoutTests/fast/forms/select/select-multiple-text-transform-crash.html: Added.
+* Source/WebCore/rendering/RenderBlock.cpp:
+(WebCore::constructTextRunFromString):
+(WebCore::RenderBlock::constructTextRun):
+* Source/WebCore/rendering/RenderMenuList.cpp:
+(WebCore::RenderMenuList::updateOptionsWidth):
+
+Canonical link: https://commits.webkit.org/327059@main
+---
+ ...multiple-text-transform-crash-expected.txt |  3 +++
+ .../select-multiple-text-transform-crash.html | 13 +++++++++++++
+ Source/WebCore/rendering/RenderBlock.cpp      | 19 +++++++++++--------
+ Source/WebCore/rendering/RenderMenuList.cpp   |  3 ++-
+ 4 files changed, 29 insertions(+), 9 deletions(-)
+ create mode 100644 LayoutTests/fast/forms/select/select-multiple-text-transform-crash-expected.txt
+ create mode 100644 LayoutTests/fast/forms/select/select-multiple-text-transform-crash.html
+
+diff --git a/LayoutTests/fast/forms/select/select-multiple-text-transform-crash-expected.txt b/LayoutTests/fast/forms/select/select-multiple-text-transform-crash-expected.txt
+new file mode 100644
+index 0000000000000..49004868ff5d2
+--- /dev/null
++++ b/LayoutTests/fast/forms/select/select-multiple-text-transform-crash-expected.txt
+@@ -0,0 +1,3 @@
++This test passes if it does not crash.
++
++
+diff --git a/LayoutTests/fast/forms/select/select-multiple-text-transform-crash.html b/LayoutTests/fast/forms/select/select-multiple-text-transform-crash.html
+new file mode 100644
+index 0000000000000..461237ebc60f2
+--- /dev/null
++++ b/LayoutTests/fast/forms/select/select-multiple-text-transform-crash.html
+@@ -0,0 +1,13 @@
++<!DOCTYPE html> <!-- webkit-test-runner [ HTMLEnhancedSelectMultipleDropdownBoxEnabled=true ] -->
++<html>
++<body>
++<p>This test passes if it does not crash.</p>
++<select multiple size="1" style="text-transform: uppercase"><option>a</option><option>b</option><option>c</option><option>d</option></select>
++<select multiple size="1" style="text-transform: full-width"><option>a</option><option>b</option><option>c</option><option>d</option></select>
++<script>
++if (window.testRunner)
++    testRunner.dumpAsText();
++document.body.offsetTop;
++</script>
++</body>
++</html>
+diff --git a/Source/WebCore/rendering/RenderBlock.cpp b/Source/WebCore/rendering/RenderBlock.cpp
+index 1bce14006b687..3a6d0fd513afb 100644
+--- a/Source/WebCore/rendering/RenderBlock.cpp
++++ b/Source/WebCore/rendering/RenderBlock.cpp
+@@ -2869,7 +2869,7 @@ String RenderBlock::debugDescription() const
+     return RenderObject::debugDescription();
+ }
+ 
+-TextRun RenderBlock::constructTextRun(StringView stringView, const Style::ComputedStyle& style, ExpansionBehavior expansion, TextRunFlags flags)
++static TextRun constructTextRunFromString(String&& string, const Style::ComputedStyle& style, ExpansionBehavior expansion, TextRunFlags flags)
+ {
+     auto textDirection = TextDirection::LTR;
+     bool directionalOverride = style.rtlOrdering() == Order::Visual;
+@@ -2880,22 +2880,25 @@ TextRun RenderBlock::constructTextRun(StringView stringView, const Style::Comput
+             directionalOverride |= isOverride(style.unicodeBidi());
+     }
+ 
+-    // This works because:
+-    // 1. TextRun owns its text string. Its member is a String, not a StringView
+-    // 2. This replacement doesn't affect string indices. We're replacing a single Unicode code unit with another Unicode code unit.
+-    // How convenient.
+-    auto updatedString = RenderBlock::updateSecurityDiscCharacters(style, stringView.toStringWithoutCopying());
++    // This replacement doesn't affect string indices. We're replacing a single Unicode code unit with another Unicode code unit.
++    auto updatedString = RenderBlock::updateSecurityDiscCharacters(style, WTF::move(string));
+     return TextRun(WTF::move(updatedString), 0, 0, expansion, textDirection, directionalOverride);
+ }
+ 
++TextRun RenderBlock::constructTextRun(StringView stringView, const Style::ComputedStyle& style, ExpansionBehavior expansion, TextRunFlags flags)
++{
++    // The TextRun does not own the characters, the caller must keep them alive while the TextRun is used.
++    return constructTextRunFromString(stringView.toStringWithoutCopying(), style, expansion, flags);
++}
++
+ TextRun RenderBlock::constructTextRun(const String& string, const Style::ComputedStyle& style, ExpansionBehavior expansion, TextRunFlags flags)
+ {
+-    return constructTextRun(StringView(string), style, expansion, flags);
++    return constructTextRunFromString(String { string.isNull() ? emptyString() : string }, style, expansion, flags);
+ }
+ 
+ TextRun RenderBlock::constructTextRun(const AtomString& atomString, const Style::ComputedStyle& style, ExpansionBehavior expansion, TextRunFlags flags)
+ {
+-    return constructTextRun(StringView(atomString), style, expansion, flags);
++    return constructTextRun(atomString.string(), style, expansion, flags);
+ }
+ 
+ TextRun RenderBlock::constructTextRun(const RenderText& text, const Style::ComputedStyle& style, ExpansionBehavior expansion)
+diff --git a/Source/WebCore/rendering/RenderMenuList.cpp b/Source/WebCore/rendering/RenderMenuList.cpp
+index 16f24a44f780e..645b69ffe9b7c 100644
+--- a/Source/WebCore/rendering/RenderMenuList.cpp
++++ b/Source/WebCore/rendering/RenderMenuList.cpp
+@@ -129,7 +129,8 @@ void RenderMenuList::updateOptionsWidth()
+             auto text = htmlSelectMultipleItems(count);
+             if (countReplacesSelectedContent)
+                 text = select->buttonLabelText(text);
+-            auto run = RenderBlock::constructTextRun(applyTextTransform(style, text), style);
++            auto transformed = applyTextTransform(style, text);
++            auto run = RenderBlock::constructTextRun(transformed, style);
+             return font->width(run);
+         };
+         widthWithoutOptions = countTextWidth(0);

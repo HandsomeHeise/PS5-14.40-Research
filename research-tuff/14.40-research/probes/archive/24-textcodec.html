@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>14.40 text codec + string oracle</title>
+<style>
+  body{background:#0e1014;color:#d6dae2;font:14px/1.55 ui-monospace,Consolas,monospace;margin:0;padding:20px;max-width:960px}
+  h1{font-size:16px;color:#7fd1ae;margin:0 0 4px}
+  p.sub{color:#6c7686;margin:0 0 12px;font-size:12px}
+  button{background:#1a2230;color:#cfe4dc;border:1px solid #2c3a4c;padding:8px 14px;border-radius:4px;font:inherit;cursor:pointer}
+  #out{white-space:pre-wrap;font-size:12px;color:#9aa4b2;border-top:1px solid #232833;padding-top:12px;margin-top:14px}
+  .bad{color:#d98a8a}.good{color:#7fd1ae}
+</style>
+</head>
+<body>
+<h1>TextDecoder / atob / string round-trip oracle</h1>
+<p class="sub">
+  Every expectation is computed from the encoding spec, not from the engine. A decoder that
+  reads past its input returns a code unit the table does not contain, so the check fails.
+  Phases: windows-1252 byte table, utf-8 valid + malformed sequences, base64 round-trip,
+  String.fromCharCode over all 65536 code units, URI encode/decode round-trip.
+  Auto-runs on load.
+</p>
+<button id="run">run</button>
+<div id="out"></div>
+
+<script src="../lib/probe.js"></script>
+<script>
+(function () {
+  R.init("textcodec");
+  var out = document.getElementById("out");
+
+  function log(k, v, cls) {
+    var d = document.createElement("div");
+    d.className = cls || "";
+    d.textContent = k + "  " + v;
+    out.appendChild(d);
+  }
+
+  var stats = { cases: 0, fails: 0, decoded: 0 };
+  var first = [];
+
+  function fail(rec) {
+    stats.fails++;
+    if (first.length < 6) first.push(rec);
+  }
+
+  function hex(s) {
+    var a = [];
+    for (var i = 0; i < s.length && i < 10; i++) a.push(s.charCodeAt(i).toString(16));
+    return a.join(",");
+  }
+
+  function bytesHex(u, n) {
+    var a = [];
+    for (var i = 0; i < u.length && i < n; i++) a.push(u[i].toString(16));
+    return a.join(",");
+  }
+
+  var seed = 0x2545f491;
+  function rnd(n) {
+    seed ^= seed << 13; seed >>>= 0;
+    seed ^= seed >>> 17;
+    seed ^= seed << 5; seed >>>= 0;
+    return seed % n;
+  }
+
+  /* ---- windows-1252: exact table for 0x80..0x9F, identity elsewhere ---- */
+  var cp1252 = [
+    0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+    0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
+    0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+    0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178
+  ];
+
+  function phaseLatin1(dec) {
+    for (var b = 0; b < 256; b++) {
+      stats.cases++;
+      var s = dec.decode(new Uint8Array([b]));
+      var want = (b >= 0x80 && b <= 0x9F) ? cp1252[b - 0x80] : b;
+      if (s.length !== 1 || s.charCodeAt(0) !== want) {
+        fail({ ph: "1252", b: b, got: hex(s), want: want.toString(16) });
+        return;
+      }
+    }
+    /* multi-byte arrays: each byte must map independently */
+    for (var t = 0; t < 48; t++) {
+      stats.cases++;
+      var n = 1 + rnd(512), u = new Uint8Array(n), want2 = "";
+      for (var i = 0; i < n; i++) {
+        var v = rnd(256); u[i] = v;
+        want2 += String.fromCharCode((v >= 0x80 && v <= 0x9F) ? cp1252[v - 0x80] : v);
+      }
+      var got2 = dec.decode(u);
+      if (got2 !== want2) { fail({ ph: "1252-arr", n: n, got: hex(got2), want: hex(want2) }); return; }
+    }
+  }
+
+  /* ---- utf-8 ---- */
+  var utf8Cases = [
+    [0x24, "\u0024"], [0xA2, "\u00A2"], [0x0939, "\u0939"],
+    [0x20AC, "\u20AC"], [0xD55C, "\uD55C"], [0x10348, "\uD800\uDF48"],
+    [0x10FFFF, "\uDBFF\uDFFF"], [0xFFFF, "\uFFFF"], [0x800, "\u0800"]
+  ];
+
+  function phaseUtf8(dec) {
+    for (var i = 0; i < utf8Cases.length; i++) {
+      stats.cases++;
+      var cp = utf8Cases[i][0], want = utf8Cases[i][1];
+      var bytes = [];
+      if (cp < 0x80) bytes = [cp];
+      else if (cp < 0x800) bytes = [0xC0 | (cp >> 6), 0x80 | (cp & 0x3F)];
+      else if (cp < 0x10000) bytes = [0xE0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3F), 0x80 | (cp & 0x3F)];
+      else bytes = [0xF0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3F), 0x80 | ((cp >> 6) & 0x3F), 0x80 | (cp & 0x3F)];
+      var got = dec.decode(new Uint8Array(bytes));
+      if (got !== want) { fail({ ph: "utf8-valid", cp: cp.toString(16), got: hex(got) }); return; }
+    }
+
+    /* malformed: never a lone surrogate, never longer than the input */
+    var bad = [
+      [0x80], [0xC0, 0x80], [0xE2, 0x82], [0xED, 0xA0, 0x80],
+      [0xF4, 0x90, 0x80, 0x80], [0xFF, 0xFE], [0xC3], [0xE0, 0x80, 0x80]
+    ];
+    for (var j = 0; j < bad.length; j++) {
+      stats.cases++;
+      var u = new Uint8Array(bad[j]), s = dec.decode(u);
+      if (s.length > u.length) { fail({ ph: "utf8-bad-len", case: j, len: s.length }); return; }
+      for (var k = 0; k < s.length; k++) {
+        var c = s.charCodeAt(k);
+        if (c >= 0xD800 && c <= 0xDBFF) {
+          var nx = k + 1 < s.length ? s.charCodeAt(k + 1) : -1;
+          if (!(nx >= 0xDC00 && nx <= 0xDFFF)) { fail({ ph: "utf8-lone", case: j, k: k }); return; }
+          k++;
+        } else if (c >= 0xDC00 && c <= 0xDFFF) {
+          fail({ ph: "utf8-lone-low", case: j, k: k }); return;
+        }
+      }
+    }
+
+    /* odd-length utf-16 must not read a second byte */
+    var u16 = new TextDecoder("utf-16le");
+    for (var t = 0; t < 24; t++) {
+      stats.cases++;
+      var n = 1 + 2 * rnd(32);
+      var arr = new Uint8Array(n); for (var q = 0; q < n; q++) arr[q] = rnd(256);
+      var a = u16.decode(arr);
+      if (a.length > Math.ceil(n / 2)) { fail({ ph: "utf16-len", n: n, len: a.length }); return; }
+    }
+  }
+
+  /* ---- base64 ---- */
+  function phaseBase64() {
+    for (var t = 0; t < 40; t++) {
+      stats.cases++;
+      var n = rnd(300), bin = "";
+      for (var i = 0; i < n; i++) bin += String.fromCharCode(rnd(256));
+      var b = btoa(bin), back = atob(b);
+      if (back !== bin) { fail({ ph: "b64", n: n, got: hex(back), want: hex(bin) }); return; }
+    }
+  }
+
+  /* ---- String.fromCharCode over every code unit ---- */
+  function phaseFromCharCode() {
+    var s = "";
+    for (var i = 0; i < 65536; i += 4096) {
+      var chunk = "";
+      for (var j = 0; j < 4096; j++) chunk += String.fromCharCode(i + j);
+      s += chunk;
+    }
+    stats.cases++;
+    if (s.length !== 65536) { fail({ ph: "fromCharCode-len", len: s.length }); return; }
+    for (var k = 0; k < 65536; k++) {
+      if (s.charCodeAt(k) !== k) { fail({ ph: "fromCharCode", at: k, got: s.charCodeAt(k) }); return; }
+    }
+  }
+
+  /* ---- URI encode/decode round-trip ---- */
+  function phaseUri() {
+    for (var t = 0; t < 200; t++) {
+      stats.cases++;
+      var s = "";
+      var n = 1 + rnd(64);
+      for (var i = 0; i < n; i++) {
+        var c = rnd(0x10000);
+        if (c >= 0xD800 && c <= 0xDFFF) c = 0x41;
+        s += String.fromCharCode(c);
+      }
+      var e = encodeURIComponent(s), d = decodeURIComponent(e);
+      if (d !== s) { fail({ ph: "uri", got: hex(d), want: hex(s) }); return; }
+    }
+  }
+
+  function run() {
+    out.textContent = "";
+    seed = 0x2545f491;
+    stats = { cases: 0, fails: 0 };
+    first = [];
+    R.event("start", { fw: R.firmware });
+    R.flushNow();
+
+    var names = ["windows-1252", "utf-8"];
+    for (var i = 0; i < names.length; i++) {
+      var dec;
+      try { dec = new TextDecoder(names[i]); }
+      catch (e) { R.event("unsupported", { enc: names[i] }); continue; }
+      if (names[i] === "windows-1252") phaseLatin1(dec);
+      else phaseUtf8(dec);
+      R.event("phase", { enc: names[i], cases: stats.cases, fails: stats.fails });
+      R.flushNow();
+      log(names[i], stats.cases + " cases, " + stats.fails + " fails", stats.fails ? "bad" : "good");
+      if (stats.fails) return finish();
+    }
+
+    phaseBase64();
+    R.event("phase", { enc: "base64", cases: stats.cases, fails: stats.fails }); R.flushNow();
+    if (stats.fails) return finish();
+
+    phaseFromCharCode();
+    R.event("phase", { enc: "fromCharCode", cases: stats.cases, fails: stats.fails }); R.flushNow();
+    if (stats.fails) return finish();
+
+    phaseUri();
+    R.event("phase", { enc: "uri", cases: stats.cases, fails: stats.fails }); R.flushNow();
+    finish();
+  }
+
+  function finish() {
+    R.event("summary", { cases: stats.cases, fails: stats.fails, first: first });
+    log("summary", stats.cases + " cases, " + stats.fails + " fails", stats.fails ? "bad" : "good");
+    R.event("done", { fw: R.firmware });
+    R.flushNow();
+  }
+
+  document.getElementById("run").addEventListener("click", run);
+  setTimeout(run, 150);
+})();
+</script>
+</body>
+</html>

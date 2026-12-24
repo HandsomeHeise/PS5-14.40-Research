@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>14.40 module loader then-tampering</title>
+<style>
+  body{background:#0e1014;color:#d6dae2;font:14px/1.55 ui-monospace,Consolas,monospace;margin:0;padding:24px;max-width:900px}
+  h1{font-size:16px;color:#7fd1ae;margin:0 0 4px}
+  p.sub{color:#6c7686;margin:0 0 14px;font-size:12px}
+  button{background:#1a2230;color:#cfe4dc;border:1px solid #2c3a4c;padding:8px 14px;border-radius:4px;font:inherit;cursor:pointer}
+  #out{white-space:pre-wrap;font-size:12px;color:#9aa4b2;border-top:1px solid #232833;padding-top:12px;margin-top:16px}
+  .bad{color:#d98a8a}.good{color:#7fd1ae}.warn{color:#d9c07a}
+</style>
+</head>
+<body>
+<h1>module loader: Promise.prototype.then tampering</h1>
+<p class="sub">
+  If the loader drives its internal promises through the JS-visible then, the hook sees
+  internal values (JSSourceCode / ModuleRegistryEntry / ModuleLoadingContext). Newer
+  WebKit moved to internal microtasks so the hook never fires. Reports what the hook saw.
+</p>
+<button id="run">run</button>
+<div id="out"></div>
+
+<script src="../lib/probe.js"></script>
+<script>
+(function () {
+  R.init("module-then-tamper");
+  var out = document.getElementById("out");
+
+  function log(k, v, cls) {
+    var d = document.createElement("div");
+    d.className = cls || "";
+    d.textContent = k + "  " + v;
+    out.appendChild(d);
+  }
+
+  var interests = ["JSSourceCode", "ModuleRegistryEntry", "ModuleLoadingContext",
+                   "ModuleGraphLoadingState", "ModuleLoaderPayload", "ModuleRecord",
+                   "AbstractModuleRecord", "SourceCode", "ImportMap"];
+
+  function describe(v) {
+    try {
+      if (v === null) return "null";
+      if (v === undefined) return "undefined";
+      var t = typeof v;
+      if (t !== "object" && t !== "function") return t + ":" + String(v).slice(0, 40);
+      var tag = Object.prototype.toString.call(v);
+      var ctor = "?";
+      try { ctor = (v.constructor && v.constructor.name) || "none"; } catch (e) { ctor = "err"; }
+      var names = "";
+      try {
+        var p = Object.getOwnPropertyNames(v);
+        names = p.slice(0, 8).join(",");
+        if (p.length > 8) names += ",+" + (p.length - 8);
+      } catch (e) {}
+      var isPromise = false;
+      try { isPromise = v instanceof Promise; } catch (e) {}
+      return tag + "|ctor=" + ctor + "|promise=" + isPromise + "|props=[" + names + "]";
+    } catch (e) {
+      return "describe-threw:" + e;
+    }
+  }
+
+  function interesting(desc) {
+    for (var i = 0; i < interests.length; i++)
+      if (desc.indexOf(interests[i]) !== -1) return true;
+    return false;
+  }
+
+  var seen = [];
+  function note(where, v) {
+    var d = describe(v);
+    var rec = { where: where, desc: d };
+    if (interesting(d)) { rec.internal = true; }
+    seen.push(rec);
+    if (seen.length <= 40) {
+      R.event("tamper-seen", rec);
+      log(where, d.slice(0, 180), rec.internal ? "bad" : "");
+    }
+  }
+
+  function flush(tag) {
+    var internal = seen.filter(function (r) { return r.internal; });
+    R.event(tag + "-summary", { total: seen.length, internal: internal.length });
+    log(tag + " summary", "total=" + seen.length + " internal=" + internal.length,
+        internal.length ? "bad" : "good");
+    R.flushNow();
+  }
+
+  var originalThen = Promise.prototype.then;
+
+  /* --- variant A: getter that records every .then lookup --- */
+  function installGetter() {
+    Object.defineProperty(Promise.prototype, "then", {
+      get: function () { note("getter-this", this); return originalThen; },
+      configurable: true
+    });
+  }
+  function restoreThen() {
+    Object.defineProperty(Promise.prototype, "then", {
+      value: originalThen, writable: true, configurable: true
+    });
+  }
+
+  /* --- variant B: proxy apply, records receiver and every non-function arg --- */
+  function installProxy() {
+    Promise.prototype.then = new Proxy(originalThen, {
+      apply: function (target, thisArg, args) {
+        note("proxy-this", thisArg);
+        for (var i = 0; i < args.length; i++)
+          if (args[i] !== null && args[i] !== undefined && typeof args[i] !== "function")
+            note("proxy-arg" + i, args[i]);
+        var wrapped = [];
+        for (var j = 0; j < args.length; j++) {
+          if (typeof args[j] === "function") {
+            wrapped.push((function (fn) {
+              return function (val) { note("proxy-cbarg", val); return fn(val); };
+            })(args[j]));
+          } else {
+            wrapped.push(args[j]);
+          }
+        }
+        return Reflect.apply(target, thisArg, wrapped);
+      }
+    });
+  }
+
+  /* --- variant C: plain assignment wrapper, rejection path --- */
+  function installPlain() {
+    Promise.prototype.then = function (ok, err) {
+      note("plain-this", this);
+      var wok = ok ? function (v) { note("plain-ok-arg", v); return ok(v); } : ok;
+      var werr = err ? function (e) { note("plain-err-arg", e); return err(e); } : err;
+      return originalThen.call(this, wok, werr);
+    };
+  }
+
+  /* No query strings: this loader rejects "does not resolve to a valid URL" for
+     relative specifiers carrying a query, and a rejected specifier means the
+     module never loads — a false "no leak". Each variant gets its own file. */
+  function expect(namespace, want, tag) {
+    var got = namespace && namespace.value;
+    var ok = typeof want === "function" ? want(namespace) : got === want;
+    R.event(tag + "-namespace", {
+      value: got, dep: namespace && namespace.dep,
+      a: namespace && namespace.a, bv: namespace && namespace.bv, ok: ok
+    });
+    log(tag + " namespace", "value=" + got + " dep=" + (namespace && namespace.dep) +
+        " a=" + (namespace && namespace.a) + " bv=" + (namespace && namespace.bv),
+        ok ? "good" : "bad");
+    R.flushNow();
+  }
+
+  function runVariant(name, install, target, want) {
+    return new Promise(function (resolve) {
+      seen = [];
+      install();
+      try {
+        originalThen.call(import(target), function (ns) {
+          expect(ns, want, name);
+          flush(name);
+          resolve();
+        }, function (e) {
+          R.event(name + "-failed", { err: String(e).slice(0, 160) });
+          log(name + " failed", String(e).slice(0, 160), "warn");
+          flush(name);
+          resolve();
+        });
+      } catch (e) {
+        R.event(name + "-throw", { err: String(e).slice(0, 160) });
+        log(name + " threw", String(e).slice(0, 160), "bad");
+        resolve();
+      }
+    }).then(function () {
+      restoreThen();
+    });
+  }
+
+  document.getElementById("run").onclick = function () {
+    out.textContent = "";
+    var chain = [];
+    chain.push(runVariant("getter", installGetter, "../modules/ml-target.js", 42));
+    chain.push(function () {
+      return runVariant("proxy", installProxy, "../modules/ml-target2.js", 42);
+    });
+    chain.push(function () {
+      return runVariant("plain", installPlain, "../modules/ml-target3.js", 42);
+    });
+    chain.push(function () {
+      return runVariant("deep-chain", installPlain, "../modules/ml-a.js", function (ns) {
+        return ns && ns.a === "a" && ns.bv === "b";
+      });
+    });
+    chain.push(function () {
+      seen = [];
+      installPlain();
+      return new Promise(function (resolve) {
+        originalThen.call(import("../modules/does-not-exist-xyz.js"), function () {
+          log("missing", "unexpected success", "bad");
+          resolve();
+        }, function (e) {
+          R.event("missing-rejected", {
+            isError: e instanceof Error,
+            name: e && e.name,
+            desc: describe(e).slice(0, 160)
+          });
+          log("missing rejected", (e && e.name) + " isError=" + (e instanceof Error), "good");
+          flush("missing");
+          resolve();
+        });
+      }).then(function () { restoreThen(); });
+    });
+
+    chain.reduce(function (p, fn) { return p.then(fn); }, Promise.resolve())
+      .then(function () {
+        R.event("done", { fw: R.firmware });
+        log("done", R.firmware, "good");
+        R.flushNow();
+      })
+      .catch(function (e) {
+        R.event("harness-error", { err: String(e).slice(0, 200) });
+        log("harness error", String(e).slice(0, 200), "bad");
+      });
+  };
+
+  R.event("ready", { fw: R.firmware });
+})();
+</script>
+</body>
+</html>

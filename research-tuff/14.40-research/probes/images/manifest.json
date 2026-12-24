@@ -1,0 +1,632 @@
+[
+ {
+  "f": "png-alpha-full.png",
+  "fmt": "png-alpha",
+  "tag": "full",
+  "bytes": 914,
+  "orig": 914
+ },
+ {
+  "f": "png-alpha-t012.png",
+  "fmt": "png-alpha",
+  "tag": "t012",
+  "bytes": 109,
+  "orig": 914
+ },
+ {
+  "f": "png-alpha-t025.png",
+  "fmt": "png-alpha",
+  "tag": "t025",
+  "bytes": 228,
+  "orig": 914
+ },
+ {
+  "f": "png-alpha-t040.png",
+  "fmt": "png-alpha",
+  "tag": "t040",
+  "bytes": 365,
+  "orig": 914
+ },
+ {
+  "f": "png-alpha-t055.png",
+  "fmt": "png-alpha",
+  "tag": "t055",
+  "bytes": 502,
+  "orig": 914
+ },
+ {
+  "f": "png-alpha-t070.png",
+  "fmt": "png-alpha",
+  "tag": "t070",
+  "bytes": 639,
+  "orig": 914
+ },
+ {
+  "f": "png-alpha-t085.png",
+  "fmt": "png-alpha",
+  "tag": "t085",
+  "bytes": 776,
+  "orig": 914
+ },
+ {
+  "f": "png-alpha-t094.png",
+  "fmt": "png-alpha",
+  "tag": "t094",
+  "bytes": 859,
+  "orig": 914
+ },
+ {
+  "f": "png-alpha-thead.png",
+  "fmt": "png-alpha",
+  "tag": "thead",
+  "bytes": 64,
+  "orig": 914
+ },
+ {
+  "f": "png-alpha-flip.png",
+  "fmt": "png-alpha",
+  "tag": "flip",
+  "bytes": 914,
+  "orig": 914
+ },
+ {
+  "f": "png-rgb-full.png",
+  "fmt": "png-rgb",
+  "tag": "full",
+  "bytes": 793,
+  "orig": 793
+ },
+ {
+  "f": "png-rgb-t012.png",
+  "fmt": "png-rgb",
+  "tag": "t012",
+  "bytes": 95,
+  "orig": 793
+ },
+ {
+  "f": "png-rgb-t025.png",
+  "fmt": "png-rgb",
+  "tag": "t025",
+  "bytes": 198,
+  "orig": 793
+ },
+ {
+  "f": "png-rgb-t040.png",
+  "fmt": "png-rgb",
+  "tag": "t040",
+  "bytes": 317,
+  "orig": 793
+ },
+ {
+  "f": "png-rgb-t055.png",
+  "fmt": "png-rgb",
+  "tag": "t055",
+  "bytes": 436,
+  "orig": 793
+ },
+ {
+  "f": "png-rgb-t070.png",
+  "fmt": "png-rgb",
+  "tag": "t070",
+  "bytes": 555,
+  "orig": 793
+ },
+ {
+  "f": "png-rgb-t085.png",
+  "fmt": "png-rgb",
+  "tag": "t085",
+  "bytes": 674,
+  "orig": 793
+ },
+ {
+  "f": "png-rgb-t094.png",
+  "fmt": "png-rgb",
+  "tag": "t094",
+  "bytes": 745,
+  "orig": 793
+ },
+ {
+  "f": "png-rgb-thead.png",
+  "fmt": "png-rgb",
+  "tag": "thead",
+  "bytes": 64,
+  "orig": 793
+ },
+ {
+  "f": "png-rgb-flip.png",
+  "fmt": "png-rgb",
+  "tag": "flip",
+  "bytes": 793,
+  "orig": 793
+ },
+ {
+  "f": "jpg-full.jpg",
+  "fmt": "jpg",
+  "tag": "full",
+  "bytes": 2464,
+  "orig": 2464
+ },
+ {
+  "f": "jpg-t012.jpg",
+  "fmt": "jpg",
+  "tag": "t012",
+  "bytes": 295,
+  "orig": 2464
+ },
+ {
+  "f": "jpg-t025.jpg",
+  "fmt": "jpg",
+  "tag": "t025",
+  "bytes": 616,
+  "orig": 2464
+ },
+ {
+  "f": "jpg-t040.jpg",
+  "fmt": "jpg",
+  "tag": "t040",
+  "bytes": 985,
+  "orig": 2464
+ },
+ {
+  "f": "jpg-t055.jpg",
+  "fmt": "jpg",
+  "tag": "t055",
+  "bytes": 1355,
+  "orig": 2464
+ },
+ {
+  "f": "jpg-t070.jpg",
+  "fmt": "jpg",
+  "tag": "t070",
+  "bytes": 1724,
+  "orig": 2464
+ },
+ {
+  "f": "jpg-t085.jpg",
+  "fmt": "jpg",
+  "tag": "t085",
+  "bytes": 2094,
+  "orig": 2464
+ },
+ {
+  "f": "jpg-t094.jpg",
+  "fmt": "jpg",
+  "tag": "t094",
+  "bytes": 2316,
+  "orig": 2464
+ },
+ {
+  "f": "jpg-thead.jpg",
+  "fmt": "jpg",
+  "tag": "thead",
+  "bytes": 64,
+  "orig": 2464
+ },
+ {
+  "f": "jpg-flip.jpg",
+  "fmt": "jpg",
+  "tag": "flip",
+  "bytes": 2464,
+  "orig": 2464
+ },
+ {
+  "f": "gif-full.gif",
+  "fmt": "gif",
+  "tag": "full",
+  "bytes": 1826,
+  "orig": 1826
+ },
+ {
+  "f": "gif-t012.gif",
+  "fmt": "gif",
+  "tag": "t012",
+  "bytes": 219,
+  "orig": 1826
+ },
+ {
+  "f": "gif-t025.gif",
+  "fmt": "gif",
+  "tag": "t025",
+  "bytes": 456,
+  "orig": 1826
+ },
+ {
+  "f": "gif-t040.gif",
+  "fmt": "gif",
+  "tag": "t040",
+  "bytes": 730,
+  "orig": 1826
+ },
+ {
+  "f": "gif-t055.gif",
+  "fmt": "gif",
+  "tag": "t055",
+  "bytes": 1004,
+  "orig": 1826
+ },
+ {
+  "f": "gif-t070.gif",
+  "fmt": "gif",
+  "tag": "t070",
+  "bytes": 1278,
+  "orig": 1826
+ },
+ {
+  "f": "gif-t085.gif",
+  "fmt": "gif",
+  "tag": "t085",
+  "bytes": 1552,
+  "orig": 1826
+ },
+ {
+  "f": "gif-t094.gif",
+  "fmt": "gif",
+  "tag": "t094",
+  "bytes": 1716,
+  "orig": 1826
+ },
+ {
+  "f": "gif-thead.gif",
+  "fmt": "gif",
+  "tag": "thead",
+  "bytes": 64,
+  "orig": 1826
+ },
+ {
+  "f": "gif-flip.gif",
+  "fmt": "gif",
+  "tag": "flip",
+  "bytes": 1826,
+  "orig": 1826
+ },
+ {
+  "f": "webp-lossy-full.webp",
+  "fmt": "webp-lossy",
+  "tag": "full",
+  "bytes": 810,
+  "orig": 810
+ },
+ {
+  "f": "webp-lossy-t012.webp",
+  "fmt": "webp-lossy",
+  "tag": "t012",
+  "bytes": 97,
+  "orig": 810
+ },
+ {
+  "f": "webp-lossy-t025.webp",
+  "fmt": "webp-lossy",
+  "tag": "t025",
+  "bytes": 202,
+  "orig": 810
+ },
+ {
+  "f": "webp-lossy-t040.webp",
+  "fmt": "webp-lossy",
+  "tag": "t040",
+  "bytes": 324,
+  "orig": 810
+ },
+ {
+  "f": "webp-lossy-t055.webp",
+  "fmt": "webp-lossy",
+  "tag": "t055",
+  "bytes": 445,
+  "orig": 810
+ },
+ {
+  "f": "webp-lossy-t070.webp",
+  "fmt": "webp-lossy",
+  "tag": "t070",
+  "bytes": 567,
+  "orig": 810
+ },
+ {
+  "f": "webp-lossy-t085.webp",
+  "fmt": "webp-lossy",
+  "tag": "t085",
+  "bytes": 688,
+  "orig": 810
+ },
+ {
+  "f": "webp-lossy-t094.webp",
+  "fmt": "webp-lossy",
+  "tag": "t094",
+  "bytes": 761,
+  "orig": 810
+ },
+ {
+  "f": "webp-lossy-thead.webp",
+  "fmt": "webp-lossy",
+  "tag": "thead",
+  "bytes": 64,
+  "orig": 810
+ },
+ {
+  "f": "webp-lossy-flip.webp",
+  "fmt": "webp-lossy",
+  "tag": "flip",
+  "bytes": 810,
+  "orig": 810
+ },
+ {
+  "f": "webp-lossless-full.webp",
+  "fmt": "webp-lossless",
+  "tag": "full",
+  "bytes": 644,
+  "orig": 644
+ },
+ {
+  "f": "webp-lossless-t012.webp",
+  "fmt": "webp-lossless",
+  "tag": "t012",
+  "bytes": 77,
+  "orig": 644
+ },
+ {
+  "f": "webp-lossless-t025.webp",
+  "fmt": "webp-lossless",
+  "tag": "t025",
+  "bytes": 161,
+  "orig": 644
+ },
+ {
+  "f": "webp-lossless-t040.webp",
+  "fmt": "webp-lossless",
+  "tag": "t040",
+  "bytes": 257,
+  "orig": 644
+ },
+ {
+  "f": "webp-lossless-t055.webp",
+  "fmt": "webp-lossless",
+  "tag": "t055",
+  "bytes": 354,
+  "orig": 644
+ },
+ {
+  "f": "webp-lossless-t070.webp",
+  "fmt": "webp-lossless",
+  "tag": "t070",
+  "bytes": 450,
+  "orig": 644
+ },
+ {
+  "f": "webp-lossless-t085.webp",
+  "fmt": "webp-lossless",
+  "tag": "t085",
+  "bytes": 547,
+  "orig": 644
+ },
+ {
+  "f": "webp-lossless-t094.webp",
+  "fmt": "webp-lossless",
+  "tag": "t094",
+  "bytes": 605,
+  "orig": 644
+ },
+ {
+  "f": "webp-lossless-thead.webp",
+  "fmt": "webp-lossless",
+  "tag": "thead",
+  "bytes": 64,
+  "orig": 644
+ },
+ {
+  "f": "webp-lossless-flip.webp",
+  "fmt": "webp-lossless",
+  "tag": "flip",
+  "bytes": 644,
+  "orig": 644
+ },
+ {
+  "f": "bmp-full.bmp",
+  "fmt": "bmp",
+  "tag": "full",
+  "bytes": 49206,
+  "orig": 49206
+ },
+ {
+  "f": "bmp-t012.bmp",
+  "fmt": "bmp",
+  "tag": "t012",
+  "bytes": 5904,
+  "orig": 49206
+ },
+ {
+  "f": "bmp-t025.bmp",
+  "fmt": "bmp",
+  "tag": "t025",
+  "bytes": 12301,
+  "orig": 49206
+ },
+ {
+  "f": "bmp-t040.bmp",
+  "fmt": "bmp",
+  "tag": "t040",
+  "bytes": 19682,
+  "orig": 49206
+ },
+ {
+  "f": "bmp-t055.bmp",
+  "fmt": "bmp",
+  "tag": "t055",
+  "bytes": 27063,
+  "orig": 49206
+ },
+ {
+  "f": "bmp-t070.bmp",
+  "fmt": "bmp",
+  "tag": "t070",
+  "bytes": 34444,
+  "orig": 49206
+ },
+ {
+  "f": "bmp-t085.bmp",
+  "fmt": "bmp",
+  "tag": "t085",
+  "bytes": 41825,
+  "orig": 49206
+ },
+ {
+  "f": "bmp-t094.bmp",
+  "fmt": "bmp",
+  "tag": "t094",
+  "bytes": 46253,
+  "orig": 49206
+ },
+ {
+  "f": "bmp-thead.bmp",
+  "fmt": "bmp",
+  "tag": "thead",
+  "bytes": 984,
+  "orig": 49206
+ },
+ {
+  "f": "bmp-flip.bmp",
+  "fmt": "bmp",
+  "tag": "flip",
+  "bytes": 49206,
+  "orig": 49206
+ },
+ {
+  "f": "tiff-full.tiff",
+  "fmt": "tiff",
+  "tag": "full",
+  "bytes": 65690,
+  "orig": 65690
+ },
+ {
+  "f": "tiff-t012.tiff",
+  "fmt": "tiff",
+  "tag": "t012",
+  "bytes": 7882,
+  "orig": 65690
+ },
+ {
+  "f": "tiff-t025.tiff",
+  "fmt": "tiff",
+  "tag": "t025",
+  "bytes": 16422,
+  "orig": 65690
+ },
+ {
+  "f": "tiff-t040.tiff",
+  "fmt": "tiff",
+  "tag": "t040",
+  "bytes": 26276,
+  "orig": 65690
+ },
+ {
+  "f": "tiff-t055.tiff",
+  "fmt": "tiff",
+  "tag": "t055",
+  "bytes": 36129,
+  "orig": 65690
+ },
+ {
+  "f": "tiff-t070.tiff",
+  "fmt": "tiff",
+  "tag": "t070",
+  "bytes": 45983,
+  "orig": 65690
+ },
+ {
+  "f": "tiff-t085.tiff",
+  "fmt": "tiff",
+  "tag": "t085",
+  "bytes": 55836,
+  "orig": 65690
+ },
+ {
+  "f": "tiff-t094.tiff",
+  "fmt": "tiff",
+  "tag": "t094",
+  "bytes": 61748,
+  "orig": 65690
+ },
+ {
+  "f": "tiff-thead.tiff",
+  "fmt": "tiff",
+  "tag": "thead",
+  "bytes": 1313,
+  "orig": 65690
+ },
+ {
+  "f": "tiff-flip.tiff",
+  "fmt": "tiff",
+  "tag": "flip",
+  "bytes": 65690,
+  "orig": 65690
+ },
+ {
+  "f": "ico-full.ico",
+  "fmt": "ico",
+  "tag": "full",
+  "bytes": 3685,
+  "orig": 3685
+ },
+ {
+  "f": "ico-t012.ico",
+  "fmt": "ico",
+  "tag": "t012",
+  "bytes": 442,
+  "orig": 3685
+ },
+ {
+  "f": "ico-t025.ico",
+  "fmt": "ico",
+  "tag": "t025",
+  "bytes": 921,
+  "orig": 3685
+ },
+ {
+  "f": "ico-t040.ico",
+  "fmt": "ico",
+  "tag": "t040",
+  "bytes": 1474,
+  "orig": 3685
+ },
+ {
+  "f": "ico-t055.ico",
+  "fmt": "ico",
+  "tag": "t055",
+  "bytes": 2026,
+  "orig": 3685
+ },
+ {
+  "f": "ico-t070.ico",
+  "fmt": "ico",
+  "tag": "t070",
+  "bytes": 2579,
+  "orig": 3685
+ },
+ {
+  "f": "ico-t085.ico",
+  "fmt": "ico",
+  "tag": "t085",
+  "bytes": 3132,
+  "orig": 3685
+ },
+ {
+  "f": "ico-t094.ico",
+  "fmt": "ico",
+  "tag": "t094",
+  "bytes": 3463,
+  "orig": 3685
+ },
+ {
+  "f": "ico-thead.ico",
+  "fmt": "ico",
+  "tag": "thead",
+  "bytes": 73,
+  "orig": 3685
+ },
+ {
+  "f": "ico-flip.ico",
+  "fmt": "ico",
+  "tag": "flip",
+  "bytes": 3685,
+  "orig": 3685
+ }
+]

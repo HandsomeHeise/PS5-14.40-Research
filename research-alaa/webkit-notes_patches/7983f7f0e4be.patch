@@ -1,0 +1,234 @@
+From 7983f7f0e4be04f1192b1c4a742b5ba4bfa4c0fc Mon Sep 17 00:00:00 2001
+From: Ahmad Saleem <ahmad.saleem792+github@gmail.com>
+Date: Thu, 1 Oct 2026 13:16:37 -0700
+Subject: [PATCH] Remove unused bitfields from LegacyInlineFlowBox and pack the
+ remaining flags into InlineBoxBitfields
+ https://bugs.webkit.org/show_bug.cgi?id=325924 rdar://188889939
+
+Reviewed by Alan Baradlay.
+
+m_lineBreakBidiStatusEor, m_lineBreakBidiStatusLastStrong and m_lineBreakBidiStatusLast
+are never read or written. m_baselineType is never written, so baselineType() always
+returns FontBaseline::Alphabetic. Remove all four.
+
+The remaining LegacyInlineFlowBox flags (hasTextChildren, hasTextDescendants,
+hasSelfPaintInlineBox and, when security assertions are enabled, hasBadChildList) still
+occupied their own word plus padding. Move them into LegacyInlineBox's
+InlineBoxBitfields, which has spare bits. This shrinks LegacyInlineFlowBox (and
+LegacyRootInlineBox) by 8 bytes, from 104 to 96 bytes in release builds.
+
+No behavior change.
+
+* Source/WebCore/rendering/LegacyInlineBox.h:
+(WebCore::LegacyInlineBox::InlineBoxBitfields::InlineBoxBitfields):
+* Source/WebCore/rendering/LegacyInlineFlowBox.cpp:
+(WebCore::LegacyInlineFlowBox::setHasBadChildList):
+(WebCore::LegacyInlineFlowBox::addToLine):
+(WebCore::LegacyInlineFlowBox::checkConsistency const):
+* Source/WebCore/rendering/LegacyInlineFlowBox.h:
+(WebCore::LegacyInlineFlowBox::hasTextChildren const):
+(WebCore::LegacyInlineFlowBox::hasTextDescendants const):
+(WebCore::LegacyInlineFlowBox::setHasTextChildren):
+(WebCore::LegacyInlineFlowBox::setHasTextDescendants):
+(WebCore::LegacyInlineFlowBox::hasSelfPaintInlineBox const):
+* Source/WebCore/rendering/LegacyRootInlineBox.h:
+(WebCore::LegacyRootInlineBox::baselineType const):
+
+Canonical link: https://commits.webkit.org/322430@main
+---
+ Source/WebCore/rendering/LegacyInlineBox.h    | 17 ++++++++-
+ .../WebCore/rendering/LegacyInlineFlowBox.cpp | 15 ++++----
+ .../WebCore/rendering/LegacyInlineFlowBox.h   | 35 ++++---------------
+ .../WebCore/rendering/LegacyRootInlineBox.h   |  4 +--
+ 4 files changed, 32 insertions(+), 39 deletions(-)
+
+diff --git a/Source/WebCore/rendering/LegacyInlineBox.h b/Source/WebCore/rendering/LegacyInlineBox.h
+index faab3439ea4d8..9bd0f5eb679aa 100644
+--- a/Source/WebCore/rendering/LegacyInlineBox.h
++++ b/Source/WebCore/rendering/LegacyInlineBox.h
+@@ -1,5 +1,5 @@
+ /*
+- * Copyright (C) 2003, 2004, 2005, 2006, 2007, 2009, 2010, 2011 Apple Inc. All rights reserved.
++ * Copyright (C) 2003-2026 Apple Inc. All rights reserved.
+  * Copyright (C) 2025 Samuel Weinig <sam@webkit.org>
+  *
+  * This library is free software; you can redistribute it and/or
+@@ -269,6 +269,12 @@ class LegacyInlineBox {
+             , m_knownToHaveNoOverflow(true)
+             , m_determinedIfNextOnLineExists(false)
+             , m_nextOnLineExists(false)
++            , m_hasTextChildren(false)
++            , m_hasTextDescendants(false)
++            , m_hasSelfPaintInlineBox(false)
++#if !ASSERT_WITH_SECURITY_IMPLICATION_DISABLED
++            , m_hasBadChildList(false)
++#endif
+         {
+         }
+ 
+@@ -308,9 +314,18 @@ class LegacyInlineBox {
+     public:
+         bool nextOnLineExists() const { return m_nextOnLineExists; }
+         void setNextOnLineExists(bool nextOnLineExists) const { m_nextOnLineExists = nextOnLineExists; }
++
++        // for LegacyInlineFlowBox
++        ADD_BOOLEAN_BITFIELD(hasTextChildren, HasTextChildren);
++        ADD_BOOLEAN_BITFIELD(hasTextDescendants, HasTextDescendants);
++        ADD_BOOLEAN_BITFIELD(hasSelfPaintInlineBox, HasSelfPaintInlineBox);
++#if !ASSERT_WITH_SECURITY_IMPLICATION_DISABLED
++        ADD_BOOLEAN_BITFIELD(hasBadChildList, HasBadChildList);
++#endif
+     };
+ #undef ADD_BOOLEAN_BITFIELD
+ 
++protected:
+     InlineBoxBitfields m_bitfields;
+ 
+ protected:
+diff --git a/Source/WebCore/rendering/LegacyInlineFlowBox.cpp b/Source/WebCore/rendering/LegacyInlineFlowBox.cpp
+index d486603153145..8240acac08f65 100644
+--- a/Source/WebCore/rendering/LegacyInlineFlowBox.cpp
++++ b/Source/WebCore/rendering/LegacyInlineFlowBox.cpp
+@@ -1,5 +1,5 @@
+ /*
+- * Copyright (C) 2003, 2004, 2005, 2006, 2007, 2008, 2009 Apple Inc. All rights reserved.
++ * Copyright (C) 2003-2026 Apple Inc. All rights reserved.
+  *
+  * This library is free software; you can redistribute it and/or
+  * modify it under the terms of the GNU Library General Public
+@@ -51,7 +51,6 @@ namespace WebCore {
+ WTF_MAKE_TZONE_ALLOCATED_IMPL(LegacyInlineFlowBox);
+ 
+ struct SameSizeAsLegacyInlineFlowBox : public LegacyInlineBox {
+-    uint32_t bitfields : 23;
+     void* pointers[5];
+ };
+ 
+@@ -67,11 +66,11 @@ LegacyInlineFlowBox::~LegacyInlineFlowBox()
+ void LegacyInlineFlowBox::setHasBadChildList()
+ {
+     assertNotDeleted();
+-    if (m_hasBadChildList)
++    if (m_bitfields.hasBadChildList())
+         return;
+     for (auto* child = firstChild(); child; child = child->nextOnLine())
+         child->setHasBadParent();
+-    m_hasBadChildList = true;
++    m_bitfields.setHasBadChildList(true);
+ }
+ 
+ #endif
+@@ -104,7 +103,7 @@ void LegacyInlineFlowBox::addToLine(LegacyInlineBox* child)
+     child->setIsHorizontal(isHorizontal());
+     if (child->isInlineTextBox()) {
+         if (child->renderer().parent() == &renderer())
+-            m_hasTextChildren = true;
++            m_bitfields.setHasTextChildren(true);
+         setHasTextDescendantsOnAncestors(this);
+     } else if (auto* blockFlow = dynamicDowncast<LegacyInlineFlowBox>(*child)) {
+         if (blockFlow->hasTextDescendants())
+@@ -133,7 +132,7 @@ void LegacyInlineFlowBox::addToLine(LegacyInlineBox* child)
+     }
+ 
+     if (auto* renderInline = dynamicDowncast<RenderInline>(child->renderer()); renderInline && renderInline->hasSelfPaintingLayer())
+-        m_hasSelfPaintInlineBox = true;
++        m_bitfields.setHasSelfPaintInlineBox(true);
+ 
+     checkConsistency();
+ }
+@@ -331,7 +330,9 @@ void LegacyInlineFlowBox::outputLineTreeAndMark(WTF::TextStream& stream, const L
+ void LegacyInlineFlowBox::checkConsistency() const
+ {
+     assertNotDeleted();
+-    ASSERT_WITH_SECURITY_IMPLICATION(!m_hasBadChildList);
++#if !ASSERT_WITH_SECURITY_IMPLICATION_DISABLED
++    RELEASE_ASSERT_WITH_SECURITY_IMPLICATION(!m_bitfields.hasBadChildList());
++#endif
+ #ifdef CHECK_CONSISTENCY
+     const LegacyInlineBox* previousChild = nullptr;
+     for (const LegacyInlineBox* child = firstChild(); child; child = child->nextOnLine()) {
+diff --git a/Source/WebCore/rendering/LegacyInlineFlowBox.h b/Source/WebCore/rendering/LegacyInlineFlowBox.h
+index f94a1adb3ce1f..c84b956cb93d3 100644
+--- a/Source/WebCore/rendering/LegacyInlineFlowBox.h
++++ b/Source/WebCore/rendering/LegacyInlineFlowBox.h
+@@ -1,5 +1,5 @@
+ /*
+- * Copyright (C) 2003, 2004, 2005, 2006, 2007 Apple Inc. All rights reserved.
++ * Copyright (C) 2003-2026 Apple Inc. All rights reserved.
+  *
+  * This library is free software; you can redistribute it and/or
+  * modify it under the terms of the GNU Library General Public
+@@ -87,10 +87,10 @@ class LegacyInlineFlowBox : public LegacyInlineBox {
+ 
+     RenderObject::HighlightState selectionState() const override;
+ 
+-    bool hasTextChildren() const { return m_hasTextChildren; }
+-    bool hasTextDescendants() const { return m_hasTextDescendants; }
+-    void setHasTextChildren() { m_hasTextChildren = true; setHasTextDescendants(); }
+-    void setHasTextDescendants() { m_hasTextDescendants = true; }
++    bool hasTextChildren() const { return m_bitfields.hasTextChildren(); }
++    bool hasTextDescendants() const { return m_bitfields.hasTextDescendants(); }
++    void setHasTextChildren() { m_bitfields.setHasTextChildren(true); setHasTextDescendants(); }
++    void setHasTextDescendants() { m_bitfields.setHasTextDescendants(true); }
+     
+     void checkConsistency() const;
+     void setHasBadChildList();
+@@ -136,7 +136,7 @@ class LegacyInlineFlowBox : public LegacyInlineBox {
+         return FloatRect(logicalLeft(), lineTop, logicalWidth(), lineBottom - lineTop);
+     }
+ 
+-    bool hasSelfPaintInlineBox() const { return m_hasSelfPaintInlineBox; }
++    bool hasSelfPaintInlineBox() const { return m_bitfields.hasSelfPaintInlineBox(); }
+ 
+ private:
+     bool isInlineFlowBox() const final { return true; }
+@@ -144,29 +144,6 @@ class LegacyInlineFlowBox : public LegacyInlineBox {
+ 
+     void addTextBoxVisualOverflow(LegacyInlineTextBox&, GlyphOverflowAndFallbackFontsMap&, LayoutRect& logicalVisualOverflow);
+ 
+-private:
+-    unsigned m_hasTextChildren : 1 { false };
+-    unsigned m_hasTextDescendants : 1 { false };
+-
+-protected:
+-    // The following members are only used by RootInlineBox but moved here to keep the bits packed.
+-
+-    // Whether or not this line uses alphabetic or ideographic baselines by default.
+-    unsigned m_baselineType : 1 { std::to_underlying(FontBaseline::Alphabetic) }; // FontBaseline
+-
+-    unsigned m_lineBreakBidiStatusEor : 5; // UCharDirection
+-    unsigned m_lineBreakBidiStatusLastStrong : 5; // UCharDirection
+-    unsigned m_lineBreakBidiStatusLast : 5; // UCharDirection
+-
+-    unsigned m_hasSelfPaintInlineBox : 1 { false };
+-
+-    // End of RootInlineBox-specific members.
+-
+-#if !ASSERT_WITH_SECURITY_IMPLICATION_DISABLED
+-private:
+-    unsigned m_hasBadChildList : 1 { false };
+-#endif
+-
+ protected:
+     std::unique_ptr<RenderOverflow> m_overflow;
+ 
+diff --git a/Source/WebCore/rendering/LegacyRootInlineBox.h b/Source/WebCore/rendering/LegacyRootInlineBox.h
+index 51bce8560145a..5832c9fd0fbe6 100644
+--- a/Source/WebCore/rendering/LegacyRootInlineBox.h
++++ b/Source/WebCore/rendering/LegacyRootInlineBox.h
+@@ -1,5 +1,5 @@
+ /*
+- * Copyright (C) 2003, 2006, 2007, 2008, 2013 Apple Inc. All rights reserved.
++ * Copyright (C) 2003-2026 Apple Inc. All rights reserved.
+  *
+  * This library is free software; you can redistribute it and/or
+  * modify it under the terms of the GNU Library General Public
+@@ -78,7 +78,7 @@ class LegacyRootInlineBox : public LegacyInlineFlowBox, public CanMakeWeakPtr<Le
+ 
+     void NODELETE removeLineBoxFromRenderObject() final;
+ 
+-    FontBaseline baselineType() const { return static_cast<FontBaseline>(m_baselineType); }
++    FontBaseline baselineType() const { return FontBaseline::Alphabetic; }
+     
+     LayoutUnit logicalTopVisualOverflow() const
+     {

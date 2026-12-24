@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>14.40 FontProxy measureText reentry (673f4df regression)</title>
+<style>
+  body{background:#0e1014;color:#d6dae2;font:14px/1.55 ui-monospace,Consolas,monospace;margin:0;padding:24px;max-width:900px}
+  h1{font-size:16px;color:#d9c07a;margin:0 0 4px}
+  p.sub{color:#6c7686;margin:0 0 14px;font-size:12px}
+  button{background:#1a2230;color:#cfe4dc;border:1px solid #2c3a4c;padding:8px 14px;border-radius:4px;font:inherit;cursor:pointer}
+  button:hover{border-color:#d9c07a}
+  #out{white-space:pre-wrap;font-size:12px;color:#9aa4b2;border-top:1px solid #232833;padding-top:12px;margin-top:16px}
+  .bad{color:#d98a8a}.good{color:#7fd1ae}.k{color:#d9c07a}
+</style>
+</head>
+<body>
+<h1>FontProxy measureText thenable re-entry - 14.40 regression</h1>
+<p class="sub">
+  14.23: measureText() held a raw pointer into the canvas state stack; a getter on
+  FontFace.prototype.then ran while a font load resolved inside the call and grew the
+  stack, freeing the buffer the call was still on. Confirmed crash on 14.23. 14.40
+  rerun: crash = still live, clean = closed.
+</p>
+<button id="run">run warm + fire</button>
+<div id="out"></div>
+
+<script src="../lib/probe.js"></script>
+<script>
+(function () {
+  R.init("fontproxy-reentry");
+  var out = document.getElementById("out");
+  var serial = 0;
+
+  function log(line, cls) {
+    var d = document.createElement("div");
+    d.className = cls || "";
+    d.textContent = line;
+    out.appendChild(d);
+  }
+
+  document.getElementById("run").addEventListener("click", function () {
+    out.innerHTML = "";
+    var fam = "Fam" + (++serial) + "x" + (Date.now() % 100000);
+    var url = "../assets/candidate.ttf?fp=" + fam;
+
+    var style = document.createElement("style");
+    style.textContent = "@font-face{font-family:" + fam + ";src:url(" + url + ")}";
+    document.head.appendChild(style);
+
+    var canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 64;
+    document.body.appendChild(canvas);
+    var ctx = canvas.getContext("2d");
+    var saveCount = 0;
+    var armed = false;
+    var thenHits = 0;
+
+    try {
+      Object.defineProperty(FontFace.prototype, "then", {
+        configurable: true,
+        get: function () {
+          thenHits++;
+          R.event("then-enter", { armed: armed, hits: thenHits });
+          if (armed) {
+            for (var i = 0; i < 18; i++) {
+              ctx.save();
+              ctx.lineWidth = 1 + i;
+              saveCount++;
+            }
+          }
+          return undefined;
+        }
+      });
+    } catch (e) {
+      R.event("define-then", { err: String(e).slice(0, 120) });
+    }
+
+    /* Apple's regression test shape: one save + a setter moves the state stack
+       off its inline slot onto the heap. */
+    ctx.save();
+    ctx.lineWidth = 0.5;
+    ctx.font = "10px " + fam;
+
+    R.event("warm", { family: fam });
+    R.flushNow();
+
+    var warm = new FontFace(fam, "url(" + url + ")");
+    document.fonts.add(warm);
+
+    function fire() {
+      var face = new FontFace(fam, "url(" + url + ")");
+      document.fonts.add(face);
+      void face.loaded;
+
+      armed = true;
+      var before = thenHits;
+      var t0 = performance.now();
+      var widths = [];
+      try {
+        for (var k = 0; k < 40; k++) {
+          widths.push(+ctx.measureText("a").width.toFixed(2));
+          if (thenHits > before) break;
+        }
+      } catch (e) {
+        R.event("measure-loop", { err: String(e).slice(0, 160) });
+      }
+      armed = false;
+
+      R.event("fire-result", {
+        family: fam,
+        thenHits: thenHits - before,
+        measureHits: thenHits,
+        saves: saveCount,
+        widths: widths.slice(0, 4).join(","),
+        ms: Math.round(performance.now() - t0),
+        faceStatus: face.status
+      });
+      log("[fire] thenHits=" + (thenHits - before) + " saves=" + saveCount +
+          " widths=" + widths.slice(0, 3).join(",") + " status=" + face.status,
+          thenHits > before ? "bad" : "good");
+
+      try {
+        var w2 = ctx.measureText("b").width;
+        R.event("post-read", { width: w2 });
+        log("  post-read ok width=" + w2, "good");
+      } catch (e) {
+        R.event("post-read", { err: String(e).slice(0, 160) });
+        log("  post-read threw: " + String(e).slice(0, 160), "bad");
+      }
+      R.flushNow();
+      R.event("done", { fw: R.firmware, thenHits: thenHits - before });
+    }
+
+    R.flushNow();
+    warm.loaded.then(fire, fire);
+    setTimeout(fire, 4000);
+  });
+
+  if (!/[?&]manual=1/.test(location.search)) {
+    setTimeout(function () { document.getElementById("run").click(); }, 600);
+  }
+})();
+</script>
+</body>
+</html>

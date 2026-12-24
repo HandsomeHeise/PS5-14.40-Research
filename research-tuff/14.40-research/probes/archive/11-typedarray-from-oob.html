@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>14.40 TypedArray.from OOB</title>
+<style>
+  body{background:#0e1014;color:#d6dae2;font:14px/1.55 ui-monospace,Consolas,monospace;margin:0;padding:24px;max-width:900px}
+  h1{font-size:16px;color:#d9c07a;margin:0 0 4px}
+  p.sub{color:#6c7686;margin:0 0 14px;font-size:12px}
+  button{background:#1a2230;color:#cfe4dc;border:1px solid #2c3a4c;padding:8px 14px;border-radius:4px;font:inherit;cursor:pointer}
+  #out{white-space:pre-wrap;font-size:12px;color:#9aa4b2;border-top:1px solid #232833;padding-top:12px;margin-top:16px}
+  .bad{color:#d98a8a}.good{color:#7fd1ae}
+</style>
+</head>
+<body>
+<h1>TypedArray.from with a shrunk / detached buffer</h1>
+<p class="sub">
+  Lifted from the newer WebKit regression test that the 1400 fork does not contain.
+  A resizable buffer is shrunk inside mapFn so the source/result view goes out of
+  bounds without detaching. Newer JSC stops the loop with a break; older JSC keeps
+  reading/writing. Reports call counts and any throw.
+</p>
+<button id="run">run</button>
+<div id="out"></div>
+
+<script src="../lib/probe.js"></script>
+<script>
+(function () {
+  R.init("typedarray-from-oob");
+  var out = document.getElementById("out");
+
+  function log(k, v, cls) {
+    var d = document.createElement("div");
+    d.className = cls || "";
+    d.textContent = k + "  " + v;
+    out.appendChild(d);
+  }
+
+  function step(name, fn) {
+    try {
+      var v = fn();
+      R.event(name, { ok: true, value: String(v).slice(0, 200) });
+      log(name, String(v).slice(0, 160), "good");
+    } catch (e) {
+      R.event(name, { ok: false, err: (e && e.name) + ": " + String(e && e.message).slice(0, 160) });
+      log(name, String(e).slice(0, 160), "bad");
+    }
+    R.flushNow();
+  }
+
+  /* source view on a RAB, shrunk inside mapFn. Newer: calls == 5 (stops at k=5),
+     older: reads past the view bound or throws. */
+  step("source-shrunk", function () {
+    var rab = new ArrayBuffer(32, { maxByteLength: 64 });
+    var source = new Int32Array(rab, 0, 8);
+    for (var i = 0; i < 8; i++) source[i] = i + 1;
+    source[Symbol.iterator] = null;
+    var calls = 0;
+    var result = Int32Array.from(source, function (value, k) {
+      calls++;
+      if (k === 4) rab.resize(16);
+      return value;
+    });
+    return "calls=" + calls + " len=" + result.length + " r4=" + result[4] + " r5=" + result[5];
+  });
+
+  /* result view on a RAB, shrunk inside mapFn. */
+  step("result-shrunk", function () {
+    var rab;
+    class FixedOnResizable extends Int32Array {
+      constructor(length) {
+        rab = new ArrayBuffer(4 * length, { maxByteLength: 8 * length });
+        super(rab, 0, length);
+      }
+    }
+    var calls = 0;
+    var result = FixedOnResizable.from({ length: 8 }, function (value, k) {
+      calls++;
+      if (k === 2) rab.resize(4);
+      return k;
+    });
+    return "calls=" + calls + " len=" + result.length;
+  });
+
+  /* detached source (postMessage transfer, since ArrayBuffer.transfer is absent). */
+  step("source-detached", function () {
+    var ab = new ArrayBuffer(256);
+    var source = new Int32Array(ab);
+    source[Symbol.iterator] = null;
+    var ch = new MessageChannel();
+    ch.port2.postMessage(null, [ab]);
+    var calls = 0;
+    try {
+      Int32Array.from(source, function (v, k) { calls++; return v; });
+      return "calls=" + calls;
+    } catch (e) {
+      return "threw:" + e.name + " calls=" + calls;
+    }
+  });
+
+  /* detach the source from inside mapFn. */
+  step("detach-in-mapfn", function () {
+    var ab = new ArrayBuffer(256);
+    var source = new Int32Array(ab);
+    source[Symbol.iterator] = null;
+    var ch = new MessageChannel();
+    var calls = 0;
+    try {
+      Int32Array.from(source, function (v, k) {
+        calls++;
+        if (k === 4) ch.port2.postMessage(null, [ab]);
+        return v;
+      });
+      return "calls=" + calls;
+    } catch (e) {
+      return "threw:" + e.name + " calls=" + calls;
+    }
+  });
+
+  /* result on a detachable buffer, detached in mapFn. */
+  step("result-detached", function () {
+    var buffer;
+    class ViewOnTransferable extends Int32Array {
+      constructor(length) {
+        buffer = new ArrayBuffer(4 * length);
+        super(buffer);
+      }
+    }
+    var ch = new MessageChannel();
+    var calls = 0;
+    try {
+      ViewOnTransferable.from({ length: 8 }, function (v, k) {
+        calls++;
+        if (k === 2) ch.port2.postMessage(null, [buffer]);
+        return k;
+      });
+      return "calls=" + calls;
+    } catch (e) {
+      return "threw:" + e.name + " calls=" + calls;
+    }
+  });
+
+  R.event("done", { fw: R.firmware });
+})();
+</script>
+</body>
+</html>

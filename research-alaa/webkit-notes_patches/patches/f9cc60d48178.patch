@@ -1,0 +1,439 @@
+From f9cc60d481788f256e6f2e22334fda09da13f403 Mon Sep 17 00:00:00 2001
+From: Ronan Turner <ronan_turner@apple.com>
+Date: Mon, 9 Nov 2026 03:47:55 -0800
+Subject: [PATCH] Enhanced Security should support SharedArrayBuffer usage
+ https://bugs.webkit.org/show_bug.cgi?id=328462 rdar://190710846
+
+Reviewed by Mark Lam.
+
+Enhanced Security currently does not enable SharedArrayBuffer usage. It
+should support this in cross-origin isolated circumstances to match the
+behaviour outside of Enhanced Security.
+
+This disparity is made very explicit after 324414@main, where some
+refactoring was performed around SharedArrayBuffer usage and enablement.
+
+Unlike Enhanced Security, Lockdown Mode does expect this to be disabled
+as it is included in the set of signal handler related JSC options that
+are disabled.
+
+Prior to this change the underlying issue occurred because repeated
+calls to JSC::Options::initialize silently ignored the customization
+callback. This change refactors setJSCOptions to more clearly combine
+any parameters into a single call to prevent a repeat of this pattern.
+
+New layout tests have been added that ensure the expected behaviour
+matches both for Lockdown Mode and for Enhanced Security, with and
+without the cross-origin isolated headers.
+
+There is no means to distinguish if Enhanced Security is enabled from
+Javascript. To ensure the continuing correctness of these tests we add a
+final check after the test that ensures the test controller ran with
+Enhanced Security enabled.
+
+Tests: http/tests/enhanced-security/shared-array-buffer-available.html
+       http/tests/enhanced-security/shared-array-buffer-unavailable-not-isolated.html
+       http/tests/lockdown-mode/shared-array-buffer-unavailable-cross-origin-isolated.html
+       http/tests/lockdown-mode/shared-array-buffer-unavailable-not-isolated.html
+
+* LayoutTests/http/tests/enhanced-security/.htaccess: Added.
+* LayoutTests/http/tests/enhanced-security/shared-array-buffer-available-expected.txt: Added.
+* LayoutTests/http/tests/enhanced-security/shared-array-buffer-available.html: Added.
+* LayoutTests/http/tests/lockdown-mode/.htaccess: Added.
+* Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceEntryPoint.mm:
+(WebKit::setJSCOptions):
+* LayoutTests/http/tests/enhanced-security/shared-array-buffer-unavailable-not-isolated-expected.txt: Added.
+* LayoutTests/http/tests/enhanced-security/shared-array-buffer-unavailable-not-isolated.html: Added.
+* LayoutTests/http/tests/lockdown-mode/shared-array-buffer-unavailable-cross-origin-isolated-expected.txt: Added.
+* LayoutTests/http/tests/lockdown-mode/shared-array-buffer-unavailable-cross-origin-isolated.html: Added.
+* LayoutTests/http/tests/lockdown-mode/shared-array-buffer-unavailable-not-isolated-expected.txt: Added.
+* LayoutTests/http/tests/lockdown-mode/shared-array-buffer-unavailable-not-isolated.html: Added.
+* LayoutTests/platform/glib/TestExpectations:
+* LayoutTests/platform/win/TestExpectations:
+* LayoutTests/platform/wpe/TestExpectations:
+* Tools/WebKitTestRunner/TestController.cpp:
+* Tools/WebKitTestRunner/TestController.h:
+* Tools/WebKitTestRunner/TestInvocation.cpp:
+(WTR::TestInvocation::dumpResults):
+* Tools/WebKitTestRunner/cocoa/TestControllerCocoa.mm:
+(WTR::TestController::isEnhancedSecurity const):
+
+Canonical link: https://commits.webkit.org/326128@main
+---
+ .../http/tests/enhanced-security/.htaccess    |  4 ++++
+ ...shared-array-buffer-available-expected.txt | 13 ++++++++++
+ .../shared-array-buffer-available.html        | 16 +++++++++++++
+ ...ffer-unavailable-not-isolated-expected.txt | 12 ++++++++++
+ ...array-buffer-unavailable-not-isolated.html | 15 ++++++++++++
+ .../http/tests/lockdown-mode/.htaccess        |  4 ++++
+ ...ailable-cross-origin-isolated-expected.txt | 12 ++++++++++
+ ...fer-unavailable-cross-origin-isolated.html | 15 ++++++++++++
+ ...ffer-unavailable-not-isolated-expected.txt | 12 ++++++++++
+ ...array-buffer-unavailable-not-isolated.html | 15 ++++++++++++
+ LayoutTests/platform/glib/TestExpectations    |  5 ++--
+ LayoutTests/platform/win/TestExpectations     |  3 ++-
+ LayoutTests/platform/wpe/TestExpectations     |  3 ++-
+ .../Cocoa/XPCService/XPCServiceEntryPoint.mm  | 24 ++++++++++++-------
+ Tools/WebKitTestRunner/TestController.cpp     |  5 ++++
+ Tools/WebKitTestRunner/TestController.h       |  1 +
+ Tools/WebKitTestRunner/TestInvocation.cpp     |  3 +++
+ .../cocoa/TestControllerCocoa.mm              | 12 ++++++++++
+ 18 files changed, 162 insertions(+), 12 deletions(-)
+ create mode 100644 LayoutTests/http/tests/enhanced-security/.htaccess
+ create mode 100644 LayoutTests/http/tests/enhanced-security/shared-array-buffer-available-expected.txt
+ create mode 100644 LayoutTests/http/tests/enhanced-security/shared-array-buffer-available.html
+ create mode 100644 LayoutTests/http/tests/enhanced-security/shared-array-buffer-unavailable-not-isolated-expected.txt
+ create mode 100644 LayoutTests/http/tests/enhanced-security/shared-array-buffer-unavailable-not-isolated.html
+ create mode 100644 LayoutTests/http/tests/lockdown-mode/.htaccess
+ create mode 100644 LayoutTests/http/tests/lockdown-mode/shared-array-buffer-unavailable-cross-origin-isolated-expected.txt
+ create mode 100644 LayoutTests/http/tests/lockdown-mode/shared-array-buffer-unavailable-cross-origin-isolated.html
+ create mode 100644 LayoutTests/http/tests/lockdown-mode/shared-array-buffer-unavailable-not-isolated-expected.txt
+ create mode 100644 LayoutTests/http/tests/lockdown-mode/shared-array-buffer-unavailable-not-isolated.html
+
+diff --git a/LayoutTests/http/tests/enhanced-security/.htaccess b/LayoutTests/http/tests/enhanced-security/.htaccess
+new file mode 100644
+index 0000000000000..e5e32134c0cfd
+--- /dev/null
++++ b/LayoutTests/http/tests/enhanced-security/.htaccess
+@@ -0,0 +1,4 @@
++<FilesMatch "^shared-array-buffer-available\.html$">
++    Header set Cross-Origin-Opener-Policy "same-origin"
++    Header set Cross-Origin-Embedder-Policy "require-corp"
++</FilesMatch>
+diff --git a/LayoutTests/http/tests/enhanced-security/shared-array-buffer-available-expected.txt b/LayoutTests/http/tests/enhanced-security/shared-array-buffer-available-expected.txt
+new file mode 100644
+index 0000000000000..c511e646d7c9b
+--- /dev/null
++++ b/LayoutTests/http/tests/enhanced-security/shared-array-buffer-available-expected.txt
+@@ -0,0 +1,13 @@
++Tests that SharedArrayBuffer is available to a cross-origin isolated page in Enhanced Security.
++
++On success, you will see a series of "PASS" messages, followed by "TEST COMPLETE".
++
++
++PASS self.crossOriginIsolated is true
++PASS typeof SharedArrayBuffer is 'function'
++PASS new SharedArrayBuffer(8).byteLength is 8
++PASS new Int32Array(new SharedArrayBuffer(16)).length is 4
++PASS successfullyParsed is true
++
++TEST COMPLETE
++
+diff --git a/LayoutTests/http/tests/enhanced-security/shared-array-buffer-available.html b/LayoutTests/http/tests/enhanced-security/shared-array-buffer-available.html
+new file mode 100644
+index 0000000000000..805db9868bdb8
+--- /dev/null
++++ b/LayoutTests/http/tests/enhanced-security/shared-array-buffer-available.html
+@@ -0,0 +1,16 @@
++<!DOCTYPE html>
++<html>
++<head>
++<script src="/js-test-resources/js-test.js"></script>
++</head>
++<body>
++<script>
++description("Tests that SharedArrayBuffer is available to a cross-origin isolated page in Enhanced Security.");
++
++shouldBeTrue("self.crossOriginIsolated");
++shouldBe("typeof SharedArrayBuffer", "'function'");
++shouldBe("new SharedArrayBuffer(8).byteLength", "8");
++shouldBe("new Int32Array(new SharedArrayBuffer(16)).length", "4");
++</script>
++</body>
++</html>
+diff --git a/LayoutTests/http/tests/enhanced-security/shared-array-buffer-unavailable-not-isolated-expected.txt b/LayoutTests/http/tests/enhanced-security/shared-array-buffer-unavailable-not-isolated-expected.txt
+new file mode 100644
+index 0000000000000..292240a7d9749
+--- /dev/null
++++ b/LayoutTests/http/tests/enhanced-security/shared-array-buffer-unavailable-not-isolated-expected.txt
+@@ -0,0 +1,12 @@
++Tests that SharedArrayBuffer is not available to a page that is not cross-origin isolated in Enhanced Security.
++
++On success, you will see a series of "PASS" messages, followed by "TEST COMPLETE".
++
++
++PASS self.crossOriginIsolated is false
++PASS typeof SharedArrayBuffer is 'undefined'
++PASS new SharedArrayBuffer(8) threw exception ReferenceError: Can't find variable: SharedArrayBuffer.
++PASS successfullyParsed is true
++
++TEST COMPLETE
++
+diff --git a/LayoutTests/http/tests/enhanced-security/shared-array-buffer-unavailable-not-isolated.html b/LayoutTests/http/tests/enhanced-security/shared-array-buffer-unavailable-not-isolated.html
+new file mode 100644
+index 0000000000000..fb5f24c9a49cc
+--- /dev/null
++++ b/LayoutTests/http/tests/enhanced-security/shared-array-buffer-unavailable-not-isolated.html
+@@ -0,0 +1,15 @@
++<!DOCTYPE html>
++<html>
++<head>
++<script src="/js-test-resources/js-test.js"></script>
++</head>
++<body>
++<script>
++description("Tests that SharedArrayBuffer is not available to a page that is not cross-origin isolated in Enhanced Security.");
++
++shouldBeFalse("self.crossOriginIsolated");
++shouldBe("typeof SharedArrayBuffer", "'undefined'");
++shouldThrow("new SharedArrayBuffer(8)");
++</script>
++</body>
++</html>
+diff --git a/LayoutTests/http/tests/lockdown-mode/.htaccess b/LayoutTests/http/tests/lockdown-mode/.htaccess
+new file mode 100644
+index 0000000000000..6813671543668
+--- /dev/null
++++ b/LayoutTests/http/tests/lockdown-mode/.htaccess
+@@ -0,0 +1,4 @@
++<FilesMatch "^shared-array-buffer-unavailable-cross-origin-isolated\.html$">
++    Header set Cross-Origin-Opener-Policy "same-origin"
++    Header set Cross-Origin-Embedder-Policy "require-corp"
++</FilesMatch>
+diff --git a/LayoutTests/http/tests/lockdown-mode/shared-array-buffer-unavailable-cross-origin-isolated-expected.txt b/LayoutTests/http/tests/lockdown-mode/shared-array-buffer-unavailable-cross-origin-isolated-expected.txt
+new file mode 100644
+index 0000000000000..b53e205d7d050
+--- /dev/null
++++ b/LayoutTests/http/tests/lockdown-mode/shared-array-buffer-unavailable-cross-origin-isolated-expected.txt
+@@ -0,0 +1,12 @@
++Tests that SharedArrayBuffer is not available in Lockdown Mode, even to a cross-origin isolated page, because Lockdown Mode disables signal handler based JSC options.
++
++On success, you will see a series of "PASS" messages, followed by "TEST COMPLETE".
++
++
++PASS self.crossOriginIsolated is true
++PASS typeof SharedArrayBuffer is 'undefined'
++PASS new SharedArrayBuffer(8) threw exception ReferenceError: Can't find variable: SharedArrayBuffer.
++PASS successfullyParsed is true
++
++TEST COMPLETE
++
+diff --git a/LayoutTests/http/tests/lockdown-mode/shared-array-buffer-unavailable-cross-origin-isolated.html b/LayoutTests/http/tests/lockdown-mode/shared-array-buffer-unavailable-cross-origin-isolated.html
+new file mode 100644
+index 0000000000000..e2925922e4073
+--- /dev/null
++++ b/LayoutTests/http/tests/lockdown-mode/shared-array-buffer-unavailable-cross-origin-isolated.html
+@@ -0,0 +1,15 @@
++<!DOCTYPE html>
++<html>
++<head>
++<script src="/js-test-resources/js-test.js"></script>
++</head>
++<body>
++<script>
++description("Tests that SharedArrayBuffer is not available in Lockdown Mode, even to a cross-origin isolated page, because Lockdown Mode disables signal handler based JSC options.");
++
++shouldBeTrue("self.crossOriginIsolated");
++shouldBe("typeof SharedArrayBuffer", "'undefined'");
++shouldThrow("new SharedArrayBuffer(8)");
++</script>
++</body>
++</html>
+diff --git a/LayoutTests/http/tests/lockdown-mode/shared-array-buffer-unavailable-not-isolated-expected.txt b/LayoutTests/http/tests/lockdown-mode/shared-array-buffer-unavailable-not-isolated-expected.txt
+new file mode 100644
+index 0000000000000..efaa675d4f9e2
+--- /dev/null
++++ b/LayoutTests/http/tests/lockdown-mode/shared-array-buffer-unavailable-not-isolated-expected.txt
+@@ -0,0 +1,12 @@
++Tests that SharedArrayBuffer is not available to a page that is not cross-origin isolated in Lockdown Mode.
++
++On success, you will see a series of "PASS" messages, followed by "TEST COMPLETE".
++
++
++PASS self.crossOriginIsolated is false
++PASS typeof SharedArrayBuffer is 'undefined'
++PASS new SharedArrayBuffer(8) threw exception ReferenceError: Can't find variable: SharedArrayBuffer.
++PASS successfullyParsed is true
++
++TEST COMPLETE
++
+diff --git a/LayoutTests/http/tests/lockdown-mode/shared-array-buffer-unavailable-not-isolated.html b/LayoutTests/http/tests/lockdown-mode/shared-array-buffer-unavailable-not-isolated.html
+new file mode 100644
+index 0000000000000..4b68251fd404b
+--- /dev/null
++++ b/LayoutTests/http/tests/lockdown-mode/shared-array-buffer-unavailable-not-isolated.html
+@@ -0,0 +1,15 @@
++<!DOCTYPE html>
++<html>
++<head>
++<script src="/js-test-resources/js-test.js"></script>
++</head>
++<body>
++<script>
++description("Tests that SharedArrayBuffer is not available to a page that is not cross-origin isolated in Lockdown Mode.");
++
++shouldBeFalse("self.crossOriginIsolated");
++shouldBe("typeof SharedArrayBuffer", "'undefined'");
++shouldThrow("new SharedArrayBuffer(8)");
++</script>
++</body>
++</html>
+diff --git a/LayoutTests/platform/glib/TestExpectations b/LayoutTests/platform/glib/TestExpectations
+index 8a19c8d8acad1..d745d39b3bc9a 100644
+--- a/LayoutTests/platform/glib/TestExpectations
++++ b/LayoutTests/platform/glib/TestExpectations
+@@ -3732,9 +3732,10 @@ webkit.org/b/303133 [ Debug ] fast/mediastream/video-rotation-clone.html [ Pass
+ # testRunner.webHistoryItemCount implementation is not implemented in WTR
+ webkit.org/b/100238 fast/history/window-open.html [ Skip ]
+ 
+-# Lockdown Mode does not apply
++# Lockdown Mode and Enhanced Security do not apply
+ dom/xsl/lockdown-mode [ Skip ]
+ http/tests/lockdown-mode [ Skip ]
++http/tests/enhanced-security [ Skip ]
+ js/dom/lockdown-mode [ Skip ]
+ 
+ # Feature disabled, see: https://bugs.webkit.org/show_bug.cgi?id=85425
+@@ -3750,7 +3751,7 @@ webkit.org/b/98925 fast/viewport/viewport-legacy-xhtmlmp.html [ Skip ]
+ # Expects a particular fixed size ofr layer tiles.
+ fast/images/low-memory-decode.html [ Skip ]
+ 
+-# Lockdown Mode does not apply
++# Lockdown Mode and Enhanced Security do not apply
+ fast/speechsynthesis/lockdown-mode [ Skip ]
+ 
+ # ManagedMediaSource is not supported
+diff --git a/LayoutTests/platform/win/TestExpectations b/LayoutTests/platform/win/TestExpectations
+index b9f9fa55362d6..919254cc29001 100644
+--- a/LayoutTests/platform/win/TestExpectations
++++ b/LayoutTests/platform/win/TestExpectations
+@@ -4694,10 +4694,11 @@ imported/w3c/web-platform-tests/speculation-rules/speculation-tags/valid-tags.ht
+ imported/w3c/web-platform-tests/speculation-rules/speculation-tags/valid-tags.https.html?tag-level=ruleset&type=prefetch [ Failure ]
+ imported/w3c/web-platform-tests/speculation-rules/prefetch/no-http-cache-interference-slow-error.https.html [ Skip ] # timeout
+ 
+-# Lockdown Mode does not apply
++# Lockdown Mode and Enhanced Security do not apply
+ dom/xsl/lockdown-mode [ Skip ]
+ fast/speechsynthesis/lockdown-mode [ Skip ]
+ http/tests/lockdown-mode [ Skip ]
++http/tests/enhanced-security [ Skip ]
+ js/dom/lockdown-mode [ Skip ]
+ 
+ imported/w3c/web-platform-tests/pointerevents/pointerevent_fractional_coordinates.html?mouse [ Pass ]
+diff --git a/LayoutTests/platform/wpe/TestExpectations b/LayoutTests/platform/wpe/TestExpectations
+index 94fba28992892..51497b760bd30 100644
+--- a/LayoutTests/platform/wpe/TestExpectations
++++ b/LayoutTests/platform/wpe/TestExpectations
+@@ -350,10 +350,11 @@ webkit.org/b/315291 [ Release ] css3/filters/composited-during-animation.html [
+ webkit.org/b/252954 imported/w3c/web-platform-tests/html/rendering/replaced-elements/attributes-for-embedded-content-and-images/video-default-object-height-constrained-by-max-width.html [ ImageOnlyFailure ]
+ webkit.org/b/252954 imported/w3c/web-platform-tests/html/rendering/replaced-elements/attributes-for-embedded-content-and-images/video-default-object-width-constrained-by-max-height.html [ ImageOnlyFailure ]
+ 
+-# Lockdown Mode does not apply
++# Lockdown Mode and Enhanced Security do not apply
+ dom/xsl/lockdown-mode [ Skip ]
+ fast/speechsynthesis/lockdown-mode [ Skip ]
+ http/tests/lockdown-mode [ Skip ]
++http/tests/enhanced-security [ Skip ]
+ js/dom/lockdown-mode [ Skip ]
+ 
+ #////////////////////////////////////////////////////////////////////////////////////////
+diff --git a/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceEntryPoint.mm b/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceEntryPoint.mm
+index a93b73bbbd206..a31f97ece7f71 100644
+--- a/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceEntryPoint.mm
++++ b/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceEntryPoint.mm
+@@ -205,10 +205,22 @@ void setJSCOptions(xpc_object_t initializerMessage, EnableLockdownMode enableLoc
+ 
+     if (xpc_dictionary_get_bool(initializerMessage, "configure-jsc-for-testing"))
+         JSC::Config::configureForTesting();
+-    if (enableLockdownMode == EnableLockdownMode::Yes) {
++
++    // JSC::Options::initialize runs its customization callback only on the first
++    // call, so every option has to be predetermined and set in a single call.
++    bool lockdownMode = enableLockdownMode == EnableLockdownMode::Yes;
++    bool disableJIT = xpc_dictionary_get_bool(initializerMessage, "disable-jit") || enableEnhancedSecurity == EnableEnhancedSecurity::Yes;
++
++    if (lockdownMode) {
+         RELEASE_ASSERT(enableEnhancedSecurity == EnableEnhancedSecurity::No);
+         JSC::Options::machExceptionHandlerSandboxPolicy = JSC::Options::SandboxPolicy::Block;
+-        JSC::Options::initialize([] {
++    }
++
++    if (!lockdownMode && !disableJIT)
++        return;
++
++    JSC::Options::initialize([&] {
++        if (lockdownMode) {
+             JSC::ExecutableAllocator::disableJIT();
+             JSC::Options::useGenerationalGC() = false;
+             JSC::Options::useConcurrentGC() = false;
+@@ -217,13 +229,9 @@ void setJSCOptions(xpc_object_t initializerMessage, EnableLockdownMode enableLoc
+             JSC::Options::useZombieMode() = true;
+             JSC::Options::allowDoubleShape() = false;
+             JSC::Options::alwaysHaveABadTime() = true;
+-        });
+-    } else if (xpc_dictionary_get_bool(initializerMessage, "disable-jit") || enableEnhancedSecurity == EnableEnhancedSecurity::Yes) {
+-        JSC::Options::initialize([] {
++        } else if (disableJIT)
+             JSC::ExecutableAllocator::disableJIT();
+-            JSC::Options::allowSharedArrayBuffer() = false;
+-        });
+-    }
++    });
+ }
+ 
+ void disableJSC(NOESCAPE WTF::CompletionHandler<void(void)>&& beforeFinalizeHandler)
+diff --git a/Tools/WebKitTestRunner/TestController.cpp b/Tools/WebKitTestRunner/TestController.cpp
+index 87293da432854..d30abba566881 100644
+--- a/Tools/WebKitTestRunner/TestController.cpp
++++ b/Tools/WebKitTestRunner/TestController.cpp
+@@ -5191,6 +5191,11 @@ bool TestController::isDoingMediaCapture() const
+ {
+     return false;
+ }
++
++bool TestController::isEnhancedSecurity() const
++{
++    return false;
++}
+ #endif
+ 
+ struct ResourceStatisticsCallbackContext {
+diff --git a/Tools/WebKitTestRunner/TestController.h b/Tools/WebKitTestRunner/TestController.h
+index 35f45051a5349..4231270869cc1 100644
+--- a/Tools/WebKitTestRunner/TestController.h
++++ b/Tools/WebKitTestRunner/TestController.h
+@@ -451,6 +451,7 @@ class TestController {
+     void abortModal();
+ 
+     bool isDoingMediaCapture() const;
++    bool isEnhancedSecurity() const;
+ 
+     String dumpPrivateClickMeasurement();
+     void clearPrivateClickMeasurement();
+diff --git a/Tools/WebKitTestRunner/TestInvocation.cpp b/Tools/WebKitTestRunner/TestInvocation.cpp
+index 4005b85434bc2..735f114c4e4d4 100644
+--- a/Tools/WebKitTestRunner/TestInvocation.cpp
++++ b/Tools/WebKitTestRunner/TestInvocation.cpp
+@@ -335,6 +335,9 @@ void TestInvocation::dumpResults()
+     });
+     testController.runUntil(flushedNetworkProcessMessages, TestController::noTimeout);
+ 
++    if (m_options.enhancedSecurityEnabled() && !testController.isEnhancedSecurity())
++        m_textOutput.append("FAIL: Enhanced Security was requested for this test but is not enabled in the web process\n"_s);
++
+     if (!m_savedResourceLoadCallbacks.isEmpty()) {
+         m_textOutput.append(m_savedResourceLoadCallbacks.toString());
+         m_savedResourceLoadCallbacks.clear();
+diff --git a/Tools/WebKitTestRunner/cocoa/TestControllerCocoa.mm b/Tools/WebKitTestRunner/cocoa/TestControllerCocoa.mm
+index 77645a003ab74..1d5fdfb5f481f 100644
+--- a/Tools/WebKitTestRunner/cocoa/TestControllerCocoa.mm
++++ b/Tools/WebKitTestRunner/cocoa/TestControllerCocoa.mm
+@@ -765,6 +765,18 @@ static bool currentGPUProcessConfigurationCompatibleWithOptions(const TestOption
+     return m_mainWebView->platformView().microphoneCaptureState != WKMediaCaptureStateNone || m_mainWebView->platformView().cameraCaptureState != WKMediaCaptureStateNone;
+ }
+ 
++bool TestController::isEnhancedSecurity() const
++{
++    bool done = false;
++    bool result = false;
++    [m_mainWebView->platformView() _isEnhancedSecurityEnabled:makeBlockPtr([&](BOOL enabled) {
++        result = enabled;
++        done = true;
++    }).get()];
++    TestController::singleton().platformRunUntil(done, noTimeout);
++    return result;
++}
++
+ #if PLATFORM(IOS_FAMILY)
+ 
+ static WKContentMode contentMode(const TestOptions& options)

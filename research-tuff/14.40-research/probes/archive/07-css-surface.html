@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>14.40 CSS / stylesheet surface</title>
+<style>
+  body{background:#0e1014;color:#d6dae2;font:14px/1.55 ui-monospace,Consolas,monospace;margin:0;padding:24px;max-width:900px}
+  h1{font-size:16px;color:#7fd1ae;margin:0 0 4px}
+  p.sub{color:#6c7686;margin:0 0 14px;font-size:12px}
+  button{background:#1a2230;color:#cfe4dc;border:1px solid #2c3a4c;padding:8px 14px;border-radius:4px;font:inherit;cursor:pointer}
+  #out{white-space:pre-wrap;font-size:12px;color:#9aa4b2;border-top:1px solid #232833;padding-top:12px;margin-top:16px}
+  .bad{color:#d98a8a}.good{color:#7fd1ae}
+</style>
+</head>
+<body>
+<h1>CSS / constructable stylesheet surface</h1>
+<p class="sub">
+  Reentry and fan-out: does replaceSync() or adoptedStyleSheets re-enter script, does a
+  shadow root sharing a sheet tear down while it is being applied.
+</p>
+<button id="run">run</button>
+<div id="out"></div>
+
+<script src="../lib/probe.js"></script>
+<script>
+(function () {
+  R.init("css-surface");
+  var out = document.getElementById("out");
+
+  function log(k, v, cls) {
+    var d = document.createElement("div");
+    d.className = cls || "";
+    d.textContent = k + "  " + v;
+    out.appendChild(d);
+  }
+
+  function step(name, fn) {
+    try {
+      var v = fn();
+      R.event(name, { ok: true, value: String(v).slice(0, 200) });
+      log(name, String(v).slice(0, 140), "good");
+    } catch (e) {
+      R.event(name, { ok: false, err: (e && e.name) + ": " + String(e && e.message).slice(0, 160) });
+      log(name, String(e).slice(0, 140), "bad");
+    }
+    R.flushNow();
+  }
+
+  step("sheet-basic", function () {
+    var s = new CSSStyleSheet();
+    s.replaceSync("body{background:rgb(1,2,3)} .x{color:red}");
+    return s.cssRules.length;
+  });
+
+  step("sheet-adopt", function () {
+    var s = new CSSStyleSheet();
+    s.replaceSync(".y{margin:1px}");
+    document.adoptedStyleSheets = [s];
+    return document.adoptedStyleSheets.length;
+  });
+
+  step("shadow-adopt", function () {
+    var host = document.createElement("div");
+    document.body.appendChild(host);
+    var root = host.attachShadow({ mode: "open" });
+    var s = new CSSStyleSheet();
+    s.replaceSync(":host{display:block}");
+    root.adoptedStyleSheets = [s];
+    return root.adoptedStyleSheets.length;
+  });
+
+  step("replace-reentrant", function () {
+    var s = new CSSStyleSheet();
+    var hits = 0;
+    var desc = Object.getOwnPropertyDescriptor(CSSStyleSheet.prototype, "cssRules");
+    if (!desc || !desc.get) return "no getter";
+    Object.defineProperty(CSSStyleSheet.prototype, "cssRules", {
+      configurable: true,
+      get: function () {
+        hits++;
+        try { s.replaceSync(".z{padding:2px}"); } catch (e) {}
+        return desc.get.call(this);
+      }
+    });
+    try { s.replaceSync(".a{color:blue}"); return "hits=" + hits + " rules=" + s.cssRules.length; }
+    finally {
+      delete CSSStyleSheet.prototype.cssRules;
+      if (desc) Object.defineProperty(CSSStyleSheet.prototype, "cssRules", desc);
+    }
+  });
+
+  step("style-element-churn", function () {
+    var n = 0;
+    for (var i = 0; i < 60; i++) {
+      var st = document.createElement("style");
+      st.textContent = ".c" + i + "{width:" + i + "px}";
+      document.head.appendChild(st);
+      document.head.removeChild(st);
+      n++;
+    }
+    return n;
+  });
+
+  step("fontface-style", function () {
+    var st = document.createElement("style");
+    st.textContent = "@font-face{font-family:CssFam;src:local(Arial)} .q{font:12px CssFam}";
+    document.head.appendChild(st);
+    return document.styleSheets.length;
+  });
+
+  step("media-query", function () {
+    return matchMedia("(min-width:1px)").matches + "/" + matchMedia("print").matches;
+  });
+
+  step("keyframes", function () {
+    var s = new CSSStyleSheet();
+    s.replaceSync("@keyframes k{from{opacity:0}to{opacity:1}} .m{animation:k 1s}");
+    return s.cssRules.length;
+  });
+
+  R.event("done", { fw: R.firmware });
+})();
+</script>
+</body>
+</html>

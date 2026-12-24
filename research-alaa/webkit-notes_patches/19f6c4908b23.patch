@@ -1,0 +1,328 @@
+From 19f6c4908b234d40b1c3fbd5b7c9133508326189 Mon Sep 17 00:00:00 2001
+From: Anne van Kesteren <annevk@annevk.nl>
+Date: Sun, 18 Oct 2026 02:50:03 -0700
+Subject: [PATCH] Only top-level data: documents should be non-secure contexts
+ https://bugs.webkit.org/show_bug.cgi?id=327936 rdar://190309192
+
+Reviewed by Ryosuke Niwa.
+
+Since opaque origins stopped being potentially trustworthy in 222036@main, a data: document has
+not been a secure context, except in a sandboxed frame, where its URL is checked instead. That
+change was aimed at top-level data: documents, which have no secure creator. In a frame, HTML
+makes a data: document as secure as its parent, and so does Gecko. The proposal in
+https://github.com/whatwg/html/issues/12091 which follows
+https://github.com/w3c/webappsec-secure-contexts/issues/69 is to keep that and to only make a
+top-level data: document not a secure context.
+
+A data: document in a frame now takes its parent's state, and a top-level one is not a secure
+context. WebPageProxy::topLevelIsSecureContext(), added in 323985@main, treated a top-level data:
+document as secure, and so honored Origin-Agent-Cluster for its frames; it now agrees.
+
+Four WPTs are affected:
+
+- secure-contexts/basic-popup-and-iframe-tests.https.html, which expects a data: frame to be a
+  secure context when its creator is one, now passes.
+- fs/opaque-origin.https.window.html, which expects FileSystemDirectoryHandle to be defined in a
+  data: frame, now passes.
+- digital-credentials/get-opaque-origin-combinations.https.html expected a data: frame not to be a
+  secure context. It now expects get() there to reject for its opaque origin, like in the other
+  opaque-origin frames.
+- credential-management/credentialscontainer-frame-basics.https.html expected navigator.credentials
+  to be undefined in a data: frame. It now expects it to be defined.
+
+Two WebKit tests covered the old behavior. http/tests/security/iframe-unique-origin.https.html
+asserted that a data: frame is not a secure context, which the secure-contexts WPT above covers, so
+it is removed. http/tests/web-locks/web-lock-in-data-url.html only checked that navigator.locks is
+undefined there; as with the sandboxed srcdoc test it now expects request() to reject, since the
+origin is still opaque.
+
+Tests: Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm
+       imported/w3c/web-platform-tests/html/browsers/origin/origin-keyed-agent-clusters/data-frame-child.https.sub.html
+
+Canonical link: https://commits.webkit.org/324086@main
+---
+ .../iframe-unique-origin.https-expected.txt   |  1 -
+ .../security/iframe-unique-origin.https.html  | 18 --------------
+ .../tests/web-locks/web-lock-in-data-url.html |  6 ++++-
+ ...scontainer-frame-basics.https-expected.txt |  2 +-
+ ...edentialscontainer-frame-basics.https.html |  4 ++--
+ ...que-origin-combinations.https-expected.txt |  2 +-
+ .../get-opaque-origin-combinations.https.html | 18 +++++---------
+ .../opaque-origin.https.window-expected.txt   |  2 +-
+ .../data-frame-child.https.sub-expected.txt   |  3 +++
+ .../data-frame-child.https.sub.html           | 24 +++++++++++++++++++
+ .../w3c-import.log                            |  1 +
+ ...-popup-and-iframe-tests.https-expected.txt |  2 +-
+ Source/WebCore/dom/Document.cpp               |  5 +++-
+ Source/WebKit/UIProcess/WebPageProxy.cpp      |  7 ++++--
+ .../Tests/WebKit/WKWebView/SiteIsolation.mm   | 12 ++++++++++
+ 15 files changed, 66 insertions(+), 41 deletions(-)
+ delete mode 100644 LayoutTests/http/tests/security/iframe-unique-origin.https-expected.txt
+ delete mode 100644 LayoutTests/http/tests/security/iframe-unique-origin.https.html
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/html/browsers/origin/origin-keyed-agent-clusters/data-frame-child.https.sub-expected.txt
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/html/browsers/origin/origin-keyed-agent-clusters/data-frame-child.https.sub.html
+
+diff --git a/LayoutTests/http/tests/security/iframe-unique-origin.https-expected.txt b/LayoutTests/http/tests/security/iframe-unique-origin.https-expected.txt
+deleted file mode 100644
+index 7ef22e9a431ad..0000000000000
+--- a/LayoutTests/http/tests/security/iframe-unique-origin.https-expected.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-PASS
+diff --git a/LayoutTests/http/tests/security/iframe-unique-origin.https.html b/LayoutTests/http/tests/security/iframe-unique-origin.https.html
+deleted file mode 100644
+index a933532c28875..0000000000000
+--- a/LayoutTests/http/tests/security/iframe-unique-origin.https.html
++++ /dev/null
+@@ -1,18 +0,0 @@
+-<!DOCTYPE html>
+-<script>
+-    if (window.testRunner) {
+-        testRunner.waitUntilDone();
+-        testRunner.dumpAsText();
+-    }
+-
+-    window.onmessage = (event) => {
+-        document.body.innerHTML = event.data === false ? "PASS" : "FAIL";
+-        if (window.testRunner)
+-            testRunner.notifyDone();
+-    }
+-
+-    window.onload = () => {
+-        var url = 'data:text/html,<scri' + 'pt>parent.postMessage(window.isSecureContext, "*");</scri' + 'pt>';
+-        document.body.innerHTML = "<iframe src='" + url + "'></iframe>";
+-    };
+-</script>
+diff --git a/LayoutTests/http/tests/web-locks/web-lock-in-data-url.html b/LayoutTests/http/tests/web-locks/web-lock-in-data-url.html
+index 0cbc0bbd321ed..b15b1327bdd48 100644
+--- a/LayoutTests/http/tests/web-locks/web-lock-in-data-url.html
++++ b/LayoutTests/http/tests/web-locks/web-lock-in-data-url.html
+@@ -18,7 +18,11 @@
+ <iframe src="data:text/html,
+ <!DOCTYPE html>
+ <script>
+-top.postMessage(navigator.locks ? 'FAIL' : 'PASS', '*');
++navigator.locks.request('abc', {mode: 'shared'}, () => {
++    top.postMessage('FAIL - Lock acquired', '*');
++}).then(
++    () => top.postMessage('FAIL - Promise resolved', '*'),
++    () => top.postMessage('PASS', '*'))
+ </script>"></iframe>
+ </body>
+ </html>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/credential-management/credentialscontainer-frame-basics.https-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/credential-management/credentialscontainer-frame-basics.https-expected.txt
+index 76c66dbf55f95..0991867c48388 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/credential-management/credentialscontainer-frame-basics.https-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/credential-management/credentialscontainer-frame-basics.https-expected.txt
+@@ -1,4 +1,4 @@
+ 
+ 
+-PASS navigator.credentials should be undefined in documents generated from `data:` URLs.
++PASS navigator.credentials should be defined in documents generated from `data:` URLs, which are as secure as their parent.
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/credential-management/credentialscontainer-frame-basics.https.html b/LayoutTests/imported/w3c/web-platform-tests/credential-management/credentialscontainer-frame-basics.https.html
+index 89f9bb6920859..5468120ea2df3 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/credential-management/credentialscontainer-frame-basics.https.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/credential-management/credentialscontainer-frame-basics.https.html
+@@ -17,6 +17,6 @@
+ 
+     let eventWatcher = new EventWatcher(t, window, "message");
+     const { data } = await eventWatcher.wait_for("message");
+-    assert_equals(data, "undefined");
+-  }, "navigator.credentials should be undefined in documents generated from `data:` URLs.");
++    assert_equals(data, "[object CredentialsContainer]");
++  }, "navigator.credentials should be defined in documents generated from `data:` URLs, which are as secure as their parent.");
+ </script>
+\ No newline at end of file
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/digital-credentials/get-opaque-origin-combinations.https-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/digital-credentials/get-opaque-origin-combinations.https-expected.txt
+index b78421c84579e..88fe795f25d3b 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/digital-credentials/get-opaque-origin-combinations.https-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/digital-credentials/get-opaque-origin-combinations.https-expected.txt
+@@ -8,9 +8,9 @@ PASS get() from an opaque origin (plain iframes nested two deep inside a sandbox
+ PASS get() from an opaque origin (allow-same-origin iframe nested inside a sandboxed iframe) rejects with SecurityError
+ PASS get() from an opaque origin (plain iframe nested inside a Content-Security-Policy: sandbox document (CSP-derived flags propagate)) rejects with SecurityError
+ PASS get() from an opaque origin (allow-same-origin iframe nested inside a Content-Security-Policy: sandbox document (cannot escape)) rejects with SecurityError
++PASS get() from an opaque origin (data: iframe (a secure context, as its parent is)) rejects with SecurityError
+ PASS get() from a non-opaque origin (sandboxed iframe with allow-same-origin) is not rejected as opaque
+ PASS get() from a non-opaque origin (srcdoc iframe without sandbox (inherits the parent origin)) is not rejected as opaque
+ PASS get() from a non-opaque origin (blob: iframe (inherits the creator origin)) is not rejected as opaque
+-PASS get() in a data: iframe is unavailable (not a secure context) and never reaches the opaque-origin check
+ PASS get() in a blob: iframe created inside a sandboxed frame inherits the opaque origin and is unavailable
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/digital-credentials/get-opaque-origin-combinations.https.html b/LayoutTests/imported/w3c/web-platform-tests/digital-credentials/get-opaque-origin-combinations.https.html
+index e194504ebf177..3c0ab21765bcb 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/digital-credentials/get-opaque-origin-combinations.https.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/digital-credentials/get-opaque-origin-combinations.https.html
+@@ -109,6 +109,12 @@
+           frame.src = SUPPORT + "dc-nest-csp-sandbox.html?id=" + id + "&child=aso";
+         },
+       ],
++      [
++        "data: iframe (a secure context, as its parent is)",
++        (frame, id) => {
++          frame.src = "data:text/html," + encodeURIComponent(reportDoc(id));
++        },
++      ],
+     ];
+     OPAQUE.forEach(([label, configure], index) => {
+       promise_test(
+@@ -172,18 +178,6 @@
+       );
+     });
+ 
+-    promise_test(async () => {
+-      const report = await runInFrame("data", (frame, id) => {
+-        frame.src = "data:text/html," + encodeURIComponent(reportDoc(id));
+-      });
+-      assert_false(report.secure, "a data: document is not a secure context");
+-      assert_equals(
+-        report.result,
+-        "TypeError",
+-        "the API is unavailable, so it is a TypeError, not a SecurityError",
+-      );
+-    }, "get() in a data: iframe is unavailable (not a secure context) and never reaches the opaque-origin check");
+-
+     promise_test(async () => {
+       const report = await runInFrame("blob-in-sandbox", (frame, id) => {
+         frame.sandbox = "allow-scripts";
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/fs/opaque-origin.https.window-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/fs/opaque-origin.https.window-expected.txt
+index 14e0844152fd4..7d67351a6c9bb 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/fs/opaque-origin.https.window-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/fs/opaque-origin.https.window-expected.txt
+@@ -1,5 +1,5 @@
+ 
+-FAIL FileSystemDirectoryHandle must be defined for data URI iframes. assert_true: Data URI iframes must define 'FileSystemDirectoryHandle'. expected true got false
++PASS FileSystemDirectoryHandle must be defined for data URI iframes.
+ PASS navigator.storage.getDirectory() must reject in a sandboxed iframe.
+ PASS navigator.storage.getDirectory() must reject in a sandboxed opened window.
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/browsers/origin/origin-keyed-agent-clusters/data-frame-child.https.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/browsers/origin/origin-keyed-agent-clusters/data-frame-child.https.sub-expected.txt
+new file mode 100644
+index 0000000000000..7934d82789a20
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/browsers/origin/origin-keyed-agent-clusters/data-frame-child.https.sub-expected.txt
+@@ -0,0 +1,3 @@
++
++PASS frame in data: frame: originAgentCluster must equal true
++
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/browsers/origin/origin-keyed-agent-clusters/data-frame-child.https.sub.html b/LayoutTests/imported/w3c/web-platform-tests/html/browsers/origin/origin-keyed-agent-clusters/data-frame-child.https.sub.html
+new file mode 100644
+index 0000000000000..5c88c2420434a
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/browsers/origin/origin-keyed-agent-clusters/data-frame-child.https.sub.html
+@@ -0,0 +1,24 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<title>A frame inside a data: frame can request origin-keying</title>
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++
++<div id="log"></div>
++
++<script type="module">
++import { testGetter } from "./resources/helpers.mjs";
++
++promise_setup(async () => {
++  const childURL = "https://{{hosts[][www]}}:{{ports[https][0]}}/html/browsers/origin/origin-keyed-agent-clusters/resources/send-oac-header.py?header=?1";
++  const iframe = document.createElement("iframe");
++  iframe.src = "data:text/html," + encodeURIComponent(`<iframe src="${childURL}"></iframe>`);
++  const loaded = new Promise(resolve => iframe.onload = resolve);
++  document.body.append(iframe);
++  await loaded;
++});
++
++// The frame's top-level creation URL is this page's, which is potentially trustworthy, so the
++// frame is in a secure context and its origin-keying request is honored.
++testGetter(() => frames[0].frames[0], true, "frame in data: frame");
++</script>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/browsers/origin/origin-keyed-agent-clusters/w3c-import.log b/LayoutTests/imported/w3c/web-platform-tests/html/browsers/origin/origin-keyed-agent-clusters/w3c-import.log
+index 4ee884f5bde41..20c9a7bad0fd4 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/browsers/origin/origin-keyed-agent-clusters/w3c-import.log
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/browsers/origin/origin-keyed-agent-clusters/w3c-import.log
+@@ -20,6 +20,7 @@ List of files:
+ /LayoutTests/imported/w3c/web-platform-tests/html/browsers/origin/origin-keyed-agent-clusters/about-blank-popup.https.sub.html
+ /LayoutTests/imported/w3c/web-platform-tests/html/browsers/origin/origin-keyed-agent-clusters/about-blank.https.sub.html
+ /LayoutTests/imported/w3c/web-platform-tests/html/browsers/origin/origin-keyed-agent-clusters/about-blank.https.sub.html.headers
++/LayoutTests/imported/w3c/web-platform-tests/html/browsers/origin/origin-keyed-agent-clusters/data-frame-child.https.sub.html
+ /LayoutTests/imported/w3c/web-platform-tests/html/browsers/origin/origin-keyed-agent-clusters/document-domain.sub.https.html
+ /LayoutTests/imported/w3c/web-platform-tests/html/browsers/origin/origin-keyed-agent-clusters/document-domain.sub.https.html.headers
+ /LayoutTests/imported/w3c/web-platform-tests/html/browsers/origin/origin-keyed-agent-clusters/going-back.sub.https.html
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/secure-contexts/basic-popup-and-iframe-tests.https-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/secure-contexts/basic-popup-and-iframe-tests.https-expected.txt
+index d8636882b080c..e36e8d139cf2b 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/secure-contexts/basic-popup-and-iframe-tests.https-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/secure-contexts/basic-popup-and-iframe-tests.https-expected.txt
+@@ -6,7 +6,7 @@ PASS Test Window.isSecureContext in an iframe loading a srcdoc
+ PASS Test Window.isSecureContext in an iframe loading a javascript: URI
+ PASS Test Window.isSecureContext in an iframe loading about:blank
+ PASS Test Window.isSecureContext in an iframe loading initial about:blank
+-FAIL Test Window.isSecureContext in an iframe loading a data: URL assert_true: a data: URL in an iframe should create a Secure Context when its creator is a Secure Context expected true got false
++PASS Test Window.isSecureContext in an iframe loading a data: URL
+ PASS Test Window.isSecureContext in a sandboxed iframe loading an https: URI
+ PASS Test Window.isSecureContext in a sandboxed iframe loading a blob: URI
+ PASS Test Window.isSecureContext in a sandboxed iframe loading a srcdoc
+diff --git a/Source/WebCore/dom/Document.cpp b/Source/WebCore/dom/Document.cpp
+index a723a3c67dea4..0cbe4f1b25487 100644
+--- a/Source/WebCore/dom/Document.cpp
++++ b/Source/WebCore/dom/Document.cpp
+@@ -8850,12 +8850,15 @@ bool Document::computeIsSecureContext() const
+     if (!parentFrame)
+         parentFrame = m_frame->loader().client().provisionalParentFrame();
+     if (!parentFrame)
+-        return isDocumentSecure(*this);
++        return !url().protocolIsData() && isDocumentSecure(*this);
+ 
+     auto parentSecurityPolicy = parentFrame->frameDocumentSecurityPolicy();
+     if (!parentSecurityPolicy || parentSecurityPolicy->isSecureContext == IsSecureContext::No)
+         return false;
+ 
++    if (url().protocolIsData())
++        return true;
++
+     return isDocumentSecure(*this);
+ }
+ 
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
+index c6bbf1296247e..0e11a5582d8a1 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.cpp
++++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
+@@ -6608,12 +6608,15 @@ URL WebPageProxy::topLevelCreationURL(const URL& url, bool isMainFrame) const
+ // An about:blank document is only as trustworthy as the origin it inherits from its creator, such as a popup's opener.
+ bool WebPageProxy::topLevelIsSecureContext(const URL& url, bool isMainFrame) const
+ {
++    auto isTrustworthy = [](const URL& url) {
++        return !url.protocolIsData() && isURLPotentiallyTrustworthy(url);
++    };
+     RefPtr mainFrame = m_mainFrame;
+     if (isMainFrame || !mainFrame)
+-        return isURLPotentiallyTrustworthy(url);
++        return isTrustworthy(url);
+     if (SecurityPolicy::shouldInheritSecurityOriginFromOwner(mainFrame->url()))
+         return mainFrame->securityOrigin()->isPotentiallyTrustworthy();
+-    return isURLPotentiallyTrustworthy(mainFrame->url());
++    return isTrustworthy(mainFrame->url());
+ }
+ 
+ // https://html.spec.whatwg.org/multipage/webappapis.html#obtain-similar-origin-window-agent
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm
+index 87863a5f9d6c7..2fb1b00fa8011 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm
+@@ -6384,6 +6384,18 @@ HTTPServer server({
+     EXPECT_FALSE([[webView objectByEvaluatingJavaScript:@"frames[0].originAgentCluster"] boolValue]);
+ }
+ 
++TEST(SiteIsolation, FrameUnderTopLevelDataURLIgnoresOriginAgentCluster)
++{
++    HTTPServer server({
++        { "/frame"_s, { { { "Content-Type"_s, "text/html"_s }, { "Origin-Agent-Cluster"_s, "?1"_s } }, "<script>alert(`${originAgentCluster} ${isSecureContext}`)</script>"_s } }
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    // A top-level data: document is not a secure context, so neither is its frame, which can't be origin-keyed.
++    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(server);
++    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"data:text/html,%3Ciframe%20src=%27https://example.com/frame%27%3E%3C/iframe%3E"]]];
++    EXPECT_WK_STREQ([webView _test_waitForAlert], "false false");
++}
++
+ TEST(SiteIsolation, AlternateHTMLStringIsInTheAgentClusterOfSameOriginFrames)
+ {
+     HTTPServer server({

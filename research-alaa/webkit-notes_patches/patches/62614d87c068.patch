@@ -1,0 +1,237 @@
+From 62614d87c068947096fbc7515a50fbe316d3d92a Mon Sep 17 00:00:00 2001
+From: Roberto Rodriguez <roberto_rodriguez2@apple.com>
+Date: Thu, 1 Oct 2026 18:57:26 -0700
+Subject: [PATCH] CSP style-src-attr does not block a style attribute parsed in
+ a document with no browsing context
+ https://bugs.webkit.org/show_bug.cgi?id=322934 rdar://186196093
+
+Reviewed by Anne van Kesteren.
+
+StyledElement::styleAttributeChanged() checks a style attribute against the policy of the
+element's own document when the attribute is set. A document created by DOMParser,
+createHTMLDocument or a template has no browsing context and starts with an empty policy,
+so the check allows the attribute and the parsed style stays on the element. When the
+element moves into a page whose policy sets style-src-attr to none, nothing checks the
+style again and it is applied. CSP Level 3 4.2.3 defines this check, and HTML section
+3.2.6.5 requires that blocked style rules are not applied to the element.
+
+Fix by checking the style attribute against the policy of the document returned by
+contextDocument(). That is the document recorded as the creator of a DOMParser result,
+a createHTMLDocument document or template contents, and the element's own document when
+none is recorded. Add three web-platform tests for the DOMParser, createHTMLDocument
+and template paths.
+
+Tests: imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-createhtmldocument-adopt.html
+       imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-domparser-adopt.html
+       imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-template-move.html
+
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-createhtmldocument-adopt-expected.txt: Added.
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-createhtmldocument-adopt.html: Added.
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-domparser-adopt-expected.txt: Added.
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-domparser-adopt.html: Added.
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-template-move-expected.txt: Added.
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-template-move.html: Added.
+* Source/WebCore/dom/StyledElement.cpp:
+(WebCore::StyledElement::isStyleAttributeAllowedByContentSecurityPolicy):
+(WebCore::StyledElement::styleAttributeChanged):
+* Source/WebCore/dom/StyledElement.h:
+
+Canonical link: https://commits.webkit.org/322461@main
+---
+ ...cked-createhtmldocument-adopt-expected.txt |  4 +++
+ ...attr-blocked-createhtmldocument-adopt.html | 32 +++++++++++++++++++
+ ...-attr-blocked-domparser-adopt-expected.txt |  4 +++
+ ...tyle-src-attr-blocked-domparser-adopt.html | 31 ++++++++++++++++++
+ ...rc-attr-blocked-template-move-expected.txt |  4 +++
+ .../style-src-attr-blocked-template-move.html | 32 +++++++++++++++++++
+ Source/WebCore/dom/StyledElement.cpp          |  8 ++++-
+ Source/WebCore/dom/StyledElement.h            |  1 +
+ 8 files changed, 115 insertions(+), 1 deletion(-)
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-createhtmldocument-adopt-expected.txt
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-createhtmldocument-adopt.html
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-domparser-adopt-expected.txt
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-domparser-adopt.html
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-template-move-expected.txt
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-template-move.html
+
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-createhtmldocument-adopt-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-createhtmldocument-adopt-expected.txt
+new file mode 100644
+index 0000000000000..74354dd2b3637
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-createhtmldocument-adopt-expected.txt
+@@ -0,0 +1,4 @@
++
++PASS A security policy violation is reported for the adopted style attribute
++PASS The style attribute is not applied once the element is adopted into the document
++
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-createhtmldocument-adopt.html b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-createhtmldocument-adopt.html
+new file mode 100644
+index 0000000000000..632de23e70bea
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-createhtmldocument-adopt.html
+@@ -0,0 +1,32 @@
++<!DOCTYPE html>
++<html>
++
++<head>
++    <meta http-equiv="Content-Security-Policy" content="style-src-attr 'none'">
++    <title>A style attribute parsed in a createHTMLDocument() document is blocked after adoptNode</title>
++    <script src='/resources/testharness.js'></script>
++    <script src='/resources/testharnessreport.js'></script>
++</head>
++
++<body>
++    <div id='log'></div>
++    <script>
++        var t = async_test("A security policy violation is reported for the adopted style attribute");
++
++        window.addEventListener('securitypolicyviolation', t.step_func_done(function(e) {
++            assert_equals(e.violatedDirective, 'style-src-attr');
++            assert_equals(e.blockedURI, 'inline');
++        }));
++
++        var created = document.implementation.createHTMLDocument('');
++        created.body.innerHTML = '<div id="probe" style="background-color: green"></div>';
++        var probe = document.adoptNode(created.querySelector('#probe'));
++        document.body.append(probe);
++
++        test(function() {
++            assert_equals(probe.style.length, 0);
++        }, "The style attribute is not applied once the element is adopted into the document");
++    </script>
++</body>
++
++</html>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-domparser-adopt-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-domparser-adopt-expected.txt
+new file mode 100644
+index 0000000000000..74354dd2b3637
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-domparser-adopt-expected.txt
+@@ -0,0 +1,4 @@
++
++PASS A security policy violation is reported for the adopted style attribute
++PASS The style attribute is not applied once the element is adopted into the document
++
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-domparser-adopt.html b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-domparser-adopt.html
+new file mode 100644
+index 0000000000000..9f21109e893c0
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-domparser-adopt.html
+@@ -0,0 +1,31 @@
++<!DOCTYPE html>
++<html>
++
++<head>
++    <meta http-equiv="Content-Security-Policy" content="style-src-attr 'none'">
++    <title>A style attribute parsed in a DOMParser result is blocked after adoptNode</title>
++    <script src='/resources/testharness.js'></script>
++    <script src='/resources/testharnessreport.js'></script>
++</head>
++
++<body>
++    <div id='log'></div>
++    <script>
++        var t = async_test("A security policy violation is reported for the adopted style attribute");
++
++        window.addEventListener('securitypolicyviolation', t.step_func_done(function(e) {
++            assert_equals(e.violatedDirective, 'style-src-attr');
++            assert_equals(e.blockedURI, 'inline');
++        }));
++
++        var parsed = new DOMParser().parseFromString('<div id="probe" style="background-color: green"></div>', 'text/html');
++        var probe = document.adoptNode(parsed.querySelector('#probe'));
++        document.body.append(probe);
++
++        test(function() {
++            assert_equals(probe.style.length, 0);
++        }, "The style attribute is not applied once the element is adopted into the document");
++    </script>
++</body>
++
++</html>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-template-move-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-template-move-expected.txt
+new file mode 100644
+index 0000000000000..c95d632b0d9a9
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-template-move-expected.txt
+@@ -0,0 +1,4 @@
++
++PASS A security policy violation is reported for the moved style attribute
++PASS The style attribute is not applied once the element is moved out of the template
++
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-template-move.html b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-template-move.html
+new file mode 100644
+index 0000000000000..2f0b25f0b247b
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/style-src/style-src-attr-blocked-template-move.html
+@@ -0,0 +1,32 @@
++<!DOCTYPE html>
++<html>
++
++<head>
++    <meta http-equiv="Content-Security-Policy" content="style-src-attr 'none'">
++    <title>A style attribute parsed in template content is blocked after moving out of the template</title>
++    <script src='/resources/testharness.js'></script>
++    <script src='/resources/testharnessreport.js'></script>
++</head>
++
++<body>
++    <div id='log'></div>
++    <script>
++        var t = async_test("A security policy violation is reported for the moved style attribute");
++
++        window.addEventListener('securitypolicyviolation', t.step_func_done(function(e) {
++            assert_equals(e.violatedDirective, 'style-src-attr');
++            assert_equals(e.blockedURI, 'inline');
++        }));
++
++        var template = document.createElement('template');
++        template.innerHTML = '<div id="probe" style="background-color: green"></div>';
++        var probe = template.content.querySelector('#probe');
++        document.body.append(probe);
++
++        test(function() {
++            assert_equals(probe.style.length, 0);
++        }, "The style attribute is not applied once the element is moved out of the template");
++    </script>
++</body>
++
++</html>
+diff --git a/Source/WebCore/dom/StyledElement.cpp b/Source/WebCore/dom/StyledElement.cpp
+index 428c96b468c2b..41564108eac52 100644
+--- a/Source/WebCore/dom/StyledElement.cpp
++++ b/Source/WebCore/dom/StyledElement.cpp
+@@ -151,6 +151,12 @@ void StyledElement::setInlineStyleFromString(const AtomString& newStyleString)
+         document().setHasElementUsingStyleBasedEditability();
+ }
+ 
++bool StyledElement::isStyleAttributeAllowedByContentSecurityPolicy(const AtomString& styleString, OrdinalNumber startLineNumber)
++{
++    Ref policyDocument = document().contextDocument();
++    return protect(policyDocument->contentSecurityPolicy())->allowInlineStyle(policyDocument->url().string(), startLineNumber, styleString.string(), CheckUnsafeHashes::Yes, *this, nonce(), isInUserAgentShadowTree());
++}
++
+ void StyledElement::styleAttributeChanged(const AtomString& newStyleString, AttributeModificationReason reason)
+ {
+     Ref document = this->document();
+@@ -160,7 +166,7 @@ void StyledElement::styleAttributeChanged(const AtomString& newStyleString, Attr
+ 
+     if (newStyleString.isNull())
+         ensureMutableInlineStyle()->clear();
+-    else if (reason == AttributeModificationReason::ByCloning || protect(document->contentSecurityPolicy())->allowInlineStyle(document->url().string(), startLineNumber, newStyleString.string(), CheckUnsafeHashes::Yes, *this, nonce(), isInUserAgentShadowTree()))
++    else if (reason == AttributeModificationReason::ByCloning || isStyleAttributeAllowedByContentSecurityPolicy(newStyleString, startLineNumber))
+         setInlineStyleFromString(newStyleString);
+ 
+     elementData()->setStyleAttributeIsDirty(false);
+diff --git a/Source/WebCore/dom/StyledElement.h b/Source/WebCore/dom/StyledElement.h
+index 381eb0a5901ca..1eef64b4cbb31 100644
+--- a/Source/WebCore/dom/StyledElement.h
++++ b/Source/WebCore/dom/StyledElement.h
+@@ -100,6 +100,7 @@ class StyledElement : public Element {
+     void styleAttributeChanged(const AtomString& newStyleString, AttributeModificationReason);
+     void synchronizeStyleAttributeInternalImpl();
+     void synchronizeStyleAttributeForSelectorInvalidation();
++    bool isStyleAttributeAllowedByContentSecurityPolicy(const AtomString& styleString, OrdinalNumber startLineNumber);
+ 
+     void inlineStyleChanged();
+     CSSStyleProperties* inlineStyleCSSOMWrapper();

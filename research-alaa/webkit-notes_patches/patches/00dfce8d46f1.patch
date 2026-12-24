@@ -1,0 +1,103 @@
+From 00dfce8d46f199d0910453858568708c70738ab7 Mon Sep 17 00:00:00 2001
+From: Claudio Saavedra <csaavedra@igalia.com>
+Date: Thu, 19 Nov 2026 12:58:36 -0800
+Subject: [PATCH] [Soup] Set a first party for requests whose first party for
+ cookies is not HTTP https://bugs.webkit.org/show_bug.cgi?id=332378
+
+Reviewed by Carlos Garcia Campos.
+
+326445@main stopped cookie use for requests whose firstPartyForCookies has
+no domain, leaving the libsoup implementation to do. createSoupMessage()
+only set a first party on the SoupMessage when firstPartyForCookies was an
+HTTP URL, so the cookie jar handled every other request as having no first
+party at all.
+
+A blob: first party now uses the URL of its origin, and any other non-HTTP
+first party is passed as a URI without a host, which libsoup treats as a
+third party.
+
+Tests: http/tests/security/cookies-from-empty-origin-and-detached-opener-fetch.html
+       http/tests/security/cookies-from-empty-origin-and-detached-opener-redirect.html
+       http/tests/security/cookies-from-empty-origin-and-detached-opener-syncxhr.html
+       http/tests/security/cookies-from-empty-origin-and-detached-opener-websocket-with-blocked-third-party-cookies.html
+       http/tests/security/cookies-from-empty-origin-and-detached-opener-websocket.html
+       http/tests/security/redirect-to-allow-cookies-request.html
+
+* LayoutTests/platform/glib/TestExpectations:
+* Source/WebCore/platform/network/soup/ResourceRequestSoup.cpp:
+(WebCore::soupFirstPartyForCookies):
+(WebCore::ResourceRequest::createSoupMessage const):
+
+Canonical link: https://commits.webkit.org/327346@main
+---
+ LayoutTests/platform/glib/TestExpectations    |  6 -----
+ .../network/soup/ResourceRequestSoup.cpp      | 24 +++++++++++++++----
+ 2 files changed, 20 insertions(+), 10 deletions(-)
+
+diff --git a/LayoutTests/platform/glib/TestExpectations b/LayoutTests/platform/glib/TestExpectations
+index 342380e7ade7d..727bd5cd69d2f 100644
+--- a/LayoutTests/platform/glib/TestExpectations
++++ b/LayoutTests/platform/glib/TestExpectations
+@@ -1343,13 +1343,7 @@ http/tests/cookies/same-site/fetch-in-cross-origin-service-worker.html [ Failure
+ http/tests/cookies/same-site/popup-cross-site-post.html [ Failure ]
+ 
+ # Cookie blocking for an empty firstPartyForCookies domain is only implemented for Cocoa.
+-webkit.org/b/331011 http/tests/security/cookies-from-empty-origin-and-detached-opener-fetch.html [ Failure ]
+-webkit.org/b/331011 http/tests/security/cookies-from-empty-origin-and-detached-opener-redirect.html [ Failure ]
+-webkit.org/b/331011 http/tests/security/cookies-from-empty-origin-and-detached-opener-syncxhr.html [ Failure ]
+-webkit.org/b/331011 http/tests/security/cookies-from-empty-origin-and-detached-opener-websocket-with-blocked-third-party-cookies.html [ Failure ]
+-webkit.org/b/331011 http/tests/security/cookies-from-empty-origin-and-detached-opener-websocket.html [ Failure ]
+ webkit.org/b/331011 http/tests/security/ipc-cookie-access-from-file-url.html [ Failure ]
+-webkit.org/b/331011 http/tests/security/redirect-to-allow-cookies-request.html [ Failure ]
+ 
+ #////////////////////////////////////////////////////////////////////////////////////////
+ # End of Cookie-related bugs
+diff --git a/Source/WebCore/platform/network/soup/ResourceRequestSoup.cpp b/Source/WebCore/platform/network/soup/ResourceRequestSoup.cpp
+index 41c26aae596e6..65473fe476b7d 100644
+--- a/Source/WebCore/platform/network/soup/ResourceRequestSoup.cpp
++++ b/Source/WebCore/platform/network/soup/ResourceRequestSoup.cpp
+@@ -24,6 +24,7 @@
+ 
+ #include "BlobData.h"
+ #include "BlobRegistryImpl.h"
++#include "BlobURL.h"
+ #include "GUniquePtrSoup.h"
+ #include "HTTPParsers.h"
+ #include "MIMETypeRegistry.h"
+@@ -55,6 +56,23 @@ static inline SoupMessagePriority toSoupMessagePriority(ResourceLoadPriority pri
+     RELEASE_ASSERT_NOT_REACHED();
+ }
+ 
++static GRefPtr<GUri> soupFirstPartyForCookies(const URL& firstPartyForCookies)
++{
++    if (firstPartyForCookies.isEmpty())
++        return nullptr;
++
++    if (firstPartyForCookies.protocolIsInHTTPFamily())
++        return urlToSoupURI(firstPartyForCookies);
++
++    if (firstPartyForCookies.protocolIsBlob()) {
++        auto originURL = BlobURL::getOriginURL(firstPartyForCookies);
++        if (originURL.protocolIsInHTTPFamily())
++            return urlToSoupURI(originURL);
++    }
++
++    return adoptGRef(g_uri_build(G_URI_FLAGS_NONE, firstPartyForCookies.protocol().utf8().legacyCStringPointer(), nullptr, nullptr, -1, "", nullptr, nullptr));
++}
++
+ GRefPtr<SoupMessage> ResourceRequest::createSoupMessage(BlobRegistryImpl& blobRegistry) const
+ {
+     auto uri = createSoupURI();
+@@ -71,10 +89,8 @@ GRefPtr<SoupMessage> ResourceRequest::createSoupMessage(BlobRegistryImpl& blobRe
+ 
+     updateSoupMessageHeaders(soup_message_get_request_headers(soupMessage.get()));
+ 
+-    if (firstPartyForCookies().protocolIsInHTTPFamily()) {
+-        if (auto firstParty = urlToSoupURI(firstPartyForCookies()))
+-            soup_message_set_first_party(soupMessage.get(), firstParty.get());
+-    }
++    if (GRefPtr firstParty = soupFirstPartyForCookies(firstPartyForCookies()))
++        soup_message_set_first_party(soupMessage.get(), firstParty.get());
+ 
+     if (!isSameSiteUnspecified()) {
+         if (isSameSite()) {

@@ -1,0 +1,1809 @@
+From f99475025a289b84bf3f95ba2fb947fef1ca963c Mon Sep 17 00:00:00 2001
+From: Ronan Turner <ronan_turner@apple.com>
+Date: Wed, 9 Dec 2026 14:39:51 -0800
+Subject: [PATCH] Support temporary overrides to Web Preferences
+ https://bugs.webkit.org/show_bug.cgi?id=329414 rdar://191296193
+
+Reviewed by Basuke Suzuki.
+
+This change makes it possible to temporarily override Web Preferences,
+retaining the original set values and defaults to be restored when a
+change is reverted.
+
+A new GlobalPreferenceOverridesController singleton is introduced which
+is responsible for passing along the new overrides to WebPreferences.
+
+WebPreferences now maintains a record of all active WebPreferences
+instances, which is then used to propagate preference changes to all
+underlying WebPreferences instances.
+
+WebPreferencesStore now has to maintain a new map, m_overridenValues, as
+these preferences will take effect over even the standard values, which
+need to be kept to be restored when the overrides are removed.
+
+Overrides delivered by the network process are only accepted from a
+network process that was launched with Security Overrides enabled.
+
+While a preference is overridden, a client set to it is recorded but has
+no effect until the override is withdrawn, so WebPreferencesStore logs
+when that happens.
+
+Security Overrides is an explicit opt-in for each preference. Such a
+preference must define "securityOverridableValues: [ ... ]" in
+UnifiedWebPreferences.yaml. The values here indicate the exact values
+that are allowed to be set, forming an allow list of overridable values.
+
+ForceEnhancedSecurity is the only preference that opts in for now. Later
+changes will review the other preferences.
+
+GlobalPreferenceOverridesController refuses an override of any preference
+that is not in the generated list, and similarly refuses an override to
+any value that is not in the specified list. An error is logged for any
+attempts to do otherwise.
+
+Tests cover overrides reaching the page, overrides outranking the client,
+refusal of values that do not parse, and the overridable vs.
+non-overridable preferences and the values specified.
+
+Test: Tools/TestWebKitAPI/Tests/WebKit/WKWebView/WKPreferences.mm
+
+* Source/WTF/Scripts/GeneratePreferences.rb:
+* Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml:
+* Source/WebKit/NetworkProcess/NetworkProcess.cpp:
+(WebKit::NetworkProcess::initializeNetworkProcess):
+(WebKit::NetworkProcess::setSecurityOverridesForTesting):
+* Source/WebKit/NetworkProcess/NetworkProcess.h:
+* Source/WebKit/NetworkProcess/NetworkProcess.messages.in:
+* Source/WebKit/NetworkProcess/NetworkProcessCreationParameters.h:
+* Source/WebKit/NetworkProcess/NetworkProcessCreationParameters.serialization.in:
+* Source/WebKit/NetworkProcess/cocoa/SecurityOverridesObserver.h: Added.
+(WebKit::SecurityOverridesObserver::WTF_GUARDED_BY_CAPABILITY):
+* Source/WebKit/NetworkProcess/cocoa/SecurityOverridesObserver.mm: Added.
+(-[WKSecurityOverridesManagerObserver initWithObserver:]):
+(-[WKSecurityOverridesManagerObserver securityOverridesDidChange]):
+(WebKit::SecurityOverridesObserver::SecurityOverridesObserver):
+(WebKit::SecurityOverridesObserver::~SecurityOverridesObserver):
+(WebKit::SecurityOverridesObserver::fetch):
+(WebKit::SecurityOverridesObserver::setOverridesForTesting):
+(WebKit::SecurityOverridesObserver::didFetch):
+(WebKit::SecurityOverridesObserver::didFailToFetch):
+* Source/WebKit/NetworkProcess/mac/com.apple.WebKit.NetworkProcess.sb.in:
+* Source/WebKit/Resources/SandboxProfiles/ios/com.apple.WebKit.Networking.Development.sb.in:
+* Source/WebKit/Resources/SandboxProfiles/ios/com.apple.WebKit.Networking.sb.in:
+* Source/WebKit/Scripts/PreferencesTemplates/WebPreferencesDefinitions.h.erb:
+* Source/WebKit/Shared/WebPreferencesStore.cpp:
+(WebKit::resolvedValueForKey):
+(WebKit::WebPreferencesStore::setStringValueForKey):
+(WebKit::WebPreferencesStore::getStringValueForKey const):
+(WebKit::WebPreferencesStore::setBoolValueForKey):
+(WebKit::WebPreferencesStore::getBoolValueForKey const):
+(WebKit::WebPreferencesStore::setUInt32ValueForKey):
+(WebKit::WebPreferencesStore::getUInt32ValueForKey const):
+(WebKit::WebPreferencesStore::setDoubleValueForKey):
+(WebKit::WebPreferencesStore::getDoubleValueForKey const):
+(WebKit::WebPreferencesStore::setOverriddenValues):
+(WebKit::WebPreferencesStore::reportSetIfMasked):
+(WebKit::WebPreferencesStore::logNonDefaultValues const):
+* Source/WebKit/Shared/WebPreferencesStore.h:
+(WebKit::WebPreferencesStore::isolatedCopy const):
+(WebKit::WebPreferencesStore::isolatedCopy):
+* Source/WebKit/Shared/WebPreferencesStore.serialization.in:
+* Source/WebKit/Sources.txt:
+* Source/WebKit/SourcesCocoa.txt:
+* Source/WebKit/UIProcess/API/Cocoa/WKPreferences.mm:
+(+[WKPreferences _setGlobalPreferenceOverridesForTesting:]):
+* Source/WebKit/UIProcess/API/Cocoa/WKPreferencesPrivate.h:
+* Source/WebKit/UIProcess/API/Cocoa/WKWebsiteDataStore.mm:
+(-[WKWebsiteDataStore _setSecurityOverridesInNetworkProcessForTesting:completionHandler:]):
+* Source/WebKit/UIProcess/API/Cocoa/WKWebsiteDataStorePrivate.h:
+* Source/WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm:
+(WebKit::WebProcessPool::platformInitializeNetworkProcess):
+* Source/WebKit/UIProcess/GlobalPreferenceOverridesController.cpp: Added.
+(WebKit::GlobalPreferenceOverridesController::singleton):
+(WebKit::GlobalPreferenceOverridesController::GlobalPreferenceOverridesController):
+(WebKit::securityOverridableValues):
+(WebKit::GlobalPreferenceOverridesController::isOverridable):
+(WebKit::GlobalPreferenceOverridesController::isOverridableTo):
+(WebKit::GlobalPreferenceOverridesController::parseOverride):
+(WebKit::GlobalPreferenceOverridesController::setOverrides):
+(WebKit::GlobalPreferenceOverridesController::scheduleOverrides):
+(WebKit::GlobalPreferenceOverridesController::applyPendingOverrides):
+* Source/WebKit/UIProcess/GlobalPreferenceOverridesController.h: Added.
+* Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp:
+(WebKit::NetworkProcessProxy::sendCreationParametersToNewProcess):
+(WebKit::NetworkProcessProxy::setSecurityOverridesForTesting):
+(WebKit::NetworkProcessProxy::setSecurityOverrides):
+* Source/WebKit/UIProcess/Network/NetworkProcessProxy.h:
+* Source/WebKit/UIProcess/Network/NetworkProcessProxy.messages.in:
+* Source/WebKit/UIProcess/WebPageProxy.cpp:
+* Source/WebKit/UIProcess/WebPreferences.cpp:
+(WebKit::WebPreferences::allPreferences):
+(WebKit::WebPreferences::WebPreferences):
+(WebKit::WebPreferences::~WebPreferences):
+(WebKit::WebPreferences::applyGlobalOverrides):
+(WebKit::WebPreferences::applyGlobalOverridesAndUpdate):
+(WebKit::WebPreferences::globalOverridesDidChange):
+* Source/WebKit/UIProcess/WebPreferences.h:
+* Source/WebKit/WebKit.xcodeproj/project.pbxproj:
+* Tools/TestWebKitAPI/Tests/WebKit/WKWebView/WKPreferences.mm:
+(GlobalPreferenceOverridesOfAnOverridablePreference)):
+(GlobalPreferenceOverridesOutrankTheClient)):
+(GlobalPreferenceOverridesRefuseWhatDoesNotParse)):
+(GlobalPreferenceOverridesRefusePreferencesThatAreNotSecurityOverridable)):
+(GlobalPreferenceOverridesThatAreNotSecurityOverridableDoNotReachThePage)):
+(SecurityOverridesFromTheNetworkProcessReachWebPreferences)):
+
+Canonical link: https://commits.webkit.org/329435@main
+---
+ Source/WTF/Scripts/GeneratePreferences.rb     |  40 +++-
+ .../Preferences/UnifiedWebPreferences.yaml    |  20 ++
+ .../WebKit/NetworkProcess/NetworkProcess.cpp  |  32 +++
+ Source/WebKit/NetworkProcess/NetworkProcess.h |   9 +
+ .../NetworkProcess/NetworkProcess.messages.in |   3 +
+ .../NetworkProcessCreationParameters.h        |   3 +
+ ...ProcessCreationParameters.serialization.in |   3 +
+ .../cocoa/SecurityOverridesObserver.h         |  86 +++++++
+ .../cocoa/SecurityOverridesObserver.mm        | 212 ++++++++++++++++++
+ .../mac/com.apple.WebKit.NetworkProcess.sb.in |   6 +
+ ....apple.WebKit.Networking.Development.sb.in |   6 +
+ .../ios/com.apple.WebKit.Networking.sb.in     |   6 +
+ .../WebPreferencesDefinitions.h.erb           |   7 +
+ Source/WebKit/Shared/WebPreferencesStore.cpp  |  58 ++++-
+ Source/WebKit/Shared/WebPreferencesStore.h    |  12 +-
+ .../WebPreferencesStore.serialization.in      |   2 +
+ Source/WebKit/Sources.txt                     |   1 +
+ Source/WebKit/SourcesCocoa.txt                |   1 +
+ .../UIProcess/API/Cocoa/WKPreferences.mm      |  13 ++
+ .../API/Cocoa/WKPreferencesPrivate.h          |   2 +
+ .../UIProcess/API/Cocoa/WKWebsiteDataStore.mm |  18 ++
+ .../API/Cocoa/WKWebsiteDataStorePrivate.h     |   2 +
+ .../UIProcess/Cocoa/WebProcessPoolCocoa.mm    |   4 +
+ .../GlobalPreferenceOverridesController.cpp   | 172 ++++++++++++++
+ .../GlobalPreferenceOverridesController.h     |  70 ++++++
+ .../UIProcess/Network/NetworkProcessProxy.cpp |  21 ++
+ .../UIProcess/Network/NetworkProcessProxy.h   |  11 +
+ .../Network/NetworkProcessProxy.messages.in   |   4 +
+ Source/WebKit/UIProcess/WebPreferences.cpp    |  37 ++-
+ Source/WebKit/UIProcess/WebPreferences.h      |  10 +-
+ .../WebKit/WebKit.xcodeproj/project.pbxproj   |   8 +
+ .../Tests/WebKit/WKWebView/WKPreferences.mm   | 191 ++++++++++++++++
+ 32 files changed, 1059 insertions(+), 11 deletions(-)
+ create mode 100644 Source/WebKit/NetworkProcess/cocoa/SecurityOverridesObserver.h
+ create mode 100644 Source/WebKit/NetworkProcess/cocoa/SecurityOverridesObserver.mm
+ create mode 100644 Source/WebKit/UIProcess/GlobalPreferenceOverridesController.cpp
+ create mode 100644 Source/WebKit/UIProcess/GlobalPreferenceOverridesController.h
+
+diff --git a/Source/WTF/Scripts/GeneratePreferences.rb b/Source/WTF/Scripts/GeneratePreferences.rb
+index c7004ef37076e..6ee649a0255a7 100755
+--- a/Source/WTF/Scripts/GeneratePreferences.rb
++++ b/Source/WTF/Scripts/GeneratePreferences.rb
+@@ -68,8 +68,8 @@ def frontendsFor(opts)
+   category comment condition defaultValue defaultsOverridable disableInLockdownMode
+   excludeFrom getter hidden humanReadableDescription humanReadableName
+   inspectorOverride jscOptionName mediaPlaybackRelated refinedType richJavaScript
+-  sharedPreferenceForWebProcess status type webKitLegacyBinding webKitLegacyExposed
+-  webKitLegacyPreferenceKey webcoreDeprecatedGlobalSettings
++  securityOverridableValues sharedPreferenceForWebProcess status type webKitLegacyBinding
++  webKitLegacyExposed webKitLegacyPreferenceKey webcoreDeprecatedGlobalSettings
+   webcoreExcludeFromInternalSettings webcoreGetter webcoreImplementation webcoreName
+   webcoreOnChange
+ }
+@@ -100,6 +100,22 @@ def validate(path, parsed)
+     (opts.keys - KEYS).each { |key| reject.call name, "\"#{key}\" is not a known key." }
+     reject.call name, "\"webcoreDeprecatedGlobalSettings\" is only ever true, so leave it out instead." if opts.key?("webcoreDeprecatedGlobalSettings") && opts["webcoreDeprecatedGlobalSettings"] != true
+ 
++    if opts.key?("securityOverridableValues")
++      allowed = opts["securityOverridableValues"]
++      valid = case opts["type"]
++        when "bool" then ->(v) { [true, false].include?(v) }
++        when "uint32_t" then ->(v) { v.is_a?(Integer) && v >= 0 && v <= 0xFFFFFFFF }
++        when "double" then ->(v) { v.is_a?(Numeric) }
++        when "String" then ->(v) { v.is_a?(String) }
++        else nil
++      end
++      if valid.nil?
++        reject.call name, "\"securityOverridableValues\" is not supported for type #{opts["type"]}."
++      elsif !allowed.is_a?(Array) || allowed.empty? || !allowed.all?(&valid) || allowed.uniq.size != allowed.size
++        reject.call name, "\"securityOverridableValues\" must be a non-empty list of distinct #{opts["type"]} values."
++      end
++    end
++
+     excluded = opts["excludeFrom"]
+     if excluded
+       if !excluded.is_a?(Array) || excluded.empty? || !(excluded - FRONTENDS).empty?
+@@ -188,6 +204,7 @@ class Preference
+   attr_accessor :status
+   attr_accessor :category
+   attr_accessor :defaultsOverridable
++  attr_accessor :securityOverridableValues
+   attr_accessor :humanReadableName
+   attr_accessor :humanReadableDescription
+   attr_accessor :webcoreDeprecatedGlobalSettings
+@@ -209,6 +226,7 @@ def initialize(name, opts, frontend)
+     @status = opts["status"]
+     @category = opts["category"] || "none"
+     @defaultsOverridable = opts["defaultsOverridable"] || false
++    @securityOverridableValues = opts["securityOverridableValues"]
+     @humanReadableName = (opts["humanReadableName"] || "")
+     if not humanReadableName.start_with? "WebKitAdditions"
+         @humanReadableName = '"' + humanReadableName + '"'
+@@ -340,6 +358,24 @@ def defaultsOverridable?
+     @defaultsOverridable
+   end
+ 
++  # The SecurityOverrides mechanism may only override this preference, and only
++  # to one of these values. Absent unless a preference opts in.
++  def securityOverridable?
++    !@securityOverridableValues.nil?
++  end
++
++  # The allowed values as C++ expressions of the preference's type.
++  def securityOverridableValuesCpp
++    @securityOverridableValues.map do |v|
++      case @type
++      when "String" then "String(#{v.to_s.inspect}_s)"
++      when "uint32_t" then "uint32_t(#{v})"
++      when "double" then "double(#{v.to_f})"
++      else v.to_s
++      end
++    end.join(", ")
++  end
++
+   # FIXME: These names correspond to the "experimental features" and "internal
+   # debug features" designations used before the feature status taxonomy was
+   # introduced. They should be renamed to better reflect their semantic meanings.
+diff --git a/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml b/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml
+index b99562bb229a5..c04ae606fd201 100644
+--- a/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml
++++ b/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml
+@@ -66,6 +66,13 @@
+ #  defaults may override a default value at runtime, using the preference
+ #  name prefixed with "WebKitDebug".
+ #
++# == Security Overridable ==
++#  Whether this preference may be overridden from a remotely updatable source,
++#  and to what. "securityOverridableValues" lists the only values an override
++#  may set, e.g. "securityOverridableValues: [ true ]". A preference without it
++#  cannot be overridden, and an override to any other value is ignored. This is
++#  opt-in, and should only list values that harden rather than weaken security.
++#
+ # == Default Values ==
+ #  A preference is in WebKitLegacy, WebKit and WebCore unless "excludeFrom"
+ #  names the ones it is not in, in that order. That is about whether a frontend
+@@ -2695,6 +2702,7 @@ ForceEnhancedSecurity:
+   type: bool
+   status: internal
+   defaultsOverridable: true
++  securityOverridableValues: [ true ]
+   humanReadableName: "Force Enhanced Security Mode"
+   humanReadableDescription: "Force all navigations to use Enhanced Security"
+   webKitLegacyExposed: false
+@@ -5835,6 +5843,18 @@ SecureContextChecksEnabled:
+   humanReadableDescription: "Allow access to HTTPS-only Web APIs over HTTP"
+   defaultValue: true
+ 
++SecurityOverridesEnabled:
++  type: bool
++  status: internal
++  category: security
++  condition: HAVE(SECURITY_OVERRIDES)
++  defaultsOverridable: true
++  humanReadableName: "Security Overrides"
++  humanReadableDescription: "Applies preference overrides when available"
++  defaultValue:
++    "PLATFORM(COCOA)": true
++    default: false
++
+ SelectShowPickerEnabled:
+   type: bool
+   status: testable
+diff --git a/Source/WebKit/NetworkProcess/NetworkProcess.cpp b/Source/WebKit/NetworkProcess/NetworkProcess.cpp
+index 8e6d3a2229898..2bb403cf23af1 100644
+--- a/Source/WebKit/NetworkProcess/NetworkProcess.cpp
++++ b/Source/WebKit/NetworkProcess/NetworkProcess.cpp
+@@ -151,6 +151,10 @@
+ #include "EnhancedSecurityLinkUtilities.h"
+ #endif
+ 
++#if HAVE(SECURITY_OVERRIDES)
++#include "SecurityOverridesObserver.h"
++#endif
++
+ namespace WebKit {
+ using namespace WebCore;
+ 
+@@ -509,6 +513,23 @@ void NetworkProcess::initializeNetworkProcess(NetworkProcessCreationParameters&&
+     if (parameters.defaultRequestTimeoutInterval)
+         setDefaultRequestTimeoutInterval(*parameters.defaultRequestTimeoutInterval);
+ 
++#if HAVE(SECURITY_OVERRIDES)
++    if (parameters.enableSecurityOverrides)
++        m_securityOverridesObserver = makeUnique<SecurityOverridesObserver>(*this);
++    else {
++        RELEASE_LOG(Process, "Setting sandbox state flag to block Security Overrides access");
++        if (auto auditTokenForSelf = WTF::auditTokenForSelf()) {
++            if (!sandbox_enable_state_flag("BlockSecurityOverrides", *auditTokenForSelf)) {
++                RELEASE_LOG_ERROR(Process, "Unable to set sandbox state flag to block Security Overrides");
++                CRASH_WITH_INFO();
++            }
++        } else {
++            RELEASE_LOG_ERROR(Process, "Unable to get audit token to block Security Overrides access");
++            CRASH_WITH_INFO();
++        }
++    }
++#endif
++
+     RELEASE_LOG(Process, "%p - NetworkProcess::initializeNetworkProcess: Presenting processPID=%d", this, legacyPresentingApplicationPID());
+ }
+ 
+@@ -612,6 +633,17 @@ void NetworkProcess::isSecurityFlagEnabledForTesting(const String& flagName, Com
+     completionHandler(securityFlags().isFlagEnabledNamedForTesting(flagName));
+ }
+ 
++#if HAVE(SECURITY_OVERRIDES) && defined(ENGINEERING_BUILD) && ENGINEERING_BUILD
++void NetworkProcess::setSecurityOverridesForTesting(std::optional<HashMap<String, String>>&& overrides, CompletionHandler<void()>&& completionHandler)
++{
++    assertIsMainRunLoop();
++
++    if (CheckedPtr observer = m_securityOverridesObserver)
++        observer->setOverridesForTesting(WTF::move(overrides));
++    completionHandler();
++}
++#endif
++
+ void NetworkProcess::addAllowedFirstPartyForCookies(WebCore::ProcessIdentifier processIdentifier, WebCore::Site&& firstPartyForCookies, LoadedWebArchive loadedWebArchive, CompletionHandler<void()>&& completionHandler)
+ {
+     // Record every site that has a real scheme. Site::isEmpty() is not the test to use here: it reports the
+diff --git a/Source/WebKit/NetworkProcess/NetworkProcess.h b/Source/WebKit/NetworkProcess/NetworkProcess.h
+index f1c84932a89d0..cbcd95220ea87 100644
+--- a/Source/WebKit/NetworkProcess/NetworkProcess.h
++++ b/Source/WebKit/NetworkProcess/NetworkProcess.h
+@@ -130,6 +130,9 @@ class NetworkStorageManager;
+ class ProcessAssertion;
+ class RTCDataChannelRemoteManagerProxy;
+ class SandboxExtensionHandle;
++#if HAVE(SECURITY_OVERRIDES)
++class SecurityOverridesObserver;
++#endif
+ class WebPageNetworkParameters;
+ enum class CallDownloadDidStart : bool;
+ enum class DidFilterKnownLinkDecoration : bool;
+@@ -581,6 +584,9 @@ class NetworkProcess final : public AuxiliaryProcess, private DownloadManager::C
+     void sharedPreferencesForWebProcessDidChange(WebCore::ProcessIdentifier, SharedPreferencesForWebProcess&&, CompletionHandler<void()>&&);
+     void securityFlagsDidChange(SecurityFlags::Storage&&);
+     void isSecurityFlagEnabledForTesting(const String&, CompletionHandler<void(std::optional<bool>)>&&);
++#if HAVE(SECURITY_OVERRIDES) && defined(ENGINEERING_BUILD) && ENGINEERING_BUILD
++    void setSecurityOverridesForTesting(std::optional<HashMap<String, String>>&&, CompletionHandler<void()>&&);
++#endif
+ 
+     void fetchWebsitesWithUserInteractions(PAL::SessionID, CompletionHandler<void(std::optional<HashMap<RegistrableDomain, WallTime>>&&)>&&);
+ 
+@@ -783,6 +789,9 @@ class NetworkProcess final : public AuxiliaryProcess, private DownloadManager::C
+ #if HAVE(ENHANCED_SECURITY_LINKS)
+     bool m_isEnhancedSecurityLinksEnabled { false };
+ #endif
++#if HAVE(SECURITY_OVERRIDES)
++    std::unique_ptr<SecurityOverridesObserver> m_securityOverridesObserver;
++#endif
+ 
+     struct DeleteWebsiteDataTask {
+         std::optional<PAL::SessionID> sessionID;
+diff --git a/Source/WebKit/NetworkProcess/NetworkProcess.messages.in b/Source/WebKit/NetworkProcess/NetworkProcess.messages.in
+index 360345e72bded..38e7a3432ccea 100644
+--- a/Source/WebKit/NetworkProcess/NetworkProcess.messages.in
++++ b/Source/WebKit/NetworkProcess/NetworkProcess.messages.in
+@@ -32,6 +32,9 @@ messages -> NetworkProcess : AuxiliaryProcess WantsAsyncDispatchMessage {
+     SharedPreferencesForWebProcessDidChange(WebCore::ProcessIdentifier processIdentifier, struct WebKit::SharedPreferencesForWebProcess sharedPreferencesForWebProcess) -> ()
+     SecurityFlagsDidChange(struct WebKit::SecurityFlags::Storage securityFlags)
+     IsSecurityFlagEnabledForTesting(String flagName) -> (std::optional<bool> enabled)
++#if HAVE(SECURITY_OVERRIDES) && defined(ENGINEERING_BUILD) && ENGINEERING_BUILD
++    SetSecurityOverridesForTesting(std::optional<HashMap<String, String>> overrides) -> ()
++#endif
+ 
+     AddAllowedFirstPartyForCookies(WebCore::ProcessIdentifier processIdentifier, WebCore::Site firstPartyForCookies, enum:bool WebKit::LoadedWebArchive loadedWebArchive) -> ()
+     AddAllowedWebPageProxyIdentifier(WebCore::ProcessIdentifier processIdentifier, WebKit::WebPageProxyIdentifier pageID) -> ()
+diff --git a/Source/WebKit/NetworkProcess/NetworkProcessCreationParameters.h b/Source/WebKit/NetworkProcess/NetworkProcessCreationParameters.h
+index eb9a03cc25fe2..349d7fc7e8a3d 100644
+--- a/Source/WebKit/NetworkProcess/NetworkProcessCreationParameters.h
++++ b/Source/WebKit/NetworkProcess/NetworkProcessCreationParameters.h
+@@ -88,6 +88,9 @@ struct NetworkProcessCreationParameters {
+ #endif
+ #if HAVE(ENHANCED_SECURITY_LINKS)
+     bool enableEnhancedSecurityLinks { false };
++#endif
++#if HAVE(SECURITY_OVERRIDES)
++    bool enableSecurityOverrides { false };
+ #endif
+     Vector<WebsiteDataStoreParameters> websiteDataStoreParameters;
+     HashMap<WebCore::ProcessIdentifier, Vector<String>> allowedFilePaths;
+diff --git a/Source/WebKit/NetworkProcess/NetworkProcessCreationParameters.serialization.in b/Source/WebKit/NetworkProcess/NetworkProcessCreationParameters.serialization.in
+index d1f48f3e2e9c4..db370db86af9f 100644
+--- a/Source/WebKit/NetworkProcess/NetworkProcessCreationParameters.serialization.in
++++ b/Source/WebKit/NetworkProcess/NetworkProcessCreationParameters.serialization.in
+@@ -66,6 +66,9 @@ header: <WebCore/OrganizationStorageAccessPromptQuirk.h>
+ #if HAVE(ENHANCED_SECURITY_LINKS)
+     bool enableEnhancedSecurityLinks
+ #endif
++#if HAVE(SECURITY_OVERRIDES)
++    bool enableSecurityOverrides
++#endif
+ 
+     Vector<WebKit::WebsiteDataStoreParameters> websiteDataStoreParameters
+     HashMap<WebCore::ProcessIdentifier, Vector<String>> allowedFilePaths;
+diff --git a/Source/WebKit/NetworkProcess/cocoa/SecurityOverridesObserver.h b/Source/WebKit/NetworkProcess/cocoa/SecurityOverridesObserver.h
+new file mode 100644
+index 0000000000000..dfa34e82518ed
+--- /dev/null
++++ b/Source/WebKit/NetworkProcess/cocoa/SecurityOverridesObserver.h
+@@ -0,0 +1,86 @@
++/*
++ * Copyright (C) 2026 Apple Inc. All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#if HAVE(SECURITY_OVERRIDES)
++
++#include <optional>
++#include <wtf/CheckedPtr.h>
++#include <wtf/CheckedRef.h>
++#include <wtf/HashMap.h>
++#include <wtf/MainThread.h>
++#include <wtf/RetainPtr.h>
++#include <wtf/RunLoop.h>
++#include <wtf/Seconds.h>
++#include <wtf/TZoneMalloc.h>
++#include <wtf/WeakPtr.h>
++#include <wtf/WorkQueue.h>
++#include <wtf/text/StringHash.h>
++#include <wtf/text/WTFString.h>
++
++OBJC_CLASS WKSecurityOverridesManagerObserver;
++
++namespace WebKit {
++
++class NetworkProcess;
++
++class SecurityOverridesObserver : public CanMakeWeakPtr<SecurityOverridesObserver>, public CanMakeCheckedPtr<SecurityOverridesObserver> {
++    WTF_MAKE_TZONE_ALLOCATED(SecurityOverridesObserver);
++    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(SecurityOverridesObserver);
++    WTF_MAKE_NONCOPYABLE(SecurityOverridesObserver);
++public:
++    explicit SecurityOverridesObserver(NetworkProcess&);
++    ~SecurityOverridesObserver();
++
++    void fetch() WTF_REQUIRES_CAPABILITY(mainRunLoop);
++#if defined(ENGINEERING_BUILD) && ENGINEERING_BUILD
++    void setOverridesForTesting(std::optional<HashMap<String, String>>&&) WTF_REQUIRES_CAPABILITY(mainRunLoop);
++#endif
++
++private:
++    void didFetch(uint64_t generation, HashMap<String, String>&&) WTF_REQUIRES_CAPABILITY(mainRunLoop);
++    void didFailToFetch(uint64_t generation) WTF_REQUIRES_CAPABILITY(mainRunLoop);
++
++    static constexpr unsigned maximumFetchRetries { 5 };
++    static constexpr Seconds initialFetchRetryDelay { 2_s };
++
++    const CheckedRef<NetworkProcess> m_networkProcess;
++    Ref<WorkQueue> m_queue;
++    RetainPtr<WKSecurityOverridesManagerObserver> m_managerObserver;
++
++    uint64_t m_generation WTF_GUARDED_BY_CAPABILITY(mainRunLoop) { 0 };
++
++    unsigned m_fetchRetries WTF_GUARDED_BY_CAPABILITY(mainRunLoop) { 0 };
++    RunLoop::Timer m_fetchRetryTimer;
++
++#if defined(ENGINEERING_BUILD) && ENGINEERING_BUILD
++    std::optional<HashMap<String, String>> m_overridesForTesting WTF_GUARDED_BY_CAPABILITY(mainRunLoop);
++#endif // ENGINEERING_BUILD
++};
++
++} // namespace WebKit
++
++#endif // HAVE(SECURITY_OVERRIDES)
+diff --git a/Source/WebKit/NetworkProcess/cocoa/SecurityOverridesObserver.mm b/Source/WebKit/NetworkProcess/cocoa/SecurityOverridesObserver.mm
+new file mode 100644
+index 0000000000000..ec679469f6deb
+--- /dev/null
++++ b/Source/WebKit/NetworkProcess/cocoa/SecurityOverridesObserver.mm
+@@ -0,0 +1,212 @@
++/*
++ * Copyright (C) 2026 Apple Inc. All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#import "config.h"
++#import "SecurityOverridesObserver.h"
++
++#if HAVE(SECURITY_OVERRIDES)
++
++#import "Logging.h"
++#import "NetworkProcess.h"
++#import "NetworkProcessProxyMessages.h"
++#import <SecurityOverrides/SecurityOverrides.h>
++#import <wtf/BlockPtr.h>
++#import <wtf/RunLoop.h>
++#import <wtf/SoftLinking.h>
++#import <wtf/TZoneMallocInlines.h>
++
++SOFT_LINK_PRIVATE_FRAMEWORK_OPTIONAL(SecurityOverrides)
++SOFT_LINK_CLASS_OPTIONAL(SecurityOverrides, SecurityOverridesManager)
++
++@interface WKSecurityOverridesManagerObserver : NSObject <SecurityOverridesManagerObserver>
++- (instancetype)initWithObserver:(WebKit::SecurityOverridesObserver&)observer;
++@end
++
++@implementation WKSecurityOverridesManagerObserver {
++    WeakPtr<WebKit::SecurityOverridesObserver> _observer;
++}
++
++- (instancetype)initWithObserver:(WebKit::SecurityOverridesObserver&)observer
++{
++    if (!(self = [super init]))
++        return nil;
++    _observer = observer;
++    return self;
++}
++
++- (void)securityOverridesDidChange
++{
++    // This is called on the manager's callback thread, and _observer may only be used on the main run loop.
++    RunLoop::mainSingleton().dispatch([protectedSelf = RetainPtr { self }] {
++        assertIsMainRunLoop();
++        if (CheckedPtr observer = protectedSelf->_observer)
++            observer->fetch();
++    });
++}
++
++@end
++
++namespace WebKit {
++
++WTF_MAKE_TZONE_ALLOCATED_IMPL(SecurityOverridesObserver);
++
++SecurityOverridesObserver::SecurityOverridesObserver(NetworkProcess& networkProcess)
++    : m_networkProcess(networkProcess)
++    , m_queue(WorkQueue::create("com.apple.WebKit.SecurityOverridesObserver"_s))
++    , m_fetchRetryTimer(RunLoop::mainSingleton(), "SecurityOverridesObserver::FetchRetryTimer"_s, this, &SecurityOverridesObserver::fetch)
++{
++    assertIsMainRunLoop();
++
++    m_managerObserver = adoptNS([[WKSecurityOverridesManagerObserver alloc] initWithObserver:*this]);
++    m_queue->dispatch([observer = m_managerObserver] {
++        if (!SecurityOverridesLibrary()) {
++            RELEASE_LOG_ERROR(Process, "SecurityOverridesObserver: SecurityOverrides is unavailable");
++            return;
++        }
++
++        RetainPtr manager = [getSecurityOverridesManagerClassSingleton() shared];
++        if ([manager respondsToSelector:@selector(addObserver:)])
++            [manager addObserver:observer.get()];
++        else
++            RELEASE_LOG_ERROR(Process, "SecurityOverridesObserver: cannot add an observer");
++    });
++
++    fetch();
++}
++
++SecurityOverridesObserver::~SecurityOverridesObserver()
++{
++    if (!m_managerObserver)
++        return;
++
++    m_queue->dispatch([observer = WTF::move(m_managerObserver)] {
++        RetainPtr manager = [getSecurityOverridesManagerClassSingleton() shared];
++        if ([manager respondsToSelector:@selector(removeObserver:)])
++            [manager removeObserver:observer.get()];
++    });
++}
++
++void SecurityOverridesObserver::fetch()
++{
++    assertIsMainRunLoop();
++
++    m_fetchRetryTimer.stop();
++
++    auto generation = ++m_generation;
++
++#if defined(ENGINEERING_BUILD) && ENGINEERING_BUILD
++    if (m_overridesForTesting) {
++        RELEASE_LOG(Process, "SecurityOverridesObserver: answering with the overrides set for testing (#%" PRIu64 ")", generation);
++        didFetch(generation, HashMap<String, String> { *m_overridesForTesting });
++        return;
++    }
++#endif
++
++    RELEASE_LOG(Process, "SecurityOverridesObserver: asking the store for overrides (#%" PRIu64 ")", generation);
++
++    m_queue->dispatch([weakThis = WeakPtr { *this }, generation] mutable {
++        if (!SecurityOverridesLibrary())
++            return;
++
++        RetainPtr manager = [getSecurityOverridesManagerClassSingleton() shared];
++        if (![manager respondsToSelector:@selector(overridesForCategory:completion:)]) {
++            RELEASE_LOG_ERROR(Process, "SecurityOverridesObserver: failed to ask for overrides");
++            return;
++        }
++
++        [manager overridesForCategory:@"WebKit" completion:makeBlockPtr([weakThis = WTF::move(weakThis), generation](NSDictionary<NSString *, NSString *> *overrides, NSError *error) mutable {
++            RunLoop::mainSingleton().dispatch([weakThis = WTF::move(weakThis), generation, overrides = RetainPtr { overrides }, error = RetainPtr { error }] {
++                assertIsMainRunLoop();
++                CheckedPtr checkedThis = weakThis;
++                if (!checkedThis)
++                    return;
++
++                if (!overrides) {
++                    RELEASE_LOG_ERROR(Process, "SecurityOverridesObserver: the store could not be asked (#%" PRIu64 "): %" PUBLIC_LOG_STRING, generation, error ? [error localizedDescription].UTF8String : "no error given");
++                    checkedThis->didFailToFetch(generation);
++                    return;
++                }
++
++                HashMap<String, String> result;
++                for (id key in overrides.get()) {
++                    id value = [overrides objectForKey:key];
++                    if (![key isKindOfClass:NSString.class] || ![value isKindOfClass:NSString.class]) {
++                        RELEASE_LOG_ERROR(Process, "SecurityOverridesObserver: ignoring an override that is not a string pair");
++                        continue;
++                    }
++                    result.set(String { (NSString *)key }, String { (NSString *)value });
++                }
++                checkedThis->didFetch(generation, WTF::move(result));
++            });
++        }).get()];
++    });
++}
++
++#if defined(ENGINEERING_BUILD) && ENGINEERING_BUILD
++void SecurityOverridesObserver::setOverridesForTesting(std::optional<HashMap<String, String>>&& overrides)
++{
++    assertIsMainRunLoop();
++
++    m_overridesForTesting = WTF::move(overrides);
++    fetch();
++}
++#endif // ENGINEERING_BUILD
++
++void SecurityOverridesObserver::didFetch(uint64_t generation, HashMap<String, String>&& overrides)
++{
++    assertIsMainRunLoop();
++
++    if (generation != m_generation) {
++        RELEASE_LOG(Process, "SecurityOverridesObserver: discarding a stale answer (#%" PRIu64 ", latest #%" PRIu64 ")", generation, m_generation);
++        return;
++    }
++
++    m_fetchRetries = 0;
++
++    RELEASE_LOG(Process, "SecurityOverridesObserver: forwarding %u override(s)", overrides.size());
++    protect(m_networkProcess->parentProcessConnection())->send(Messages::NetworkProcessProxy::SetSecurityOverrides(WTF::move(overrides)), 0);
++}
++
++void SecurityOverridesObserver::didFailToFetch(uint64_t generation)
++{
++    assertIsMainRunLoop();
++
++    if (generation != m_generation)
++        return;
++
++    if (m_fetchRetries >= maximumFetchRetries) {
++        RELEASE_LOG_ERROR(Process, "SecurityOverridesObserver: giving up fetching after %u retries; overrides will apply once the store next notifies us of a change", m_fetchRetries);
++        return;
++    }
++
++    auto delay = initialFetchRetryDelay * static_cast<double>(1u << m_fetchRetries);
++    ++m_fetchRetries;
++    RELEASE_LOG(Process, "SecurityOverridesObserver: retrying the fetch in %.0f seconds (retry %u of %u)", delay.seconds(), m_fetchRetries, maximumFetchRetries);
++    m_fetchRetryTimer.startOneShot(delay);
++}
++
++} // namespace WebKit
++
++#endif // HAVE(SECURITY_OVERRIDES)
+diff --git a/Source/WebKit/NetworkProcess/mac/com.apple.WebKit.NetworkProcess.sb.in b/Source/WebKit/NetworkProcess/mac/com.apple.WebKit.NetworkProcess.sb.in
+index 99f1155f62c23..bf46a1aa67ba5 100644
+--- a/Source/WebKit/NetworkProcess/mac/com.apple.WebKit.NetworkProcess.sb.in
++++ b/Source/WebKit/NetworkProcess/mac/com.apple.WebKit.NetworkProcess.sb.in
+@@ -893,3 +893,9 @@
+         (deny (with telemetry-backtrace) asr-parser-enter)
+         (allow (with telemetry-backtrace) asr-parser-enter
+            (asr-parser-name "com.apple.imageio.png"))))
++
++#if HAVE(SECURITY_OVERRIDES)
++(with-filter (require-not (state-flag "BlockSecurityOverrides"))
++    (allow mach-lookup
++        (global-name "com.apple.securityoverrides")))
++#endif
+diff --git a/Source/WebKit/Resources/SandboxProfiles/ios/com.apple.WebKit.Networking.Development.sb.in b/Source/WebKit/Resources/SandboxProfiles/ios/com.apple.WebKit.Networking.Development.sb.in
+index 1190660f59e80..8801141928746 100644
+--- a/Source/WebKit/Resources/SandboxProfiles/ios/com.apple.WebKit.Networking.Development.sb.in
++++ b/Source/WebKit/Resources/SandboxProfiles/ios/com.apple.WebKit.Networking.Development.sb.in
+@@ -188,4 +188,10 @@
+         (global-name "com.apple.imagent.EnhancedLinkSecurityStore")))
+ #endif
+ 
++#if HAVE(SECURITY_OVERRIDES)
++(with-filter (require-not (state-flag "BlockSecurityOverrides"))
++    (allow mach-lookup
++        (global-name "com.apple.securityoverrides")))
++#endif
++
+ #endif // !ENABLE(DEVELOPMENT_SANDBOX_FALLBACK)
+diff --git a/Source/WebKit/Resources/SandboxProfiles/ios/com.apple.WebKit.Networking.sb.in b/Source/WebKit/Resources/SandboxProfiles/ios/com.apple.WebKit.Networking.sb.in
+index 7d545311e1af9..61dd21627b730 100644
+--- a/Source/WebKit/Resources/SandboxProfiles/ios/com.apple.WebKit.Networking.sb.in
++++ b/Source/WebKit/Resources/SandboxProfiles/ios/com.apple.WebKit.Networking.sb.in
+@@ -334,3 +334,9 @@
+         (deny (with telemetry-backtrace) asr-parser-enter)
+         (allow (with telemetry-backtrace) asr-parser-enter
+            (asr-parser-name "com.apple.imageio.png"))))
++
++#if HAVE(SECURITY_OVERRIDES)
++(with-filter (require-not (state-flag "BlockSecurityOverrides"))
++    (allow mach-lookup
++        (global-name "com.apple.securityoverrides")))
++#endif
+diff --git a/Source/WebKit/Scripts/PreferencesTemplates/WebPreferencesDefinitions.h.erb b/Source/WebKit/Scripts/PreferencesTemplates/WebPreferencesDefinitions.h.erb
+index eac914a1c6535..dc7e34aebb243 100644
+--- a/Source/WebKit/Scripts/PreferencesTemplates/WebPreferencesDefinitions.h.erb
++++ b/Source/WebKit/Scripts/PreferencesTemplates/WebPreferencesDefinitions.h.erb
+@@ -82,3 +82,10 @@
+ <%- end -%>
+     \
+ 
++
++#define FOR_EACH_SECURITY_OVERRIDABLE_WEBKIT_PREFERENCE(macro) \
++<%- for @pref in @exposedPreferences.select(&:securityOverridable?) do -%>
++    macro(<%= @pref.name %>, <%= @pref.nameLower %>, <%= @pref.typeUpper %>, <%= @pref.type %>, DEFAULT_VALUE_FOR_<%= @pref.name %>, <%= @pref.humanReadableName %>, <%= @pref.humanReadableDescription %>, <%= @pref.securityOverridableValuesCpp %>) \
++<%- end -%>
++    \
++
+diff --git a/Source/WebKit/Shared/WebPreferencesStore.cpp b/Source/WebKit/Shared/WebPreferencesStore.cpp
+index a7a66385565b2..7e12bb3d4de32 100644
+--- a/Source/WebKit/Shared/WebPreferencesStore.cpp
++++ b/Source/WebKit/Shared/WebPreferencesStore.cpp
+@@ -70,6 +70,23 @@ NODELETE SUPPRESS_NODELETE static MappedType valueForKey(const WebPreferencesSto
+     return MappedType();
+ }
+ 
++template<typename MappedType>
++SUPPRESS_NODELETE static MappedType LEGACY_NODELETE resolvedValueForKey(const WebPreferencesStore::ValueMap& values, const WebPreferencesStore::ValueMap& overriddenDefaults, const WebPreferencesStore::ValueMap& overriddenValues, const String& key)
++{
++    auto overriddenIt = overriddenValues.find(key);
++    if (overriddenIt != overriddenValues.end()) {
++        if (std::holds_alternative<MappedType>(overriddenIt->value))
++            return std::get<MappedType>(overriddenIt->value);
++
++        // Overrides are parsed against the preference's type, so this means a writer stored the wrong type.
++        RELEASE_LOG_ERROR(Loading, "WebPreferencesStore: ignoring the override of %" PUBLIC_LOG_STRING " because it is not of the preference's type", makeUTF8CString(key));
++        ASSERT_NOT_REACHED();
++        return valueForKey<MappedType>(values, overriddenDefaults, key);
++    }
++
++    return valueForKey<MappedType>(values, overriddenDefaults, key);
++}
++
+ template<typename MappedType>
+ static bool setValueForKey(WebPreferencesStore::ValueMap& map, const WebPreferencesStore::ValueMap& overriddenDefaults, const String& key, const MappedType& value)
+ {
+@@ -83,16 +100,18 @@ static bool setValueForKey(WebPreferencesStore::ValueMap& map, const WebPreferen
+ 
+ bool WebPreferencesStore::setStringValueForKey(const String& key, const String& value)
+ {
++    reportSetIfMasked(key);
+     return setValueForKey<String>(m_values, m_overriddenDefaults, key, value);
+ }
+ 
+ String WebPreferencesStore::getStringValueForKey(const String& key) const
+ {
+-    return valueForKey<String>(m_values, m_overriddenDefaults, key);
++    return resolvedValueForKey<String>(m_values, m_overriddenDefaults, m_overriddenValues, key);
+ }
+ 
+ bool WebPreferencesStore::setBoolValueForKey(const String& key, bool value)
+ {
++    reportSetIfMasked(key);
+     return setValueForKey<bool>(m_values, m_overriddenDefaults, key, value);
+ }
+ 
+@@ -103,27 +122,29 @@ SUPPRESS_NODELETE bool WebPreferencesStore::getBoolValueForKey(const String& key
+     if (it != boolTestRunnerOverridesMap().end())
+         return it->value;
+ 
+-    return valueForKey<bool>(m_values, m_overriddenDefaults, key);
++    return resolvedValueForKey<bool>(m_values, m_overriddenDefaults, m_overriddenValues, key);
+ }
+ 
+ bool WebPreferencesStore::setUInt32ValueForKey(const String& key, uint32_t value) 
+ {
++    reportSetIfMasked(key);
+     return setValueForKey<uint32_t>(m_values, m_overriddenDefaults, key, value);
+ }
+ 
+ uint32_t WebPreferencesStore::getUInt32ValueForKey(const String& key) const
+ {
+-    return valueForKey<uint32_t>(m_values, m_overriddenDefaults, key);
++    return resolvedValueForKey<uint32_t>(m_values, m_overriddenDefaults, m_overriddenValues, key);
+ }
+ 
+ bool WebPreferencesStore::setDoubleValueForKey(const String& key, double value) 
+ {
++    reportSetIfMasked(key);
+     return setValueForKey<double>(m_values, m_overriddenDefaults, key, value);
+ }
+ 
+ double WebPreferencesStore::getDoubleValueForKey(const String& key) const
+ {
+-    return valueForKey<double>(m_values, m_overriddenDefaults, key);
++    return resolvedValueForKey<double>(m_values, m_overriddenDefaults, m_overriddenValues, key);
+ }
+ 
+ // Overridden Defaults
+@@ -148,6 +169,23 @@ void WebPreferencesStore::setOverrideDefaultsDoubleValueForKey(const String& key
+     m_overriddenDefaults.set(key, Value(value));
+ }
+ 
++void WebPreferencesStore::setOverriddenValues(ValueMap&& overrides)
++{
++    m_overriddenValues = WTF::move(overrides);
++    m_reportedMaskedKeys.clear();
++}
++
++void WebPreferencesStore::reportSetIfMasked(const String& key)
++{
++    if (!m_overriddenValues.contains(key))
++        return;
++
++    if (!m_reportedMaskedKeys.add(key).isNewEntry)
++        return;
++
++    RELEASE_LOG(Loading, "WebPreferencesStore: %" PUBLIC_LOG_STRING " was set while it is overridden; the overridden value applies until the override is withdrawn", makeUTF8CString(key));
++}
++
+ void WebPreferencesStore::deleteKey(const String& key)
+ {
+     m_values.remove(key);
+@@ -169,7 +207,7 @@ static void appendValueToStringBuilder(StringBuilder& builder, const WebPreferen
+ void WebPreferencesStore::logNonDefaultValues() const
+ {
+ #if !RELEASE_LOG_DISABLED
+-    if (m_values.isEmpty() && m_overriddenDefaults.isEmpty())
++    if (m_values.isEmpty() && m_overriddenDefaults.isEmpty() && m_overriddenValues.isEmpty())
+         return;
+ 
+     auto& defaultsMap = defaults();
+@@ -196,6 +234,16 @@ void WebPreferencesStore::logNonDefaultValues() const
+ 
+     if (!nonDefaultPrefs.isEmpty())
+         RELEASE_LOG(Loading, "WebPreferencesStore: non-default preferences: %" PUBLIC_LOG_STRING, makeUTF8CString(nonDefaultPrefs.toString()));
++
++    StringBuilder overrides;
++    for (auto& [key, value] : m_overriddenValues) {
++        if (!overrides.isEmpty())
++            overrides.append(", "_s);
++        overrides.append(key, '=');
++        appendValueToStringBuilder(overrides, value);
++    }
++    if (!overrides.isEmpty())
++        RELEASE_LOG(Loading, "WebPreferencesStore: overridden preferences (these take precedence over the above): %" PUBLIC_LOG_STRING, makeUTF8CString(overrides.toString()));
+ #endif
+ }
+ 
+diff --git a/Source/WebKit/Shared/WebPreferencesStore.h b/Source/WebKit/Shared/WebPreferencesStore.h
+index 41528b952d959..60ed99250fa12 100644
+--- a/Source/WebKit/Shared/WebPreferencesStore.h
++++ b/Source/WebKit/Shared/WebPreferencesStore.h
+@@ -29,6 +29,7 @@
+ #include "Encoder.h"
+ #include <wtf/CheckedRef.h>
+ #include <wtf/CrossThreadCopier.h>
++#include <wtf/HashSet.h>
+ #include <wtf/HashTraits.h>
+ #include <wtf/RobinHoodHashMap.h>
+ #include <wtf/text/StringHash.h>
+@@ -65,15 +66,22 @@ struct WebPreferencesStore {
+ 
+     void logNonDefaultValues() const;
+ 
++    void setOverriddenValues(ValueMap&&);
++    const ValueMap& overriddenValues() const LIFETIME_BOUND { return m_overriddenValues; }
++    void reportSetIfMasked(const String& key);
++
+     // For WebKitTestRunner usage.
+     static void overrideBoolValueForKey(const String& key, bool value);
+     static void removeTestRunnerOverrides();
+ 
+     ValueMap m_values { };
+     ValueMap m_overriddenDefaults { };
++    ValueMap m_overriddenValues { };
++
++    HashSet<String> m_reportedMaskedKeys { };
+ 
+-    WebPreferencesStore isolatedCopy() const & { return { crossThreadCopy(m_values), crossThreadCopy(m_overriddenDefaults) }; }
+-    WebPreferencesStore isolatedCopy() && { return { crossThreadCopy(WTF::move(m_values)), crossThreadCopy(WTF::move(m_overriddenDefaults)) }; }
++    WebPreferencesStore isolatedCopy() const & { return { crossThreadCopy(m_values), crossThreadCopy(m_overriddenDefaults), crossThreadCopy(m_overriddenValues) }; }
++    WebPreferencesStore isolatedCopy() && { return { crossThreadCopy(WTF::move(m_values)), crossThreadCopy(WTF::move(m_overriddenDefaults)), crossThreadCopy(WTF::move(m_overriddenValues)) }; }
+ 
+     static ValueMap& defaults();
+ };
+diff --git a/Source/WebKit/Shared/WebPreferencesStore.serialization.in b/Source/WebKit/Shared/WebPreferencesStore.serialization.in
+index 5e95f580cbc3d..74eb1953f0004 100644
+--- a/Source/WebKit/Shared/WebPreferencesStore.serialization.in
++++ b/Source/WebKit/Shared/WebPreferencesStore.serialization.in
+@@ -23,6 +23,8 @@
+ struct WebKit::WebPreferencesStore {
+     WebKit::WebPreferencesStore::ValueMap m_values;
+     WebKit::WebPreferencesStore::ValueMap m_overriddenDefaults;
++    WebKit::WebPreferencesStore::ValueMap m_overriddenValues;
++    [NotSerialized] HashSet<String> m_reportedMaskedKeys;
+ };
+ 
+ using WebKit::WebPreferencesStore::ValueMap = MemoryCompactRobinHoodHashMap<String, WebKit::WebPreferencesStore::Value>;
+diff --git a/Source/WebKit/Sources.txt b/Source/WebKit/Sources.txt
+index 2d17b4800a95c..9159d99c12a5a 100644
+--- a/Source/WebKit/Sources.txt
++++ b/Source/WebKit/Sources.txt
+@@ -354,6 +354,7 @@ UIProcess/FrameLoadState.cpp
+ UIProcess/FrameProcess.cpp
+ UIProcess/GeolocationPermissionRequestManagerProxy.cpp @cost:3
+ UIProcess/GeolocationPermissionRequestProxy.cpp
++UIProcess/GlobalPreferenceOverridesController.cpp
+ UIProcess/LegacyGlobalSettings.cpp
+ UIProcess/MediaKeySystemPermissionRequestManagerProxy.cpp @cost:4
+ UIProcess/MediaKeySystemPermissionRequestProxy.cpp
+diff --git a/Source/WebKit/SourcesCocoa.txt b/Source/WebKit/SourcesCocoa.txt
+index f6b5046d65fbe..55a5b9fe58e9e 100644
+--- a/Source/WebKit/SourcesCocoa.txt
++++ b/Source/WebKit/SourcesCocoa.txt
+@@ -33,6 +33,7 @@ NetworkProcess/cocoa/NetworkSessionCocoa.mm @nonARC
+ NetworkProcess/cocoa/NetworkStorageSessionCocoa.mm @nonARC
+ NetworkProcess/cocoa/NetworkTaskCocoa.mm @nonARC
+ NetworkProcess/cocoa/SecItemShim.mm @nonARC
++NetworkProcess/cocoa/SecurityOverridesObserver.mm @nonARC
+ NetworkProcess/cocoa/WKURLSessionTaskDelegate.mm @nonARC
+ 
+ NetworkProcess/webtransport/cocoa/NetworkTransportSessionCocoa.mm @nonARC
+diff --git a/Source/WebKit/UIProcess/API/Cocoa/WKPreferences.mm b/Source/WebKit/UIProcess/API/Cocoa/WKPreferences.mm
+index fc51b1b993e7b..1253cf522acf0 100644
+--- a/Source/WebKit/UIProcess/API/Cocoa/WKPreferences.mm
++++ b/Source/WebKit/UIProcess/API/Cocoa/WKPreferences.mm
+@@ -27,6 +27,7 @@
+ #import "WKPreferencesInternal.h"
+ 
+ #import "APIArray.h"
++#import "GlobalPreferenceOverridesController.h"
+ #import "Logging.h"
+ #import "WKNSArray.h"
+ #import "WKTextExtractionUtilities.h"
+@@ -662,6 +663,18 @@ - (void)_setApplePayCapabilityDisclosureAllowed:(BOOL)applePayCapabilityDisclosu
+ #endif
+ }
+ 
+++ (void)_setGlobalPreferenceOverridesForTesting:(NSDictionary<NSString *, NSString *> *)overrides
++{
++#if defined(ENGINEERING_BUILD) && ENGINEERING_BUILD
++    HashMap<String, String> delivered;
++    for (NSString *key in overrides)
++        delivered.set(key, overrides[key]);
++    WebKit::GlobalPreferenceOverridesController::singleton().setOverrides(delivered);
++#else
++    UNUSED_PARAM(overrides);
++#endif
++}
++
+ - (BOOL)_shouldSuppressKeyboardInputDuringProvisionalNavigation
+ {
+     return protect(*_preferences)->shouldSuppressTextInputFromEditingDuringProvisionalNavigation();
+diff --git a/Source/WebKit/UIProcess/API/Cocoa/WKPreferencesPrivate.h b/Source/WebKit/UIProcess/API/Cocoa/WKPreferencesPrivate.h
+index 1a41bf8659f0c..00d745c6dbbc1 100644
+--- a/Source/WebKit/UIProcess/API/Cocoa/WKPreferencesPrivate.h
++++ b/Source/WebKit/UIProcess/API/Cocoa/WKPreferencesPrivate.h
+@@ -160,6 +160,8 @@ typedef NS_ENUM(NSInteger, _WKNavigatorWebDriverActivePolicy) {
+ - (void)_disableRichJavaScriptFeatures;
+ - (void)_disableMediaPlaybackRelatedFeatures;
+ 
+++ (void)_setGlobalPreferenceOverridesForTesting:(NSDictionary<NSString *, NSString *> *)overrides WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
++
+ @property (nonatomic, setter=_setShouldEnableTextAutosizingBoost:) BOOL _shouldEnableTextAutosizingBoost WK_API_AVAILABLE(macos(10.14), ios(12.0));
+ 
+ @property (nonatomic, getter=_isSafeBrowsingEnabled, setter=_setSafeBrowsingEnabled:) BOOL _safeBrowsingEnabled WK_API_AVAILABLE(macos(10.14.4), ios(12.2));
+diff --git a/Source/WebKit/UIProcess/API/Cocoa/WKWebsiteDataStore.mm b/Source/WebKit/UIProcess/API/Cocoa/WKWebsiteDataStore.mm
+index 215e1797805f0..ae99f140a0969 100644
+--- a/Source/WebKit/UIProcess/API/Cocoa/WKWebsiteDataStore.mm
++++ b/Source/WebKit/UIProcess/API/Cocoa/WKWebsiteDataStore.mm
+@@ -1641,6 +1641,24 @@ + (NSNumber *)_isSecurityFlagEnabledInUIProcessForTesting:(NSString *)flagName
+     return nil;
+ }
+ 
++- (void)_setSecurityOverridesInNetworkProcessForTesting:(NSDictionary<NSString *, NSString *> *)overrides completionHandler:(void(^)(void))completionHandler
++{
++#if defined(ENGINEERING_BUILD) && ENGINEERING_BUILD && HAVE(SECURITY_OVERRIDES)
++    std::optional<HashMap<String, String>> delivered;
++    if (overrides) {
++        delivered.emplace();
++        for (NSString *key in overrides)
++            delivered->set(key, overrides[key]);
++    }
++    protect(protect(*_websiteDataStore)->networkProcess())->setSecurityOverridesForTesting(WTF::move(delivered), [completionHandlerCopy = makeBlockPtr(completionHandler)] {
++        completionHandlerCopy();
++    });
++#else
++    UNUSED_PARAM(overrides);
++    completionHandler();
++#endif
++}
++
+ + (void)_setWebPushActionHandler:(WKWebsiteDataStore *(^)(_WKWebPushAction *))handler
+ {
+ #if PLATFORM(IOS)
+diff --git a/Source/WebKit/UIProcess/API/Cocoa/WKWebsiteDataStorePrivate.h b/Source/WebKit/UIProcess/API/Cocoa/WKWebsiteDataStorePrivate.h
+index ea47b87b1e0a7..512ba85921a88 100644
+--- a/Source/WebKit/UIProcess/API/Cocoa/WKWebsiteDataStorePrivate.h
++++ b/Source/WebKit/UIProcess/API/Cocoa/WKWebsiteDataStorePrivate.h
+@@ -159,6 +159,8 @@ typedef NS_OPTIONS(NSUInteger, _WKWebsiteDataStoreFetchOptions) {
+ - (void)_isSecurityFlagEnabledInNetworkProcessForTesting:(NSString *)flagName completionHandler:(void(^)(NSNumber *))completionHandler WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
+ + (NSNumber *)_isSecurityFlagEnabledInUIProcessForTesting:(NSString *)flagName WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
+ 
++- (void)_setSecurityOverridesInNetworkProcessForTesting:(nullable NSDictionary<NSString *, NSString *> *)overrides completionHandler:(void(^)(void))completionHandler WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
++
+ @property (nonatomic, readonly) NSUUID *_identifier;
+ @property (nonatomic, readonly) NSString *_webPushPartition;
+ 
+diff --git a/Source/WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm b/Source/WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm
+index 9962bf869a77f..b452d14d4101c 100644
+--- a/Source/WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm
++++ b/Source/WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm
+@@ -653,6 +653,10 @@ static void logProcessPoolState(const WebProcessPool& pool)
+ #endif
+ 
+     RELEASE_LOG(Process, "SecurityFlags: radar184485266 is %" PUBLIC_LOG_STRING, SecurityFlags::radar184485266() ? "enforced" : "disabled");
++
++#if HAVE(SECURITY_OVERRIDES)
++    parameters.enableSecurityOverrides = ![defaults objectForKey:WebPreferencesKey::securityOverridesEnabledKey().createNSString().get()] || [defaults boolForKey:WebPreferencesKey::securityOverridesEnabledKey().createNSString().get()];
++#endif
+ }
+ 
+ void WebProcessPool::platformInvalidateContext()
+diff --git a/Source/WebKit/UIProcess/GlobalPreferenceOverridesController.cpp b/Source/WebKit/UIProcess/GlobalPreferenceOverridesController.cpp
+new file mode 100644
+index 0000000000000..437da318b4bbb
+--- /dev/null
++++ b/Source/WebKit/UIProcess/GlobalPreferenceOverridesController.cpp
+@@ -0,0 +1,172 @@
++/*
++ * Copyright (C) 2026 Apple Inc. All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include "config.h"
++#include "GlobalPreferenceOverridesController.h"
++
++#include "Logging.h"
++#include "WebPreferences.h"
++#include "WebPreferencesKeys.h"
++#include <cmath>
++#include <wtf/HashMap.h>
++#include <wtf/RunLoop.h>
++#include <wtf/text/StringToIntegerConversion.h>
++
++namespace WebKit {
++
++GlobalPreferenceOverridesController& GlobalPreferenceOverridesController::singleton()
++{
++    static NeverDestroyed<GlobalPreferenceOverridesController> controller;
++    return controller.get();
++}
++
++GlobalPreferenceOverridesController::GlobalPreferenceOverridesController()
++    : m_applyTimer(RunLoop::mainSingleton(), "GlobalPreferenceOverridesController::ApplyTimer"_s, [this] { applyPendingOverrides(); }) {
++}
++
++static const HashMap<String, Vector<WebPreferencesStore::Value>>& securityOverridableValues()
++{
++    static NeverDestroyed<HashMap<String, Vector<WebPreferencesStore::Value>>> allowed = [] {
++        HashMap<String, Vector<WebPreferencesStore::Value>> map;
++#define ADD_SECURITY_OVERRIDABLE_PREFERENCE(KeyUpper, KeyLower, TypeName, Type, DefaultValue, HumanReadableName, HumanReadableDescription, ...) \
++        map.add(WebPreferencesKey::KeyLower##Key(), Vector<WebPreferencesStore::Value> { __VA_ARGS__ });
++        FOR_EACH_SECURITY_OVERRIDABLE_WEBKIT_PREFERENCE(ADD_SECURITY_OVERRIDABLE_PREFERENCE)
++#undef ADD_SECURITY_OVERRIDABLE_PREFERENCE
++        return map;
++    }();
++    return allowed.get();
++}
++
++bool GlobalPreferenceOverridesController::isOverridable(const String& key)
++{
++    return securityOverridableValues().contains(key);
++}
++
++bool GlobalPreferenceOverridesController::isOverridableTo(const String& key, const WebPreferencesStore::Value& value)
++{
++    auto it = securityOverridableValues().find(key);
++    return it != securityOverridableValues().end() && it->value.contains(value);
++}
++
++std::optional<WebPreferencesStore::Value> GlobalPreferenceOverridesController::parseOverride(const String& key, const String& value)
++{
++    if (!isOverridable(key)) {
++        RELEASE_LOG_ERROR(Process, "GlobalPreferenceOverridesController: refusing to override %" PUBLIC_LOG_STRING "; it has no securityOverridableValues", makeUTF8CString(key));
++        return std::nullopt;
++    }
++
++    auto& defaultValues = WebPreferencesStore::defaults();
++    auto it = defaultValues.find(key);
++    if (it == defaultValues.end())
++        return std::nullopt;
++
++    auto parsed = WTF::switchOn(it->value,
++        [&](bool) -> std::optional<WebPreferencesStore::Value> {
++            if (value == "true"_s)
++                return WebPreferencesStore::Value(true);
++            if (value == "false"_s)
++                return WebPreferencesStore::Value(false);
++            return std::nullopt;
++        },
++        [&](uint32_t) -> std::optional<WebPreferencesStore::Value> {
++            if (auto parsed = parseInteger<uint32_t>(value, 10, WTF::ParseIntegerWhitespacePolicy::Disallow))
++                return WebPreferencesStore::Value(*parsed);
++            return std::nullopt;
++        },
++        [&](double) -> std::optional<WebPreferencesStore::Value> {
++            bool ok = false;
++            double parsed = value.toDouble(&ok);
++            if (ok && std::isfinite(parsed))
++                return WebPreferencesStore::Value(parsed);
++            return std::nullopt;
++        },
++        [&](const String&) -> std::optional<WebPreferencesStore::Value> {
++            return WebPreferencesStore::Value(value);
++        });
++
++    if (parsed && !isOverridableTo(key, *parsed)) {
++        RELEASE_LOG_ERROR(Process, "GlobalPreferenceOverridesController: refusing to override %" PUBLIC_LOG_STRING " to \"%" PUBLIC_LOG_STRING "\"; that is not one of its securityOverridableValues", makeUTF8CString(key), makeUTF8CString(value));
++        return std::nullopt;
++    }
++
++    return parsed;
++}
++
++void GlobalPreferenceOverridesController::setOverrides(const HashMap<String, String>& delivered)
++{
++    assertIsMainRunLoop();
++
++    WebPreferencesStore::ValueMap overrides;
++
++    for (auto& [key, value] : delivered) {
++        auto parsed = parseOverride(key, value);
++        if (!parsed) {
++            RELEASE_LOG_ERROR(Process, "GlobalPreferenceOverridesController: ignoring %" PUBLIC_LOG_STRING "=\"%" PUBLIC_LOG_STRING "\"; this build has no such preference, it is not securityOverridable to that value, or the value is not of its type", makeUTF8CString(key), makeUTF8CString(value));
++            continue;
++        }
++        overrides.set(key, WTF::move(*parsed));
++    }
++
++    if (overrides == m_overrides) {
++        RELEASE_LOG(Process, "GlobalPreferenceOverridesController: %u preference override(s) delivered, unchanged", overrides.size());
++        return;
++    }
++
++    RELEASE_LOG(Process, "GlobalPreferenceOverridesController: applying %u preference override(s), %u ignored", overrides.size(), delivered.size() - overrides.size());
++
++    m_overrides = WTF::move(overrides);
++
++    WebPreferences::globalOverridesDidChange();
++}
++
++void GlobalPreferenceOverridesController::scheduleOverrides(HashMap<String, String>&& delivered)
++{
++    assertIsMainRunLoop();
++
++    if (m_applyTimer.isActive()) {
++        RELEASE_LOG(Process, "GlobalPreferenceOverridesController: deferring a delivery of %u preference override(s); the latest will be applied when the interval ends", delivered.size());
++        m_pendingDelivery = WTF::move(delivered);
++        return;
++    }
++
++    setOverrides(delivered);
++    m_applyTimer.startOneShot(minimumApplyInterval);
++}
++
++void GlobalPreferenceOverridesController::applyPendingOverrides()
++{
++    assertIsMainRunLoop();
++
++    auto pending = std::exchange(m_pendingDelivery, std::nullopt);
++    if (!pending)
++        return;
++
++    setOverrides(*pending);
++
++    // Keep the rate bounded if deliveries keep arriving.
++    m_applyTimer.startOneShot(minimumApplyInterval);
++}
++
++} // namespace WebKit
+diff --git a/Source/WebKit/UIProcess/GlobalPreferenceOverridesController.h b/Source/WebKit/UIProcess/GlobalPreferenceOverridesController.h
+new file mode 100644
+index 0000000000000..170a872753811
+--- /dev/null
++++ b/Source/WebKit/UIProcess/GlobalPreferenceOverridesController.h
+@@ -0,0 +1,70 @@
++/*
++ * Copyright (C) 2026 Apple Inc. All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#include "WebPreferencesStore.h"
++#include <optional>
++#include <wtf/Forward.h>
++#include <wtf/HashMap.h>
++#include <wtf/NeverDestroyed.h>
++#include <wtf/Noncopyable.h>
++#include <wtf/RunLoop.h>
++#include <wtf/Seconds.h>
++#include <wtf/text/StringHash.h>
++#include <wtf/text/WTFString.h>
++
++namespace WebKit {
++
++class GlobalPreferenceOverridesController {
++    WTF_MAKE_NONCOPYABLE(GlobalPreferenceOverridesController);
++public:
++    static GlobalPreferenceOverridesController& singleton();
++
++    void setOverrides(const HashMap<String, String>&);
++    void scheduleOverrides(HashMap<String, String>&&);
++
++    const WebPreferencesStore::ValueMap& overrides() const LIFETIME_BOUND { return m_overrides; }
++
++private:
++    static bool isOverridable(const String& key);
++    static bool isOverridableTo(const String& key, const WebPreferencesStore::Value&);
++
++    static std::optional<WebPreferencesStore::Value> parseOverride(const String& key, const String& value);
++
++    friend class WTF::NeverDestroyed<GlobalPreferenceOverridesController>;
++    GlobalPreferenceOverridesController();
++
++    void applyPendingOverrides();
++
++    static constexpr Seconds minimumApplyInterval { 1_s };
++
++    WebPreferencesStore::ValueMap m_overrides;
++
++    std::optional<HashMap<String, String>> m_pendingDelivery;
++    RunLoop::Timer m_applyTimer;
++};
++
++} // namespace WebKit
+diff --git a/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp b/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp
+index 18bbe940e7fb6..7d94f5ef60564 100644
+--- a/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp
++++ b/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp
+@@ -46,6 +46,7 @@
+ #include "FrameInfoData.h"
+ #include "GPUProcessMessages.h"
+ #include "GPUProcessProxy.h"
++#include "GlobalPreferenceOverridesController.h"
+ #include "ITPThirdPartyData.h"
+ #include "LegacyGlobalSettings.h"
+ #include "LoadedWebArchive.h"
+@@ -253,6 +254,9 @@ void NetworkProcessProxy::sendCreationParametersToNewProcess()
+     parameters.defaultRequestTimeoutInterval = API::URLRequest::defaultTimeoutInterval();
+ 
+     WebProcessPool::platformInitializeNetworkProcess(parameters);
++#if HAVE(SECURITY_OVERRIDES)
++    m_isSecurityOverridesEnabled = parameters.enableSecurityOverrides;
++#endif
+     sendWithAsyncReply(Messages::NetworkProcess::InitializeNetworkProcess(WTF::move(parameters)), [weakThis = WeakPtr { *this }, initializationActivityAndGrant = initializationActivityAndGrant()](IPC::Connection* connection) {
+         if (!connection)
+             return;
+@@ -2361,6 +2365,23 @@ void NetworkProcessProxy::receivedQualifiedServerTrust(WebKit::WebPageProxyIdent
+         page->receivedQualifiedServerTrust(WTF::move(serverTrust), WTF::move(qualifiedServerTrust));
+ }
+ 
++#if HAVE(SECURITY_OVERRIDES) && defined(ENGINEERING_BUILD) && ENGINEERING_BUILD
++void NetworkProcessProxy::setSecurityOverridesForTesting(std::optional<HashMap<String, String>>&& overrides, CompletionHandler<void()>&& completionHandler)
++{
++    sendWithAsyncReply(Messages::NetworkProcess::SetSecurityOverridesForTesting { WTF::move(overrides) }, WTF::move(completionHandler));
++}
++#endif
++
++#if HAVE(SECURITY_OVERRIDES)
++void NetworkProcessProxy::setSecurityOverrides(HashMap<String, String>&& overrides)
++{
++    // Only a network process launched to observe the overrides may deliver them.
++    MESSAGE_CHECK(m_isSecurityOverridesEnabled);
++
++    GlobalPreferenceOverridesController::singleton().scheduleOverrides(WTF::move(overrides));
++}
++#endif
++
+ } // namespace WebKit
+ 
+ #undef MESSAGE_CHECK_COMPLETION
+diff --git a/Source/WebKit/UIProcess/Network/NetworkProcessProxy.h b/Source/WebKit/UIProcess/Network/NetworkProcessProxy.h
+index c435f8fbaca0c..019272d34e47a 100644
+--- a/Source/WebKit/UIProcess/Network/NetworkProcessProxy.h
++++ b/Source/WebKit/UIProcess/Network/NetworkProcessProxy.h
+@@ -161,6 +161,9 @@ class NetworkProcessProxy final : public AuxiliaryProcessProxy {
+     void sharedPreferencesForWebProcessDidChange(WebProcessProxy&, SharedPreferencesForWebProcess&&, CompletionHandler<void()>&&);
+     void securityFlagsDidChange(const SecurityFlags::Storage&);
+     void isSecurityFlagEnabledForTesting(const String&, CompletionHandler<void(std::optional<bool>)>&&);
++#if HAVE(SECURITY_OVERRIDES) && defined(ENGINEERING_BUILD) && ENGINEERING_BUILD
++    void setSecurityOverridesForTesting(std::optional<HashMap<String, String>>&&, CompletionHandler<void()>&&);
++#endif
+ 
+     Ref<DownloadProxy> createDownloadProxy(WebsiteDataStore&, Ref<API::DownloadClient>&&, const WebCore::ResourceRequest&, const std::optional<FrameInfoData>&, WebPageProxy* originatingPage);
+     void dataTaskWithRequest(WebPageProxy&, PAL::SessionID, WebCore::ResourceRequest&&, const std::optional<WebCore::SecurityOriginData>& topOrigin, bool shouldRunAtForegroundPriority, CompletionHandler<void(API::DataTask&)>&&);
+@@ -307,6 +310,10 @@ class NetworkProcessProxy final : public AuxiliaryProcessProxy {
+     // The network process brokers MessagePort delivery but has no GPU process connection.
+     void handOverTransferredImageBuffers(Vector<WebCore::ImageBufferTransferIdentifier>&&, WebCore::ProcessIdentifier destinationProcess);
+ 
++#if HAVE(SECURITY_OVERRIDES)
++    void setSecurityOverrides(HashMap<String, String>&&);
++#endif
++
+     void resourceLoadDidSendRequest(WebPageProxyIdentifier, ResourceLoadInfo&&, WebCore::ResourceRequest&&, std::optional<IPC::FormDataReference>&&);
+     void resourceLoadDidPerformHTTPRedirection(WebPageProxyIdentifier, ResourceLoadInfo&&, WebCore::ResourceResponse&&, WebCore::ResourceRequest&&);
+     void resourceLoadDidReceiveChallenge(WebPageProxyIdentifier, ResourceLoadInfo&&, WebCore::AuthenticationChallenge&&);
+@@ -548,6 +555,10 @@ class NetworkProcessProxy final : public AuxiliaryProcessProxy {
+     const RetainPtr<id> m_backgroundObserver;
+     const RetainPtr<id> m_foregroundObserver;
+ #endif
++
++#if HAVE(SECURITY_OVERRIDES)
++    bool m_isSecurityOverridesEnabled { false };
++#endif
+ };
+ 
+ } // namespace WebKit
+diff --git a/Source/WebKit/UIProcess/Network/NetworkProcessProxy.messages.in b/Source/WebKit/UIProcess/Network/NetworkProcessProxy.messages.in
+index b84b85dc8289c..316b6364182e6 100644
+--- a/Source/WebKit/UIProcess/Network/NetworkProcessProxy.messages.in
++++ b/Source/WebKit/UIProcess/Network/NetworkProcessProxy.messages.in
+@@ -125,6 +125,10 @@ messages -> NetworkProcessProxy WantsDispatchMessage {
+     ReceivedQualifiedServerTrust(WebKit::WebPageProxyIdentifier webPageProxyIdentifier, WebCore::CertificateInfo serverTrust, WebCore::CertificateInfo qualifiedServerTrust)
+ 
+     HandOverTransferredImageBuffers(Vector<WebCore::ImageBufferTransferIdentifier> transferIdentifiers, WebCore::ProcessIdentifier destinationProcess)
++
++#if HAVE(SECURITY_OVERRIDES)
++    SetSecurityOverrides(HashMap<String, String> overrides)
++#endif
+ }
+ 
+ }
+diff --git a/Source/WebKit/UIProcess/WebPreferences.cpp b/Source/WebKit/UIProcess/WebPreferences.cpp
+index fed62e450217a..a703a9fcbc6ed 100644
+--- a/Source/WebKit/UIProcess/WebPreferences.cpp
++++ b/Source/WebKit/UIProcess/WebPreferences.cpp
+@@ -27,6 +27,7 @@
+ #include "WebPreferences.h"
+ 
+ #include "APIPageConfiguration.h"
++#include "GlobalPreferenceOverridesController.h"
+ #include "WebPageGroup.h"
+ #include "WebPageProxy.h"
+ #include "WebPreferencesKeys.h"
+@@ -67,33 +68,67 @@ Ref<WebPreferences> WebPreferences::createWithLegacyDefaults(const String& ident
+     return preferences;
+ }
+ 
++WeakHashSet<WebPreferences>& WebPreferences::allPreferences()
++{
++    assertIsMainRunLoop();
++    static NeverDestroyed<WeakHashSet<WebPreferences>> preferences;
++    return preferences;
++}
++
+ WebPreferences::WebPreferences(const String& identifier, const String& keyPrefix, const String& globalDebugKeyPrefix)
+     : m_identifier(identifier)
+     , m_keyPrefix(keyPrefix)
+     , m_globalDebugKeyPrefix(globalDebugKeyPrefix)
+ {
++    allPreferences().add(*this);
++
+     // Set this before platformInitializeStore() so debug defaults can override it. The copy constructor
+     // does not set it, so that a copy keeps the value the client set on the original.
+     m_store.setBoolValueForKey(WebPreferencesKey::siteIsolationEnabledKey(), defaultSiteIsolationEnabled());
+ 
+     platformInitializeStore();
++    applyGlobalOverrides();
+ 
+     if (defaultSiteIsolationEnabledOverride)
+         setSiteIsolationEnabled(*defaultSiteIsolationEnabledOverride);
+ }
+ 
+ WebPreferences::WebPreferences(const WebPreferences& other)
+-    : m_identifier()
++    : CanMakeWeakPtr<WebPreferences>()
++    , m_identifier()
+     , m_keyPrefix(other.m_keyPrefix)
+     , m_globalDebugKeyPrefix(other.m_globalDebugKeyPrefix)
+     , m_store(other.m_store)
+ {
++    allPreferences().add(*this);
++
+     platformInitializeStore();
++    applyGlobalOverrides();
+ }
+ 
+ WebPreferences::~WebPreferences()
+ {
+     ASSERT(m_pages.computeIsEmpty());
++
++    allPreferences().remove(*this);
++}
++
++void WebPreferences::applyGlobalOverrides()
++{
++    m_store.setOverriddenValues(WebPreferencesStore::ValueMap { GlobalPreferenceOverridesController::singleton().overrides() });
++}
++
++void WebPreferences::applyGlobalOverridesAndUpdate()
++{
++    applyGlobalOverrides();
++    update();
++}
++
++void WebPreferences::globalOverridesDidChange()
++{
++    // Updating can run client code that releases a WebPreferences, so hold references.
++    for (auto& preferences : copyToVectorOf<Ref<WebPreferences>>(allPreferences()))
++        preferences->applyGlobalOverridesAndUpdate();
+ }
+ 
+ void WebPreferences::setDefaultSiteIsolationEnabledOverrideForTesting(bool enabled)
+diff --git a/Source/WebKit/UIProcess/WebPreferences.h b/Source/WebKit/UIProcess/WebPreferences.h
+index a7a85b67cb310..c38892d6a3d57 100644
+--- a/Source/WebKit/UIProcess/WebPreferences.h
++++ b/Source/WebKit/UIProcess/WebPreferences.h
+@@ -53,7 +53,7 @@ namespace WebKit {
+ 
+ class WebPageProxy;
+ 
+-class WebPreferences : public API::ObjectImpl<API::Object::Type::Preferences> {
++class WebPreferences : public API::ObjectImpl<API::Object::Type::Preferences>, public CanMakeWeakPtr<WebPreferences> {
+ public:
+     static Ref<WebPreferences> create(const String& identifier, const String& keyPrefix, const String& globalDebugKeyPrefix);
+     static Ref<WebPreferences> createWithLegacyDefaults(const String& identifier, const String& keyPrefix, const String& globalDebugKeyPrefix);
+@@ -105,9 +105,17 @@ class WebPreferences : public API::ObjectImpl<API::Object::Type::Preferences> {
+     NODELETE static void setDefaultSiteIsolationEnabledOverrideForTesting(bool);
+     NODELETE static std::optional<bool> defaultSiteIsolationEnabledOverrideForTesting();
+ 
++    // Re-applies the global preference overrides to every live WebPreferences and updates their pages.
++    static void globalOverridesDidChange();
++
+ private:
++    static WeakHashSet<WebPreferences>& allPreferences();
++
+     void platformInitializeStore();
+ 
++    void applyGlobalOverrides();
++    void applyGlobalOverridesAndUpdate();
++
+     void update();
+ 
+     class UpdateBatch {
+diff --git a/Source/WebKit/WebKit.xcodeproj/project.pbxproj b/Source/WebKit/WebKit.xcodeproj/project.pbxproj
+index 2ca9570b41c22..fb560b45d8f95 100644
+--- a/Source/WebKit/WebKit.xcodeproj/project.pbxproj
++++ b/Source/WebKit/WebKit.xcodeproj/project.pbxproj
+@@ -3858,6 +3858,10 @@
+ 		0DF018792FA847BD0077DA6B /* studio_lighting_objectmode_v3_diffmap.ktx */ = {isa = PBXFileReference; lastKnownFileType = file; path = studio_lighting_objectmode_v3_diffmap.ktx; sourceTree = "<group>"; };
+ 		0DF0187A2FA847BD0077DA6B /* studio_lighting_objectmode_v3_specmap.ktx */ = {isa = PBXFileReference; lastKnownFileType = file; path = studio_lighting_objectmode_v3_specmap.ktx; sourceTree = "<group>"; };
+ 		0DF0187B2FA847BD0077DA6B /* studio_lighting_objectmode_v3.reibl */ = {isa = PBXFileReference; lastKnownFileType = text; path = studio_lighting_objectmode_v3.reibl; sourceTree = "<group>"; };
++		5E55104200000000000D0001 /* SecurityOverridesObserver.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SecurityOverridesObserver.h; sourceTree = "<group>"; };
++		5E55104200000000000D0002 /* SecurityOverridesObserver.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = SecurityOverridesObserver.mm; sourceTree = "<group>"; };
++		5E55104200000000000D0004 /* GlobalPreferenceOverridesController.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = GlobalPreferenceOverridesController.cpp; sourceTree = "<group>"; };
++		5E55104200000000000D0005 /* GlobalPreferenceOverridesController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GlobalPreferenceOverridesController.h; sourceTree = "<group>"; };
+ 		0E97D74C200E8FF300BF6643 /* SafeBrowsingSPI.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SafeBrowsingSPI.h; sourceTree = "<group>"; };
+ 		0EDE85022004E74900030560 /* WebsitePopUpPolicy.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = WebsitePopUpPolicy.h; sourceTree = "<group>"; };
+ 		0F08CF511D63C13A00B48DF1 /* WKFormSelectPicker.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = WKFormSelectPicker.h; sourceTree = "<group>"; };
+@@ -15602,6 +15606,8 @@
+ 				D2E2FE6F29C8C4F900023E6B /* NetworkTaskCocoa.mm */,
+ 				86EB7202298D310900C1DC77 /* SecItemShim.h */,
+ 				86EB7201298D310900C1DC77 /* SecItemShim.mm */,
++				5E55104200000000000D0001 /* SecurityOverridesObserver.h */,
++				5E55104200000000000D0002 /* SecurityOverridesObserver.mm */,
+ 				FA745C47302EA40D007231F3 /* SecuritySoftLink.h */,
+ 				FA745C48302EA40D007231F3 /* SecuritySoftLink.mm */,
+ 				41287D4C225C05C5009A3E26 /* WebSocketTaskCocoa.h */,
+@@ -16603,6 +16609,8 @@
+ 				BC06F44812DBD1F5002D78DE /* GeolocationPermissionRequestManagerProxy.h */,
+ 				BC06F43912DBCCFB002D78DE /* GeolocationPermissionRequestProxy.cpp */,
+ 				BC06F43812DBCCFB002D78DE /* GeolocationPermissionRequestProxy.h */,
++				5E55104200000000000D0004 /* GlobalPreferenceOverridesController.cpp */,
++				5E55104200000000000D0005 /* GlobalPreferenceOverridesController.h */,
+ 				2DD5A72A1EBF09A7009BA597 /* HiddenPageThrottlingAutoIncreasesCounter.h */,
+ 				5CEABA2B2333251400797797 /* LegacyGlobalSettings.cpp */,
+ 				5CEABA2A2333247700797797 /* LegacyGlobalSettings.h */,
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/WKPreferences.mm b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/WKPreferences.mm
+index f0245bc204411..38b8ee1118bb5 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/WKPreferences.mm
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/WKPreferences.mm
+@@ -33,7 +33,10 @@
+ #import <WebKit/WKFoundation.h>
+ #import <WebKit/WKPreferencesPrivate.h>
+ #import <WebKit/WKWebViewConfigurationPrivate.h>
++#import <WebKit/WKWebsiteDataStorePrivate.h>
++#import <WebKit/_WKFeature.h>
+ #import <wtf/ObjCRuntimeExtras.h>
++#import <wtf/Scope.h>
+ 
+ @interface WKPreferencesMessageHandler : NSObject <WKScriptMessageHandler>
+ @end
+@@ -357,3 +360,191 @@ static id swizzledObjectForKeyToReturnString(id self, SEL _cmd, NSString *key)
+     copy = adoptNS([preferences copy]);
+     EXPECT_EQ([copy _siteIsolationEnabled], defaultValue);
+ }
++
++#if defined(ENGINEERING_BUILD) && ENGINEERING_BUILD
++
++static auto withdrawGlobalPreferenceOverridesOnExit()
++{
++    return makeScopeExit([] {
++        [WKPreferences _setGlobalPreferenceOverridesForTesting:@{ }];
++    });
++}
++
++static _WKFeature *featureNamed(NSString *key)
++{
++    for (_WKFeature *feature in [WKPreferences _features]) {
++        if ([feature.key isEqualToString:key])
++            return feature;
++    }
++    return nil;
++}
++
++static BOOL isForceEnhancedSecurityEnabled(WKPreferences *preferences)
++{
++    return [preferences _isEnabledForFeature:featureNamed(@"ForceEnhancedSecurity")];
++}
++
++TEST(WKPreferencesPrivate, GlobalPreferenceOverridesOfAnOverridablePreference)
++{
++    auto withdraw = withdrawGlobalPreferenceOverridesOnExit();
++
++    RetainPtr existing = adoptNS([[WKPreferences alloc] init]);
++    EXPECT_FALSE(isForceEnhancedSecurityEnabled(existing.get()));
++
++    [WKPreferences _setGlobalPreferenceOverridesForTesting:@{ @"ForceEnhancedSecurity": @"true" }];
++
++    RetainPtr created = adoptNS([[WKPreferences alloc] init]);
++    for (WKPreferences *preferences in @[ existing.get(), created.get() ])
++        EXPECT_TRUE(isForceEnhancedSecurityEnabled(preferences));
++
++    [WKPreferences _setGlobalPreferenceOverridesForTesting:@{ }];
++    EXPECT_FALSE(isForceEnhancedSecurityEnabled(existing.get()));
++    EXPECT_FALSE(isForceEnhancedSecurityEnabled(created.get()));
++}
++
++TEST(WKPreferencesPrivate, GlobalPreferenceOverridesOutrankTheClient)
++{
++    auto withdraw = withdrawGlobalPreferenceOverridesOnExit();
++
++    RetainPtr preferences = adoptNS([[WKPreferences alloc] init]);
++    _WKFeature *feature = featureNamed(@"ForceEnhancedSecurity");
++
++    // A set to the value the preference already is set to stores nothing, so
++    // does not suitably test client outranking behaviour. Force this by flipping
++    // the preference on then off to ensure a client value is stored. The same
++    // applies below.
++    [preferences _setEnabled:YES forFeature:feature];
++    [preferences _setEnabled:NO forFeature:feature];
++    EXPECT_FALSE(isForceEnhancedSecurityEnabled(preferences.get()));
++
++    [WKPreferences _setGlobalPreferenceOverridesForTesting:@{ @"ForceEnhancedSecurity": @"true" }];
++    EXPECT_TRUE(isForceEnhancedSecurityEnabled(preferences.get()));
++
++    // Sets while the override stands are stored, but the override still outranks them.
++    [preferences _setEnabled:YES forFeature:feature];
++    [preferences _setEnabled:NO forFeature:feature];
++    EXPECT_TRUE(isForceEnhancedSecurityEnabled(preferences.get()));
++
++    [WKPreferences _setGlobalPreferenceOverridesForTesting:@{ }];
++    EXPECT_FALSE(isForceEnhancedSecurityEnabled(preferences.get()));
++
++    [preferences _setEnabled:YES forFeature:feature];
++    // Only "true" is among its securityOverridableValues, so an override to "false" is refused.
++    [WKPreferences _setGlobalPreferenceOverridesForTesting:@{ @"ForceEnhancedSecurity": @"false" }];
++    EXPECT_TRUE(isForceEnhancedSecurityEnabled(preferences.get()));
++    [WKPreferences _setGlobalPreferenceOverridesForTesting:@{ }];
++    EXPECT_TRUE(isForceEnhancedSecurityEnabled(preferences.get()));
++}
++
++TEST(WKPreferencesPrivate, GlobalPreferenceOverridesRefuseWhatDoesNotParse)
++{
++    auto withdraw = withdrawGlobalPreferenceOverridesOnExit();
++
++    RetainPtr preferences = adoptNS([[WKPreferences alloc] init]);
++
++    for (NSString *value in @[ @"1", @"YES", @"TRUE", @" true", @"true ", @"" ]) {
++        [WKPreferences _setGlobalPreferenceOverridesForTesting:@{ @"ForceEnhancedSecurity": value }];
++        EXPECT_FALSE(isForceEnhancedSecurityEnabled(preferences.get())) << value.UTF8String;
++    }
++
++    [WKPreferences _setGlobalPreferenceOverridesForTesting:@{ @"NoSuchPreference": @"true", @"ForceEnhancedSecurity": @"true" }];
++    EXPECT_TRUE(isForceEnhancedSecurityEnabled(preferences.get()));
++}
++
++TEST(WKPreferencesPrivate, GlobalPreferenceOverridesRefusePreferencesThatAreNotSecurityOverridable)
++{
++    auto withdraw = withdrawGlobalPreferenceOverridesOnExit();
++
++    RetainPtr preferences = adoptNS([[WKPreferences alloc] init]);
++    BOOL canOpenWindowsByDefault = [preferences javaScriptCanOpenWindowsAutomatically];
++
++    [WKPreferences _setGlobalPreferenceOverridesForTesting:@{
++        @"JavaScriptCanOpenWindowsAutomatically": canOpenWindowsByDefault ? @"false" : @"true",
++        @"EditableLinkBehavior": @"1",
++        @"MinimumFontSize": @"21.5",
++        @"StandardFontFamily": @"Courier",
++    }];
++
++    RetainPtr created = adoptNS([[WKPreferences alloc] init]);
++    for (WKPreferences *candidate in @[ preferences.get(), created.get() ]) {
++        EXPECT_EQ(canOpenWindowsByDefault, [candidate javaScriptCanOpenWindowsAutomatically]);
++        EXPECT_EQ(_WKEditableLinkBehaviorNeverLive, [candidate _editableLinkBehavior]);
++        EXPECT_EQ(0., [candidate minimumFontSize]);
++        EXPECT_WK_STREQ(@"Times", [candidate _standardFontFamily]);
++    }
++
++    // A refused override does not stop an overridable one in the same delivery.
++    [WKPreferences _setGlobalPreferenceOverridesForTesting:@{ @"MinimumFontSize": @"21", @"ForceEnhancedSecurity": @"true" }];
++    EXPECT_EQ(0., [preferences minimumFontSize]);
++    EXPECT_TRUE(isForceEnhancedSecurityEnabled(preferences.get()));
++}
++
++TEST(WKPreferencesPrivate, GlobalPreferenceOverridesThatAreNotSecurityOverridableDoNotReachThePage)
++{
++    auto withdraw = withdrawGlobalPreferenceOverridesOnExit();
++
++    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600)]);
++    NSString *html = @"<title>static</title><script>document.title = 'ran';</script>";
++
++    // JavaScriptEnabled is not securityOverridable, so the page keeps running scripts.
++    [WKPreferences _setGlobalPreferenceOverridesForTesting:@{ @"JavaScriptEnabled": @"false" }];
++    [webView synchronouslyLoadHTMLString:html];
++    TestWebKitAPI::Util::waitFor([&] {
++        return [[webView title] isEqualToString:@"ran"];
++    });
++    EXPECT_WK_STREQ(@"ran", [webView title]);
++}
++
++#if HAVE(SECURITY_OVERRIDES)
++
++static void setSecurityOverridesInNetworkProcess(WKWebsiteDataStore *dataStore, NSDictionary<NSString *, NSString *> *overrides)
++{
++    bool done = false;
++    [dataStore _setSecurityOverridesInNetworkProcessForTesting:overrides completionHandler:[&] {
++        done = true;
++    }];
++    TestWebKitAPI::Util::run(&done);
++}
++
++TEST(WKPreferencesPrivate, SecurityOverridesFromTheNetworkProcessReachWebPreferences)
++{
++    RetainPtr dataStore = [WKWebsiteDataStore nonPersistentDataStore];
++    auto withdraw = makeScopeExit([&] {
++        setSecurityOverridesInNetworkProcess(dataStore.get(), nil);
++        [WKPreferences _setGlobalPreferenceOverridesForTesting:@{ }];
++    });
++
++    // Spin up the Network process.
++    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
++    [configuration setWebsiteDataStore:dataStore.get()];
++    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:configuration.get()]);
++    [webView synchronouslyLoadHTMLString:@"<body>network process</body>"];
++
++    RetainPtr preferences = adoptNS([[WKPreferences alloc] init]);
++    EXPECT_FALSE(isForceEnhancedSecurityEnabled(preferences.get()));
++
++    setSecurityOverridesInNetworkProcess(dataStore.get(), @{ @"ForceEnhancedSecurity": @"true", @"MinimumFontSize": @"21.5", @"NoSuchPreference": @"1" });
++    TestWebKitAPI::Util::waitFor([&] {
++        return isForceEnhancedSecurityEnabled(preferences.get());
++    });
++
++    // Only the securityOverridable preference gets through, and it still does
++    // even though an invalid and non-overridable preference was specified.
++    EXPECT_TRUE(isForceEnhancedSecurityEnabled(preferences.get()));
++    EXPECT_EQ(0., [preferences minimumFontSize]);
++
++    // A later answer replaces the earlier one rather than adding to it.
++    setSecurityOverridesInNetworkProcess(dataStore.get(), @{ @"StandardFontFamily": @"Courier" });
++    TestWebKitAPI::Util::waitFor([&] {
++        return !isForceEnhancedSecurityEnabled(preferences.get());
++    });
++    EXPECT_FALSE(isForceEnhancedSecurityEnabled(preferences.get()));
++    EXPECT_WK_STREQ(@"Times", [preferences _standardFontFamily]);
++
++    setSecurityOverridesInNetworkProcess(dataStore.get(), @{ });
++    EXPECT_FALSE(isForceEnhancedSecurityEnabled(preferences.get()));
++}
++
++#endif // HAVE(SECURITY_OVERRIDES)
++
++#endif // ENGINEERING_BUILD

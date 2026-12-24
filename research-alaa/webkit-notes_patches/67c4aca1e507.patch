@@ -1,0 +1,622 @@
+From 67c4aca1e507da800424ec3bc5e3b9deca43acae Mon Sep 17 00:00:00 2001
+From: Anne van Kesteren <annevk@annevk.nl>
+Date: Thu, 26 Nov 2026 22:21:43 -0800
+Subject: [PATCH] Move UTF-8 and ASCII conversions of spans out of StringImpl
+ https://bugs.webkit.org/show_bug.cgi?id=332672 rdar://193389538
+
+Reviewed by Darin Adler.
+
+As Darin Adler suggested in review of bug 232962, conversions that only take
+spans don't belong in StringImpl. Those that allocate are part of the string
+classes, but belong in StringView, which handles both Latin-1 and UTF-16
+characters. Those that don't allocate belong in UTF8Conversion.h, next to
+convert() and checkUTF8(), where code outside the string classes can use them.
+
+So add to UTF8Conversion.h:
+
+* lengthUTF8() for Latin-1 and UTF-16 characters, replacing
+  StringImpl::utf8LengthFromUTF16ReplacingUnpairedSurrogates().
+* lengthUTF8AssumingWellFormed(), convertWellFormedIntoBuffer(), and
+  convertReplacingUnpairedSurrogatesIntoBuffer(), replacing
+  utf8LengthFromUTF16(), tryConvertUTF16ToUTF8(), and
+  convertUTF16ToUTF8ReplacingUnpairedSurrogates().
+* convertIntoBuffer() for Latin-1 characters, which utf8Bytes() did with
+  simdutf directly.
+
+Unlike convert() and the other conversions that convert as much as fits, the
+IntoBuffer ones rely on the caller to size the buffer, which keeps
+makeUTF8CString() at one length pass and one conversion pass. simdutf's
+conversions that check the buffer size are 1.4 to 4 times as slow for mostly
+ASCII UTF-16 of 256 to 4096 code units, even when the buffer is exactly big
+enough.
+
+And move the span overloads of makeUTF8CString(), tryMakeUTF8CString(), and
+tryGetUTF8() next to their StringView overloads, along with
+asciiForCharacters() and convertToUTF8(), which is no longer a member of
+StringImpl.
+
+The IntoBuffer conversions are NODELETE, so that callers can pass them a span
+of a Vector without borrow(). simdutf only reads the characters and writes to
+the buffer, but the static analyzer cannot follow its dispatch to the
+implementation for the CPU, so suppress that check.
+
+The assertion in convertReplacingUnpairedSurrogatesIntoBuffer() stays an
+ASSERT_WITH_SECURITY_IMPLICATION despite the style checker, as in 327272@main:
+a release assertion would cost another pass over the string.
+convertWellFormedIntoBuffer() and convertIntoBuffer() get debug assertions that
+the buffer is big enough.
+
+* Source/WTF/wtf/text/StringImpl.cpp:
+(WTF::asciiForCharactersInternal): Deleted.
+(WTF::StringImpl::asciiForCharacters): Deleted.
+(WTF::tryMakeUTF8CString): Moved to StringView.cpp.
+(WTF::makeUTF8CString): Moved to StringView.cpp.
+(WTF::StringImpl::utf8LengthFromUTF16): Deleted.
+(WTF::StringImpl::utf8LengthFromUTF16ReplacingUnpairedSurrogates): Deleted.
+(WTF::StringImpl::tryConvertUTF16ToUTF8): Deleted.
+(WTF::StringImpl::convertUTF16ToUTF8ReplacingUnpairedSurrogates): Deleted.
+* Source/WTF/wtf/text/StringImpl.h:
+(WTF::nonNullEmptyUTF8Span): Moved to StringView.h.
+(WTF::tryGetUTF8): Moved to StringView.h.
+(WTF::StringImpl::convertToUTF8): Deleted.
+* Source/WTF/wtf/text/StringView.cpp:
+(WTF::asciiForCharacters): Moved from StringImpl.cpp.
+(WTF::StringView::ascii const):
+(WTF::tryMakeUTF8CString):
+(WTF::makeUTF8CString):
+(WTF::convertUTF16ToUTF8): Moved from StringImpl::convertToUTF8().
+(WTF::convertToUTF8): Added.
+(WTF::utf8Bytes):
+(WTF::utf8Length):
+* Source/WTF/wtf/text/StringView.h:
+(WTF::nonNullEmptyUTF8Span):
+(WTF::tryGetUTF8):
+* Source/WTF/wtf/text/WTFString.cpp:
+(WTF::String::ascii const): Use StringView::ascii().
+* Source/WTF/wtf/unicode/UTF8Conversion.cpp:
+(WTF::Unicode::lengthUTF8):
+(WTF::Unicode::lengthUTF8AssumingWellFormed):
+(WTF::Unicode::convertIntoBuffer):
+(WTF::Unicode::convertWellFormedIntoBuffer):
+(WTF::Unicode::convertReplacingUnpairedSurrogatesIntoBuffer):
+* Source/WTF/wtf/unicode/UTF8Conversion.h:
+
+Canonical link: https://commits.webkit.org/327897@main
+---
+ Source/WTF/wtf/text/StringImpl.cpp        |  78 -----------------
+ Source/WTF/wtf/text/StringImpl.h          | 101 ----------------------
+ Source/WTF/wtf/text/StringView.cpp        |  90 ++++++++++++++++---
+ Source/WTF/wtf/text/StringView.h          |  66 ++++++++++++++
+ Source/WTF/wtf/text/WTFString.cpp         |   4 +-
+ Source/WTF/wtf/unicode/UTF8Conversion.cpp |  36 ++++++++
+ Source/WTF/wtf/unicode/UTF8Conversion.h   |  12 +++
+ 7 files changed, 194 insertions(+), 193 deletions(-)
+
+diff --git a/Source/WTF/wtf/text/StringImpl.cpp b/Source/WTF/wtf/text/StringImpl.cpp
+index 2ff28f07b1d67..bc6052dabe460 100644
+--- a/Source/WTF/wtf/text/StringImpl.cpp
++++ b/Source/WTF/wtf/text/StringImpl.cpp
+@@ -1606,84 +1606,6 @@ NODELETE size_t StringImpl::sizeInBytes() const
+     return size + sizeof(*this);
+ }
+ 
+-template<typename CharacterType> static ASCIICString asciiForCharactersInternal(std::span<const CharacterType> characters)
+-{
+-    // Printable ASCII characters 32..127 and the null character are
+-    // preserved, characters outside of this range are converted to '?'.
+-
+-    std::span<char> characterBuffer;
+-    auto result = ASCIICString::newUninitialized(characters.size(), characterBuffer);
+-
+-    size_t characterBufferIndex = 0;
+-    for (auto character : characters)
+-        characterBuffer[characterBufferIndex++] = character && (character < 0x20 || character > 0x7f) ? '?' : static_cast<char>(character);
+-
+-    return result;
+-}
+-
+-ASCIICString StringImpl::asciiForCharacters(std::span<const Latin1Character> characters)
+-{
+-    return asciiForCharactersInternal(characters);
+-}
+-
+-ASCIICString StringImpl::asciiForCharacters(std::span<const char16_t> characters)
+-{
+-    return asciiForCharactersInternal(characters);
+-}
+-
+-std::expected<UTF8CString, UTF8ConversionError> tryMakeUTF8CString(std::span<const Latin1Character> source)
+-{
+-    return tryGetUTF8([](std::span<const char8_t> converted) {
+-        return UTF8CString { converted };
+-    }, source);
+-}
+-
+-std::expected<UTF8CString, UTF8ConversionError> tryMakeUTF8CString(std::span<const char16_t> characters, ConversionMode mode)
+-{
+-    return tryGetUTF8([](std::span<const char8_t> converted) {
+-        return UTF8CString { converted };
+-    }, characters, mode);
+-}
+-
+-UTF8CString makeUTF8CString(std::span<const Latin1Character> characters)
+-{
+-    auto expectedString = tryMakeUTF8CString(characters);
+-    RELEASE_ASSERT(expectedString);
+-    return expectedString.value();
+-}
+-
+-UTF8CString makeUTF8CString(std::span<const char16_t> characters, ConversionMode mode)
+-{
+-    auto expectedString = tryMakeUTF8CString(characters, mode);
+-    RELEASE_ASSERT(expectedString);
+-    return expectedString.value();
+-}
+-
+-size_t StringImpl::utf8LengthFromUTF16(std::span<const char16_t> characters)
+-{
+-    return simdutf::utf8_length_from_utf16le(characters);
+-}
+-
+-size_t StringImpl::utf8LengthFromUTF16ReplacingUnpairedSurrogates(std::span<const char16_t> characters)
+-{
+-    return simdutf::utf8_length_from_utf16le_with_replacement(characters).count;
+-}
+-
+-size_t StringImpl::tryConvertUTF16ToUTF8(std::span<const char16_t> source, std::span<char8_t> destination)
+-{
+-    auto result = simdutf::convert_utf16le_to_utf8_with_errors(source, destination);
+-    if (result.error == simdutf::error_code::SUCCESS)
+-        return result.count;
+-    return notFound;
+-}
+-
+-void StringImpl::convertUTF16ToUTF8ReplacingUnpairedSurrogates(std::span<const char16_t> source, std::span<char8_t> destination)
+-{
+-    ASSERT_WITH_SECURITY_IMPLICATION(destination.size() == utf8LengthFromUTF16ReplacingUnpairedSurrogates(source));
+-    auto written = simdutf::convert_utf16le_to_utf8_with_replacement(source, destination);
+-    ASSERT_UNUSED(written, written == destination.size());
+-}
+-
+ NEVER_INLINE unsigned StringImpl::hashSlowCase() const
+ {
+     unsigned hash = is8Bit() ? StringHasher::computeHashAndMaskTop8Bits(span8()) : StringHasher::computeHashAndMaskTop8Bits(span16());
+diff --git a/Source/WTF/wtf/text/StringImpl.h b/Source/WTF/wtf/text/StringImpl.h
+index b37847f812a5e..72b88db1f8129 100644
+--- a/Source/WTF/wtf/text/StringImpl.h
++++ b/Source/WTF/wtf/text/StringImpl.h
+@@ -344,16 +344,6 @@ class StringImpl : private StringImplShape, public NoVirtualDestructorBase {
+ 
+     bool isSubString() const { return bufferOwnership() == BufferSubstring; }
+ 
+-    static WTF_EXPORT_PRIVATE ASCIICString asciiForCharacters(std::span<const Latin1Character> characters);
+-    static WTF_EXPORT_PRIVATE ASCIICString asciiForCharacters(std::span<const char16_t> characters);
+-
+-    static WTF_EXPORT_PRIVATE size_t utf8LengthFromUTF16(std::span<const char16_t> characters);
+-    static WTF_EXPORT_PRIVATE size_t utf8LengthFromUTF16ReplacingUnpairedSurrogates(std::span<const char16_t> characters);
+-    static WTF_EXPORT_PRIVATE size_t tryConvertUTF16ToUTF8(std::span<const char16_t> source, std::span<char8_t> destination);
+-    static WTF_EXPORT_PRIVATE void convertUTF16ToUTF8ReplacingUnpairedSurrogates(std::span<const char16_t> source, std::span<char8_t> destination);
+-    template<typename CharacterType, size_t inlineCapacity>
+-    static std::expected<void, UTF8ConversionError> convertToUTF8(std::span<const char16_t>, Vector<CharacterType, inlineCapacity>&, ConversionMode);
+-
+ private:
+     // The high bits of 'hash' are always empty, but we prefer to store our flags
+     // in the low bits because it makes them slightly more efficient to access.
+@@ -678,16 +668,6 @@ template<size_t inlineCapacity> NODELETE bool equalIgnoringNullity(const Vector<
+ template<typename CharacterType1, typename CharacterType2>
+ NODELETE SUPPRESS_NODELETE std::strong_ordering codePointCompare(std::span<const CharacterType1> characters1, std::span<const CharacterType2> characters2);
+ 
+-WTF_EXPORT_PRIVATE std::expected<UTF8CString, UTF8ConversionError> tryMakeUTF8CString(std::span<const Latin1Character>);
+-WTF_EXPORT_PRIVATE std::expected<UTF8CString, UTF8ConversionError> tryMakeUTF8CString(std::span<const char16_t>, ConversionMode = ConversionMode::Lenient);
+-WTF_EXPORT_PRIVATE UTF8CString makeUTF8CString(std::span<const Latin1Character>);
+-WTF_EXPORT_PRIVATE UTF8CString makeUTF8CString(std::span<const char16_t>, ConversionMode = ConversionMode::Lenient);
+-
+-template<typename Func>
+-std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8(NOESCAPE const Func&, std::span<const Latin1Character>);
+-template<typename Func>
+-std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8(NOESCAPE const Func&, std::span<const char16_t>, ConversionMode = ConversionMode::Lenient);
+-
+ NODELETE bool isUnicodeWhitespace(char16_t);
+ 
+ // Deprecated as this excludes U+0085 and U+00A0 which are part of Unicode's White_Space definition:
+@@ -1485,87 +1465,6 @@ inline Ref<StringImpl> StringImpl::createByReplacingInCharacters(std::span<const
+     return newImpl;
+ }
+ 
+-static inline std::span<const char8_t> nonNullEmptyUTF8Span()
+-{
+-    static constexpr char8_t empty = 0;
+-    return { &empty, 0 };
+-}
+-
+-template<typename Func>
+-inline std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8(NOESCAPE const Func& function, std::span<const Latin1Character> characters)
+-{
+-    if (characters.empty())
+-        return function(nonNullEmptyUTF8Span());
+-
+-    // Allocate a buffer big enough to hold all the characters
+-    // (an individual Latin1Character can only expand to 2 UTF-8 bytes).
+-    // Optimization ideas, if we find this function is hot:
+-    //  * We could speculatively create a CStringBuffer to contain 'length'
+-    //    characters, and resize if necessary (i.e. if the buffer contains
+-    //    non-ascii characters). (Alternatively, scan the buffer first for
+-    //    ascii characters, so we know this will be sufficient).
+-    //  * We could allocate a CStringBuffer with an appropriate size to
+-    //    have a good chance of being able to write the string into the
+-    //    buffer without reallocing (say, 1.5 x length).
+-
+-    if (productOverflows<size_t>(characters.size(), 2) || !isValidCapacityForVector<char8_t>(characters.size() * 2)) [[unlikely]]
+-        return makeUnexpected(UTF8ConversionError::OutOfMemory);
+-
+-#if CPU(ARM64)
+-    if (auto* firstNonASCII = find8NonASCII(characters)) {
+-        size_t prefixLength = firstNonASCII - characters.data();
+-        size_t remainingLength = characters.size() - prefixLength;
+-        Vector<char8_t, 1024> buffer(prefixLength + remainingLength * 2);
+-        memcpySpan(buffer.mutableSpan(), characters.first(prefixLength));
+-        auto result = Unicode::convert(characters.subspan(prefixLength), buffer.mutableSpan().subspan(prefixLength));
+-        ASSERT(result.code == Unicode::ConversionResultCode::Success); // 2x is sufficient for any conversion from Latin1
+-        return function(buffer.span().first(prefixLength + result.buffer.size()));
+-    }
+-    return function(byteCast<char8_t>(characters));
+-#else
+-    Vector<char8_t, 1024> buffer(characters.size() * 2);
+-    auto result = Unicode::convert(characters, buffer.mutableSpan());
+-    ASSERT(result.code == Unicode::ConversionResultCode::Success); // 2x is sufficient for any conversion from Latin1
+-    return function(result.buffer);
+-#endif
+-}
+-
+-template<typename CharacterType, size_t inlineCapacity>
+-inline std::expected<void, UTF8ConversionError> StringImpl::convertToUTF8(std::span<const char16_t> characters, Vector<CharacterType, inlineCapacity>& buffer, ConversionMode mode)
+-{
+-    // Exact unless there are unpaired surrogates, which make the conversion fail.
+-    size_t utf8Length = utf8LengthFromUTF16(characters);
+-    if (!isValidCapacityForVector<CharacterType>(utf8Length)) [[unlikely]]
+-        return makeUnexpected(UTF8ConversionError::OutOfMemory);
+-
+-    buffer.resizeToFit(utf8Length);
+-    if (tryConvertUTF16ToUTF8(characters, byteCast<char8_t>(buffer.mutableSpan())) != notFound)
+-        return { };
+-
+-    if (mode == ConversionMode::Strict)
+-        return makeUnexpected(UTF8ConversionError::Invalid);
+-
+-    utf8Length = utf8LengthFromUTF16ReplacingUnpairedSurrogates(characters);
+-    if (!isValidCapacityForVector<CharacterType>(utf8Length)) [[unlikely]]
+-        return makeUnexpected(UTF8ConversionError::OutOfMemory);
+-
+-    buffer.resizeToFit(utf8Length);
+-    convertUTF16ToUTF8ReplacingUnpairedSurrogates(characters, byteCast<char8_t>(buffer.mutableSpan()));
+-    return { };
+-}
+-
+-template<typename Func>
+-inline std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8(NOESCAPE const Func& function, std::span<const char16_t> characters, ConversionMode mode)
+-{
+-    if (characters.empty())
+-        return function(nonNullEmptyUTF8Span());
+-
+-    Vector<char8_t, 1024> bufferVector;
+-    if (auto result = StringImpl::convertToUTF8(characters, bufferVector, mode); !result)
+-        return makeUnexpected(result.error());
+-    return function(bufferVector.span());
+-}
+-
+ } // namespace WTF
+ 
+ using WTF::StaticStringImpl;
+diff --git a/Source/WTF/wtf/text/StringView.cpp b/Source/WTF/wtf/text/StringView.cpp
+index 065dd405a4d3a..3293c6e57f3de 100644
+--- a/Source/WTF/wtf/text/StringView.cpp
++++ b/Source/WTF/wtf/text/StringView.cpp
+@@ -30,10 +30,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ #include <unicode/ubrk.h>
+ #include <unicode/unorm2.h>
+ #include <wtf/ASCIICType.h>
+-#include <wtf/Borrow.h>
+ #include <wtf/HashMap.h>
+ #include <wtf/Lock.h>
+-#include <wtf/SIMDUTF.h>
+ #include <wtf/StdLibExtras.h>
+ #include <wtf/ZippedRange.h>
+ #include <wtf/text/AdaptiveStringSearcher.h>
+@@ -108,11 +106,26 @@ bool StringView::endsWithIgnoringASCIICase(StringView suffix) const
+     return ::WTF::endsWithIgnoringASCIICase(*this, suffix);
+ }
+ 
++template<typename CharacterType> static ASCIICString asciiForCharacters(std::span<const CharacterType> characters)
++{
++    // Printable ASCII characters 32..127 and the null character are
++    // preserved, characters outside of this range are converted to '?'.
++
++    std::span<char> characterBuffer;
++    auto result = ASCIICString::newUninitialized(characters.size(), characterBuffer);
++
++    size_t characterBufferIndex = 0;
++    for (auto character : characters)
++        characterBuffer[characterBufferIndex++] = character && (character < 0x20 || character > 0x7f) ? '?' : static_cast<char>(character);
++
++    return result;
++}
++
+ ASCIICString StringView::ascii() const
+ {
+     if (is8Bit())
+-        return StringImpl::asciiForCharacters(span8());
+-    return StringImpl::asciiForCharacters(span16());
++        return asciiForCharacters(span8());
++    return asciiForCharacters(span16());
+ }
+ 
+ std::expected<UTF8CString, UTF8ConversionError> tryMakeUTF8CString(StringView string, ConversionMode mode)
+@@ -124,6 +137,20 @@ std::expected<UTF8CString, UTF8ConversionError> tryMakeUTF8CString(StringView st
+     return tryMakeUTF8CString(string.span16(), mode);
+ }
+ 
++std::expected<UTF8CString, UTF8ConversionError> tryMakeUTF8CString(std::span<const Latin1Character> source)
++{
++    return tryGetUTF8([](std::span<const char8_t> converted) {
++        return UTF8CString { converted };
++    }, source);
++}
++
++std::expected<UTF8CString, UTF8ConversionError> tryMakeUTF8CString(std::span<const char16_t> characters, ConversionMode mode)
++{
++    return tryGetUTF8([](std::span<const char8_t> converted) {
++        return UTF8CString { converted };
++    }, characters, mode);
++}
++
+ UTF8CString makeUTF8CString(StringView string, ConversionMode mode)
+ {
+     auto expectedString = tryMakeUTF8CString(string, mode);
+@@ -131,17 +158,58 @@ UTF8CString makeUTF8CString(StringView string, ConversionMode mode)
+     return expectedString.value();
+ }
+ 
++UTF8CString makeUTF8CString(std::span<const Latin1Character> characters)
++{
++    auto expectedString = tryMakeUTF8CString(characters);
++    RELEASE_ASSERT(expectedString);
++    return expectedString.value();
++}
++
++UTF8CString makeUTF8CString(std::span<const char16_t> characters, ConversionMode mode)
++{
++    auto expectedString = tryMakeUTF8CString(characters, mode);
++    RELEASE_ASSERT(expectedString);
++    return expectedString.value();
++}
++
++template<typename CharacterType, size_t inlineCapacity>
++static std::expected<void, UTF8ConversionError> convertUTF16ToUTF8(std::span<const char16_t> characters, Vector<CharacterType, inlineCapacity>& buffer, ConversionMode mode)
++{
++    // Exact unless there are unpaired surrogates, which make the conversion fail.
++    size_t utf8Length = Unicode::lengthUTF8AssumingWellFormed(characters);
++    if (!isValidCapacityForVector<CharacterType>(utf8Length)) [[unlikely]]
++        return makeUnexpected(UTF8ConversionError::OutOfMemory);
++
++    buffer.resizeToFit(utf8Length);
++    if (Unicode::convertWellFormedIntoBuffer(characters, byteCast<char8_t>(buffer.mutableSpan())))
++        return { };
++
++    if (mode == ConversionMode::Strict)
++        return makeUnexpected(UTF8ConversionError::Invalid);
++
++    utf8Length = Unicode::lengthUTF8(characters);
++    if (!isValidCapacityForVector<CharacterType>(utf8Length)) [[unlikely]]
++        return makeUnexpected(UTF8ConversionError::OutOfMemory);
++
++    buffer.resizeToFit(utf8Length);
++    Unicode::convertReplacingUnpairedSurrogatesIntoBuffer(characters, byteCast<char8_t>(buffer.mutableSpan()));
++    return { };
++}
++
++std::expected<void, UTF8ConversionError> convertToUTF8(std::span<const char16_t> characters, Vector<char8_t, 1024>& buffer, ConversionMode mode)
++{
++    return convertUTF16ToUTF8(characters, buffer, mode);
++}
++
+ Vector<uint8_t> utf8Bytes(StringView string)
+ {
+     if (string.is8Bit()) {
+-        auto characters = byteCast<uint8_t>(string.span8());
+-        Vector<uint8_t> bytes(simdutf::utf8_length_from_latin1(characters));
+-        auto bytesWritten = simdutf::convert_latin1_to_utf8(characters, borrow(bytes)->mutableSpan());
+-        ASSERT_UNUSED(bytesWritten, bytesWritten == bytes.size());
++        Vector<uint8_t> bytes(Unicode::lengthUTF8(string.span8()));
++        Unicode::convertIntoBuffer(string.span8(), byteCast<char8_t>(bytes.mutableSpan()));
+         return bytes;
+     }
+     Vector<uint8_t> bytes;
+-    auto result = StringImpl::convertToUTF8(string.span16(), bytes, ConversionMode::Lenient);
++    auto result = convertUTF16ToUTF8(string.span16(), bytes, ConversionMode::Lenient);
+     RELEASE_ASSERT(result);
+     return bytes;
+ }
+@@ -456,8 +524,8 @@ String normalizedNFC(const String& string)
+ size_t utf8Length(StringView string)
+ {
+     if (string.is8Bit())
+-        return simdutf::utf8_length_from_latin1(byteCast<uint8_t>(string.span8()));
+-    return StringImpl::utf8LengthFromUTF16ReplacingUnpairedSurrogates(string.span16());
++        return Unicode::lengthUTF8(string.span8());
++    return Unicode::lengthUTF8(string.span16());
+ }
+ 
+ bool equalRespectingNullity(StringView a, StringView b)
+diff --git a/Source/WTF/wtf/text/StringView.h b/Source/WTF/wtf/text/StringView.h
+index 70e8c4fd64768..67dfd88c834fd 100644
+--- a/Source/WTF/wtf/text/StringView.h
++++ b/Source/WTF/wtf/text/StringView.h
+@@ -299,10 +299,19 @@ NODELETE inline bool codePointCompareLessThan(StringView a, StringView b)
+ WTF_EXPORT_PRIVATE size_t utf8Length(StringView);
+ 
+ WTF_EXPORT_PRIVATE std::expected<UTF8CString, UTF8ConversionError> tryMakeUTF8CString(StringView, ConversionMode = ConversionMode::Lenient);
++WTF_EXPORT_PRIVATE std::expected<UTF8CString, UTF8ConversionError> tryMakeUTF8CString(std::span<const Latin1Character>);
++WTF_EXPORT_PRIVATE std::expected<UTF8CString, UTF8ConversionError> tryMakeUTF8CString(std::span<const char16_t>, ConversionMode = ConversionMode::Lenient);
+ WTF_EXPORT_PRIVATE UTF8CString makeUTF8CString(StringView, ConversionMode = ConversionMode::Lenient);
++WTF_EXPORT_PRIVATE UTF8CString makeUTF8CString(std::span<const Latin1Character>);
++WTF_EXPORT_PRIVATE UTF8CString makeUTF8CString(std::span<const char16_t>, ConversionMode = ConversionMode::Lenient);
+ 
+ template<typename Func>
+ std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8(NOESCAPE const Func&, StringView, ConversionMode = ConversionMode::Lenient);
++template<typename Func>
++std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8(NOESCAPE const Func&, std::span<const Latin1Character>);
++template<typename Func>
++std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8(NOESCAPE const Func&, std::span<const char16_t>, ConversionMode = ConversionMode::Lenient);
++WTF_EXPORT_PRIVATE std::expected<void, UTF8ConversionError> convertToUTF8(std::span<const char16_t>, Vector<char8_t, 1024>&, ConversionMode);
+ 
+ } // namespace WTF
+ 
+@@ -1587,6 +1596,63 @@ inline bool AtomString::endsWithIgnoringASCIICase(StringView string) const
+     return m_string.endsWithIgnoringASCIICase(string);
+ }
+ 
++static inline std::span<const char8_t> nonNullEmptyUTF8Span()
++{
++    static constexpr char8_t empty = 0;
++    return { &empty, 0 };
++}
++
++template<typename Func>
++inline std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8(NOESCAPE const Func& function, std::span<const Latin1Character> characters)
++{
++    if (characters.empty())
++        return function(nonNullEmptyUTF8Span());
++
++    // Allocate a buffer big enough to hold all the characters
++    // (an individual Latin1Character can only expand to 2 UTF-8 bytes).
++    // Optimization ideas, if we find this function is hot:
++    //  * We could speculatively create a CStringBuffer to contain 'length'
++    //    characters, and resize if necessary (i.e. if the buffer contains
++    //    non-ascii characters). (Alternatively, scan the buffer first for
++    //    ascii characters, so we know this will be sufficient).
++    //  * We could allocate a CStringBuffer with an appropriate size to
++    //    have a good chance of being able to write the string into the
++    //    buffer without reallocing (say, 1.5 x length).
++
++    if (productOverflows<size_t>(characters.size(), 2) || !isValidCapacityForVector<char8_t>(characters.size() * 2)) [[unlikely]]
++        return makeUnexpected(UTF8ConversionError::OutOfMemory);
++
++#if CPU(ARM64)
++    if (auto* firstNonASCII = find8NonASCII(characters)) {
++        size_t prefixLength = firstNonASCII - characters.data();
++        size_t remainingLength = characters.size() - prefixLength;
++        Vector<char8_t, 1024> buffer(prefixLength + remainingLength * 2);
++        memcpySpan(buffer.mutableSpan(), characters.first(prefixLength));
++        auto result = Unicode::convert(characters.subspan(prefixLength), buffer.mutableSpan().subspan(prefixLength));
++        ASSERT(result.code == Unicode::ConversionResultCode::Success); // 2x is sufficient for any conversion from Latin1
++        return function(buffer.span().first(prefixLength + result.buffer.size()));
++    }
++    return function(byteCast<char8_t>(characters));
++#else
++    Vector<char8_t, 1024> buffer(characters.size() * 2);
++    auto result = Unicode::convert(characters, buffer.mutableSpan());
++    ASSERT(result.code == Unicode::ConversionResultCode::Success); // 2x is sufficient for any conversion from Latin1
++    return function(result.buffer);
++#endif
++}
++
++template<typename Func>
++inline std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8(NOESCAPE const Func& function, std::span<const char16_t> characters, ConversionMode mode)
++{
++    if (characters.empty())
++        return function(nonNullEmptyUTF8Span());
++
++    Vector<char8_t, 1024> bufferVector;
++    if (auto result = convertToUTF8(characters, bufferVector, mode); !result)
++        return makeUnexpected(result.error());
++    return function(bufferVector.span());
++}
++
+ template<typename Func>
+ inline std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8(NOESCAPE const Func& function, StringView string, ConversionMode mode)
+ {
+diff --git a/Source/WTF/wtf/text/WTFString.cpp b/Source/WTF/wtf/text/WTFString.cpp
+index dc6b34a69db2e..050991cb49b0f 100644
+--- a/Source/WTF/wtf/text/WTFString.cpp
++++ b/Source/WTF/wtf/text/WTFString.cpp
+@@ -387,9 +387,7 @@ Vector<String> String::splitAllowingEmptyEntries(StringView separator) const
+ 
+ ASCIICString String::ascii() const
+ {
+-    if (is8Bit())
+-        return StringImpl::asciiForCharacters(span8());
+-    return StringImpl::asciiForCharacters(span16());
++    return StringView { *this }.ascii();
+ }
+ 
+ Latin1CString String::latin1() const
+diff --git a/Source/WTF/wtf/unicode/UTF8Conversion.cpp b/Source/WTF/wtf/unicode/UTF8Conversion.cpp
+index 62b941da8fdfd..47504f1c213fd 100644
+--- a/Source/WTF/wtf/unicode/UTF8Conversion.cpp
++++ b/Source/WTF/wtf/unicode/UTF8Conversion.cpp
+@@ -151,6 +151,42 @@ ConversionResult<char16_t> convertReplacingInvalidSequences(std::span<const char
+     return convertInternal<Replacement::ReplaceInvalidSequences>(source, buffer);
+ }
+ 
++size_t lengthUTF8(std::span<const Latin1Character> source)
++{
++    return simdutf::utf8_length_from_latin1(byteCast<uint8_t>(source));
++}
++
++size_t lengthUTF8(std::span<const char16_t> source)
++{
++    return simdutf::utf8_length_from_utf16le_with_replacement(source).count;
++}
++
++size_t lengthUTF8AssumingWellFormed(std::span<const char16_t> source)
++{
++    return simdutf::utf8_length_from_utf16le(source);
++}
++
++// simdutf only reads the source and writes to the buffer, but the static analyzer cannot follow its dispatch.
++SUPPRESS_NODELETE void convertIntoBuffer(std::span<const Latin1Character> source, std::span<char8_t> buffer)
++{
++    ASSERT(buffer.size() == lengthUTF8(source));
++    auto written = simdutf::convert_latin1_to_utf8(byteCast<char>(source), buffer);
++    ASSERT_UNUSED(written, written == buffer.size());
++}
++
++SUPPRESS_NODELETE bool convertWellFormedIntoBuffer(std::span<const char16_t> source, std::span<char8_t> buffer)
++{
++    ASSERT(buffer.size() >= lengthUTF8AssumingWellFormed(source));
++    return simdutf::convert_utf16le_to_utf8_with_errors(source, buffer).error == simdutf::error_code::SUCCESS;
++}
++
++SUPPRESS_NODELETE void convertReplacingUnpairedSurrogatesIntoBuffer(std::span<const char16_t> source, std::span<char8_t> buffer)
++{
++    ASSERT_WITH_SECURITY_IMPLICATION(buffer.size() == lengthUTF8(source));
++    auto written = simdutf::convert_utf16le_to_utf8_with_replacement(source, buffer);
++    ASSERT_UNUSED(written, written == buffer.size());
++}
++
+ std::span<const char8_t> checkUTF8WithoutUTF16Length(std::span<const char8_t> source)
+ {
+     auto result = simdutf::validate_utf8_with_errors(source);
+diff --git a/Source/WTF/wtf/unicode/UTF8Conversion.h b/Source/WTF/wtf/unicode/UTF8Conversion.h
+index ea03a93a651e5..534477f46bbdc 100644
+--- a/Source/WTF/wtf/unicode/UTF8Conversion.h
++++ b/Source/WTF/wtf/unicode/UTF8Conversion.h
+@@ -52,6 +52,18 @@ NODELETE WTF_EXPORT_PRIVATE ConversionResult<char8_t> convert(std::span<const La
+ WTF_EXPORT_PRIVATE ConversionResult<char16_t> convertReplacingInvalidSequences(std::span<const char8_t>, std::span<char16_t>);
+ NODELETE WTF_EXPORT_PRIVATE ConversionResult<char8_t> convertReplacingInvalidSequences(std::span<const char16_t>, std::span<char8_t>);
+ 
++// Unpaired surrogates count as replacement characters.
++WTF_EXPORT_PRIVATE size_t lengthUTF8(std::span<const Latin1Character>);
++WTF_EXPORT_PRIVATE size_t lengthUTF8(std::span<const char16_t>);
++
++// Unlike the conversions above, which convert as much as fits, these rely on the caller to size the buffer.
++// convertIntoBuffer() and convertReplacingUnpairedSurrogatesIntoBuffer() need a buffer of exactly lengthUTF8().
++// lengthUTF8AssumingWellFormed() is exact if there are no unpaired surrogates, and convertWellFormedIntoBuffer() fails if there are.
++WTF_EXPORT_PRIVATE size_t lengthUTF8AssumingWellFormed(std::span<const char16_t>);
++NODELETE WTF_EXPORT_PRIVATE void convertIntoBuffer(std::span<const Latin1Character>, std::span<char8_t>);
++NODELETE WTF_EXPORT_PRIVATE bool convertWellFormedIntoBuffer(std::span<const char16_t>, std::span<char8_t>);
++NODELETE WTF_EXPORT_PRIVATE void convertReplacingUnpairedSurrogatesIntoBuffer(std::span<const char16_t>, std::span<char8_t>);
++
+ NODELETE WTF_EXPORT_PRIVATE bool equal(std::span<const char16_t>, std::span<const char8_t>);
+ NODELETE WTF_EXPORT_PRIVATE bool equal(std::span<const Latin1Character>, std::span<const char8_t>);
+ 

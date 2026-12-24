@@ -1,0 +1,689 @@
+From 55def1256bcb2ed2cf462d8cb5b4784ce16de526 Mon Sep 17 00:00:00 2001
+From: Anthony Tarbinian <a_tarbinian@apple.com>
+Date: Mon, 12 Oct 2026 08:54:13 -0700
+Subject: [PATCH] Add ProofOfPossessionCoordinator
+ https://bugs.webkit.org/show_bug.cgi?id=326845 rdar://189542235
+
+Reviewed by Pascoe.
+
+Define ProofOfPossessionCoordinator which handles incoming requests,
+validation, security checks, aborting requests and more.
+
+The validator require the origin of the requesting frame to be the same
+as all of its ancestors. Multiple requests at the same time are also not
+allowed. For mediation, user consent is required. Documents are also required
+to be focused and visible.
+
+The coordinator also routes a pre-flight check called isAvailable to the
+ProofOfPossessionCoordinatorClient.
+
+AuthenticatorCoordinator also used the same same-origin-with-ancestors check,
+so I lifted a shared version into Document::isSameOriginWithAncestors().
+Its behavior is unchanged.
+
+* Source/WebCore/Headers.cmake:
+* Source/WebCore/Modules/proofofpossession/ProofOfPossessionCoordinator.cpp: Added.
+* Source/WebCore/Modules/proofofpossession/ProofOfPossessionCoordinator.h: Added.
+* Source/WebCore/Modules/proofofpossession/ProofOfPossessionCoordinatorClient.h: Added.
+* Source/WebCore/Modules/proofofpossession/ProofOfPossessionCredential.cpp:
+* Source/WebCore/Modules/proofofpossession/ProofOfPossessionCredential.h:
+* Source/WebCore/Modules/webauthn/AuthenticatorCoordinator.cpp:
+* Source/WebCore/Sources.txt:
+* Source/WebCore/WebCore.xcodeproj/project.pbxproj:
+* Source/WebCore/dom/Document.cpp:
+* Source/WebCore/dom/Document.h:
+* Source/WebCore/page/Page.cpp:
+* Source/WebCore/page/Page.h:
+* Source/WebCore/page/PageConfiguration.cpp:
+* Source/WebCore/page/PageConfiguration.h:
+
+Canonical link: https://commits.webkit.org/323465@main
+---
+ Source/WebCore/Headers.cmake                  |   1 +
+ .../ProofOfPossessionCoordinator.cpp          | 195 ++++++++++++++++++
+ .../ProofOfPossessionCoordinator.h            |  69 +++++++
+ .../ProofOfPossessionCoordinatorClient.h      |  57 +++++
+ .../ProofOfPossessionCredential.cpp           |  32 +++
+ .../ProofOfPossessionCredential.h             |  12 ++
+ .../webauthn/AuthenticatorCoordinator.cpp     |   2 +-
+ Source/WebCore/Sources.txt                    |   1 +
+ .../WebCore/WebCore.xcodeproj/project.pbxproj |  10 +
+ Source/WebCore/dom/Document.cpp               |  11 +
+ Source/WebCore/dom/Document.h                 |   3 +
+ Source/WebCore/page/Page.cpp                  |   5 +
+ Source/WebCore/page/Page.h                    |   7 +
+ Source/WebCore/page/PageConfiguration.cpp     |   1 +
+ Source/WebCore/page/PageConfiguration.h       |   5 +
+ 15 files changed, 410 insertions(+), 1 deletion(-)
+ create mode 100644 Source/WebCore/Modules/proofofpossession/ProofOfPossessionCoordinator.cpp
+ create mode 100644 Source/WebCore/Modules/proofofpossession/ProofOfPossessionCoordinator.h
+ create mode 100644 Source/WebCore/Modules/proofofpossession/ProofOfPossessionCoordinatorClient.h
+
+diff --git a/Source/WebCore/Headers.cmake b/Source/WebCore/Headers.cmake
+index 8590e402d6568..95fd6ddc4a99b 100644
+--- a/Source/WebCore/Headers.cmake
++++ b/Source/WebCore/Headers.cmake
+@@ -662,6 +662,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
+     Modules/plugins/PluginReplacement.h
+     Modules/plugins/YouTubePluginReplacement.h
+ 
++    Modules/proofofpossession/ProofOfPossessionCoordinatorClient.h
+     Modules/proofofpossession/ProofOfPossessionProviderData.h
+     Modules/proofofpossession/ProofOfPossessionRequest.h
+     Modules/proofofpossession/ProofOfPossessionResponse.h
+diff --git a/Source/WebCore/Modules/proofofpossession/ProofOfPossessionCoordinator.cpp b/Source/WebCore/Modules/proofofpossession/ProofOfPossessionCoordinator.cpp
+new file mode 100644
+index 0000000000000..dce45c16dbfb3
+--- /dev/null
++++ b/Source/WebCore/Modules/proofofpossession/ProofOfPossessionCoordinator.cpp
+@@ -0,0 +1,195 @@
++/*
++ * Copyright (C) 2026 Apple Inc. All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include "config.h"
++#include "ProofOfPossessionCoordinator.h"
++
++#if ENABLE(PROOF_OF_POSSESSION)
++
++#include "AbortSignal.h"
++#include "DocumentPage.h"
++#include "DocumentSecurityOrigin.h"
++#include "DocumentWindow.h"
++#include "Exception.h"
++#include "FrameDestructionObserverInlines.h"
++#include "JSBasicCredential.h"
++#include "JSDOMConvertBoolean.h"
++#include "JSDOMConvertInterface.h"
++#include "JSDOMConvertNullable.h"
++#include "JSDOMPromiseDeferred.h"
++#include "JSValueInWrappedObjectInlines.h"
++#include "LocalDOMWindow.h"
++#include "LocalFrame.h"
++#include "MediationRequirement.h"
++#include "Page.h"
++#include "ProofOfPossessionCoordinatorClient.h"
++#include "ProofOfPossessionCredential.h"
++#include "ProofOfPossessionRequest.h"
++#include "ProofOfPossessionResponse.h"
++#include "SecurityOrigin.h"
++#include <wtf/TZoneMallocInlines.h>
++#include <wtf/URL.h>
++
++namespace WebCore {
++
++WTF_MAKE_TZONE_ALLOCATED_IMPL(ProofOfPossessionCoordinatorClient);
++WTF_MAKE_TZONE_ALLOCATED_IMPL(ProofOfPossessionCoordinator);
++
++ProofOfPossessionCoordinator::ProofOfPossessionCoordinator(Page& page, std::unique_ptr<ProofOfPossessionCoordinatorClient>&& client)
++    : m_page(page)
++    , m_client(WTF::move(client))
++{
++}
++
++ProofOfPossessionCoordinator::~ProofOfPossessionCoordinator() = default;
++
++void ProofOfPossessionCoordinator::ref() const
++{
++    m_page->ref();
++}
++
++void ProofOfPossessionCoordinator::deref() const
++{
++    m_page->deref();
++}
++
++void ProofOfPossessionCoordinator::discoverFromExternalSource(const Document& document, ProofOfPossessionRequest&& request, MediationRequirement mediation, RefPtr<AbortSignal>&& signal, CredentialPromise&& promise)
++{
++    if (mediation == MediationRequirement::Conditional) {
++        promise.reject(Exception { ExceptionCode::TypeError, "Conditional mediation is not supported for proof of possession credentials."_s });
++        return;
++    }
++
++    if (mediation == MediationRequirement::Silent) {
++        promise.resolve(nullptr);
++        return;
++    }
++
++    if (m_hasPendingRequest) {
++        promise.reject(Exception { ExceptionCode::NotAllowedError, "A proof of possession request is already in progress."_s });
++        return;
++    }
++
++    Ref callerOrigin = document.securityOrigin();
++    if (callerOrigin->isOpaque()) {
++        promise.reject(Exception { ExceptionCode::SecurityError, "The credential operation is not allowed in an opaque origin."_s });
++        return;
++    }
++
++    if (!m_client) {
++        promise.reject(Exception { ExceptionCode::NotSupportedError, "Proof of possession is not supported."_s });
++        return;
++    }
++
++    if (!document.isSameOriginWithAncestors()) {
++        promise.reject(Exception { ExceptionCode::NotAllowedError, "The origin of the document is not the same as its ancestors."_s });
++        return;
++    }
++
++    RefPtr frame = document.frame();
++    RefPtr window = document.window();
++    if (!frame || !window || !document.page()) {
++        promise.reject(Exception { ExceptionCode::InvalidStateError, "Preconditions for calling .get() are not met."_s });
++        return;
++    }
++
++    if (!document.isFullyActiveAndHasUserAttention()) {
++        promise.reject(Exception { ExceptionCode::NotAllowedError, "The document must be focused and visible."_s });
++        return;
++    }
++
++    if (auto exception = validateProofOfPossessionRequest(request)) {
++        promise.reject(WTF::move(*exception));
++        return;
++    }
++
++    if (URL::hostIsIPAddress(callerOrigin->domain())) {
++        promise.reject(Exception { ExceptionCode::SecurityError, "The effective domain of the document is not a valid domain."_s });
++        return;
++    }
++
++    if (request.relyingPartyIdentifier.isEmpty())
++        request.relyingPartyIdentifier = callerOrigin->domain();
++
++    if (!callerOrigin->isMatchingRegistrableDomainSuffix(request.relyingPartyIdentifier)) {
++        promise.reject(Exception { ExceptionCode::SecurityError, "The origin of the document is not authorized for the provided RP ID."_s });
++        return;
++    }
++
++    // Consume the activation last, so that a request rejected for invalid input doesn't use it up.
++    if (!window->consumeTransientActivation()) {
++        promise.reject(Exception { ExceptionCode::NotAllowedError, "Calling get() needs to be triggered by an activation triggering user event."_s });
++        return;
++    }
++
++    m_hasPendingRequest = true;
++
++    std::optional<uint32_t> abortAlgorithmIdentifier;
++    if (signal) {
++        abortAlgorithmIdentifier = signal->addAlgorithm([weakThis = WeakPtr { *this }](JSC::JSValue) {
++            RefPtr protectedThis = weakThis.get();
++            if (!protectedThis || !protectedThis->m_hasPendingRequest)
++                return;
++            // The UI process answers the pending request once it is cancelled, and that answer rejects the promise.
++            protectedThis->m_client->cancel([] { });
++        });
++    }
++
++    m_client->requestProofOfPossession(*frame, request, [weakThis = WeakPtr { *this }, promise = WTF::move(promise), signal = WTF::move(signal), abortAlgorithmIdentifier](std::expected<ProofOfPossessionResponse, ExceptionData>&& result) mutable {
++        if (RefPtr protectedThis = weakThis.get())
++            protectedThis->m_hasPendingRequest = false;
++
++        if (abortAlgorithmIdentifier)
++            signal->removeAlgorithm(*abortAlgorithmIdentifier);
++
++        if (signal && signal->aborted()) {
++            promise.rejectType<IDLAny>(signal->reason().getValue());
++            return;
++        }
++
++        if (!result) {
++            promise.reject(WTF::move(result.error()).toException());
++            return;
++        }
++
++        promise.resolve(ProofOfPossessionCredential::create(WTF::move(*result)).ptr());
++    });
++}
++
++void ProofOfPossessionCoordinator::isAvailable(const Document& document, DOMPromiseDeferred<IDLBoolean>&& promise)
++{
++    if (!m_client || !document.isFullyActive() || document.securityOrigin().isOpaque() || !document.isSameOriginWithAncestors()) {
++        promise.resolve(false);
++        return;
++    }
++
++    m_client->isAvailable([promise = WTF::move(promise)](bool isAvailable) mutable {
++        promise.resolve(isAvailable);
++    });
++}
++
++} // namespace WebCore
++
++#endif // ENABLE(PROOF_OF_POSSESSION)
+diff --git a/Source/WebCore/Modules/proofofpossession/ProofOfPossessionCoordinator.h b/Source/WebCore/Modules/proofofpossession/ProofOfPossessionCoordinator.h
+new file mode 100644
+index 0000000000000..3f96d0555779a
+--- /dev/null
++++ b/Source/WebCore/Modules/proofofpossession/ProofOfPossessionCoordinator.h
+@@ -0,0 +1,69 @@
++/*
++ * Copyright (C) 2026 Apple Inc. All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#if ENABLE(PROOF_OF_POSSESSION)
++
++#include <WebCore/IDLTypes.h>
++#include <wtf/Noncopyable.h>
++#include <wtf/TZoneMalloc.h>
++#include <wtf/WeakPtr.h>
++
++namespace WebCore {
++
++class AbortSignal;
++class BasicCredential;
++class Document;
++class Page;
++class ProofOfPossessionCoordinatorClient;
++enum class MediationRequirement : uint8_t;
++struct ProofOfPossessionRequest;
++template<typename IDLType> class DOMPromiseDeferred;
++
++using CredentialPromise = DOMPromiseDeferred<IDLNullable<IDLInterface<BasicCredential>>>;
++
++class ProofOfPossessionCoordinator final : public CanMakeWeakPtr<ProofOfPossessionCoordinator> {
++    WTF_MAKE_TZONE_ALLOCATED(ProofOfPossessionCoordinator);
++    WTF_MAKE_NONCOPYABLE(ProofOfPossessionCoordinator);
++public:
++    ProofOfPossessionCoordinator(Page&, std::unique_ptr<ProofOfPossessionCoordinatorClient>&&);
++    ~ProofOfPossessionCoordinator();
++
++    void NODELETE ref() const;
++    void deref() const;
++
++    void discoverFromExternalSource(const Document&, ProofOfPossessionRequest&&, MediationRequirement, RefPtr<AbortSignal>&&, CredentialPromise&&);
++    void isAvailable(const Document&, DOMPromiseDeferred<IDLBoolean>&&);
++
++private:
++    WeakRef<Page> m_page;
++    std::unique_ptr<ProofOfPossessionCoordinatorClient> m_client;
++    bool m_hasPendingRequest { false };
++};
++
++} // namespace WebCore
++
++#endif // ENABLE(PROOF_OF_POSSESSION)
+diff --git a/Source/WebCore/Modules/proofofpossession/ProofOfPossessionCoordinatorClient.h b/Source/WebCore/Modules/proofofpossession/ProofOfPossessionCoordinatorClient.h
+new file mode 100644
+index 0000000000000..548e6a6e41428
+--- /dev/null
++++ b/Source/WebCore/Modules/proofofpossession/ProofOfPossessionCoordinatorClient.h
+@@ -0,0 +1,57 @@
++/*
++ * Copyright (C) 2026 Apple Inc. All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#if ENABLE(PROOF_OF_POSSESSION)
++
++#include <WebCore/ExceptionData.h>
++#include <WebCore/ProofOfPossessionResponse.h>
++#include <wtf/CompletionHandler.h>
++#include <wtf/Noncopyable.h>
++#include <wtf/TZoneMalloc.h>
++
++namespace WebCore {
++
++class LocalFrame;
++struct ProofOfPossessionRequest;
++
++class ProofOfPossessionCoordinatorClient {
++    WTF_MAKE_TZONE_ALLOCATED(ProofOfPossessionCoordinatorClient);
++    WTF_MAKE_NONCOPYABLE(ProofOfPossessionCoordinatorClient);
++public:
++    using RequestCompletionHandler = CompletionHandler<void(std::expected<ProofOfPossessionResponse, ExceptionData>&&)>;
++
++    ProofOfPossessionCoordinatorClient() = default;
++    virtual ~ProofOfPossessionCoordinatorClient() = default;
++
++    virtual void requestProofOfPossession(const LocalFrame&, const ProofOfPossessionRequest&, RequestCompletionHandler&&) = 0;
++    virtual void isAvailable(CompletionHandler<void(bool)>&&) = 0;
++    virtual void cancel(CompletionHandler<void()>&&) = 0;
++};
++
++} // namespace WebCore
++
++#endif // ENABLE(PROOF_OF_POSSESSION)
+diff --git a/Source/WebCore/Modules/proofofpossession/ProofOfPossessionCredential.cpp b/Source/WebCore/Modules/proofofpossession/ProofOfPossessionCredential.cpp
+index 106bce09de1a6..57432161cd5b1 100644
+--- a/Source/WebCore/Modules/proofofpossession/ProofOfPossessionCredential.cpp
++++ b/Source/WebCore/Modules/proofofpossession/ProofOfPossessionCredential.cpp
+@@ -28,6 +28,13 @@
+ 
+ #if ENABLE(PROOF_OF_POSSESSION)
+ 
++#include "AbortSignal.h"
++#include "DocumentPage.h"
++#include "JSDOMPromiseDeferred.h"
++#include "MediationRequirement.h"
++#include "Page.h"
++#include "ProofOfPossessionCoordinator.h"
++#include "ProofOfPossessionRequest.h"
+ #include "ProofOfPossessionResponse.h"
+ #include <wtf/UUID.h>
+ 
+@@ -51,6 +58,31 @@ ProofOfPossessionCredential::ProofOfPossessionCredential(ProofOfPossessionRespon
+ 
+ ProofOfPossessionCredential::~ProofOfPossessionCredential() = default;
+ 
++void ProofOfPossessionCredential::discoverFromExternalSource(const Document& document, ProofOfPossessionRequest&& request, MediationRequirement mediation, RefPtr<AbortSignal>&& signal, CredentialPromise&& promise)
++{
++    RefPtr page = document.page();
++    if (!page) {
++        promise.reject(Exception { ExceptionCode::InvalidStateError, "Preconditions for calling .get() are not met."_s });
++        return;
++    }
++    page->proofOfPossessionCoordinator().discoverFromExternalSource(document, WTF::move(request), mediation, WTF::move(signal), WTF::move(promise));
++}
++
++void ProofOfPossessionCredential::isAvailable(Document& document, DOMPromiseDeferred<IDLBoolean>&& promise)
++{
++    RefPtr page = document.page();
++    if (!page) {
++        promise.reject(Exception { ExceptionCode::InvalidStateError });
++        return;
++    }
++    page->proofOfPossessionCoordinator().isAvailable(document, WTF::move(promise));
++}
++
++void ProofOfPossessionCredential::isConditionalMediationAvailable(DOMPromiseDeferred<IDLBoolean>&& promise)
++{
++    promise.resolve(false);
++}
++
+ } // namespace WebCore
+ 
+ #endif // ENABLE(PROOF_OF_POSSESSION)
+diff --git a/Source/WebCore/Modules/proofofpossession/ProofOfPossessionCredential.h b/Source/WebCore/Modules/proofofpossession/ProofOfPossessionCredential.h
+index 49d8bb60631eb..5681f52b02c82 100644
+--- a/Source/WebCore/Modules/proofofpossession/ProofOfPossessionCredential.h
++++ b/Source/WebCore/Modules/proofofpossession/ProofOfPossessionCredential.h
+@@ -28,17 +28,29 @@
+ #if ENABLE(PROOF_OF_POSSESSION)
+ 
+ #include <WebCore/BasicCredential.h>
++#include <WebCore/IDLTypes.h>
+ #include <WebCore/ProofOfPossessionProviderInfo.h>
+ 
+ namespace WebCore {
+ 
++class AbortSignal;
++class Document;
++enum class MediationRequirement : uint8_t;
++struct ProofOfPossessionRequest;
+ struct ProofOfPossessionResponse;
++template<typename IDLType> class DOMPromiseDeferred;
++
++using CredentialPromise = DOMPromiseDeferred<IDLNullable<IDLInterface<BasicCredential>>>;
+ 
+ class ProofOfPossessionCredential : public BasicCredential {
+ public:
+     static Ref<ProofOfPossessionCredential> create(ProofOfPossessionResponse&&);
+     virtual ~ProofOfPossessionCredential();
+ 
++    static void discoverFromExternalSource(const Document&, ProofOfPossessionRequest&&, MediationRequirement, RefPtr<AbortSignal>&&, CredentialPromise&&);
++    static void isAvailable(Document&, DOMPromiseDeferred<IDLBoolean>&&);
++    static void isConditionalMediationAvailable(DOMPromiseDeferred<IDLBoolean>&&);
++
+     Ref<ArrayBuffer> encryptedIdentifierWithProof() const { return m_encryptedIdentifierWithProof; }
+     RefPtr<ProofOfPossessionProviderInfo> providerData() const { return m_providerData; }
+     RefPtr<ArrayBuffer> issuerPublicKey() const { return m_issuerPublicKey; }
+diff --git a/Source/WebCore/Modules/webauthn/AuthenticatorCoordinator.cpp b/Source/WebCore/Modules/webauthn/AuthenticatorCoordinator.cpp
+index c3c1b3a47af4d..d0da2a442d18f 100644
+--- a/Source/WebCore/Modules/webauthn/AuthenticatorCoordinator.cpp
++++ b/Source/WebCore/Modules/webauthn/AuthenticatorCoordinator.cpp
+@@ -168,7 +168,7 @@ void AuthenticatorCoordinator::create(const Document& document, CredentialCreati
+     const auto& options = createOptions.publicKey.value();
+ 
+     // Step 2.
+-    if (scopeAndCrossOriginParent(document).first != WebAuthn::Scope::SameOrigin) {
++    if (!document.isSameOriginWithAncestors()) {
+         promise.reject(Exception { ExceptionCode::NotAllowedError, "The origin of the document is not the same as its ancestors."_s });
+         return;
+     }
+diff --git a/Source/WebCore/Sources.txt b/Source/WebCore/Sources.txt
+index 28cab4fe359e4..4a016691bdc13 100644
+--- a/Source/WebCore/Sources.txt
++++ b/Source/WebCore/Sources.txt
+@@ -389,6 +389,7 @@ Modules/pictureinpicture/DocumentPictureInPicture.cpp
+ Modules/pictureinpicture/HTMLVideoElementPictureInPicture.cpp
+ Modules/pictureinpicture/PictureInPictureEvent.cpp
+ Modules/pictureinpicture/PictureInPictureWindow.cpp
++Modules/proofofpossession/ProofOfPossessionCoordinator.cpp
+ Modules/proofofpossession/ProofOfPossessionCredential.cpp
+ Modules/proofofpossession/ProofOfPossessionProviderInfo.cpp
+ Modules/proofofpossession/ProofOfPossessionRequest.cpp
+diff --git a/Source/WebCore/WebCore.xcodeproj/project.pbxproj b/Source/WebCore/WebCore.xcodeproj/project.pbxproj
+index ea94b81b1f342..1b086417d93c7 100644
+--- a/Source/WebCore/WebCore.xcodeproj/project.pbxproj
++++ b/Source/WebCore/WebCore.xcodeproj/project.pbxproj
+@@ -7601,6 +7601,8 @@
+ 		1EDD4EAC360A2C058339C9A8 /* ProofOfPossessionProviderData.h in Headers */ = {isa = PBXBuildFile; fileRef = 3D6204E043248DA5C91B85A3 /* ProofOfPossessionProviderData.h */; settings = {ATTRIBUTES = (Private, ); }; };
+ 		86721D4F7D1D46A6B80B9F9A /* DebuggerSuspensionController.h in Headers */ = {isa = PBXBuildFile; fileRef = E1DEC3457E95468589B6727B /* DebuggerSuspensionController.h */; };
+ 		EFC21B040B76E5E705ECE268 /* ProofOfPossessionProviderInfo.h in Headers */ = {isa = PBXBuildFile; fileRef = 3880493C91656A8729182D70 /* ProofOfPossessionProviderInfo.h */; };
++		68CE9AC93F8595E11D22A3A7 /* ProofOfPossessionCoordinatorClient.h in Headers */ = {isa = PBXBuildFile; fileRef = 9B5E23EE1515E7CBFCAF1C81 /* ProofOfPossessionCoordinatorClient.h */; settings = {ATTRIBUTES = (Private, ); }; };
++		7B361F603AFEAC82C3843733 /* ProofOfPossessionCoordinator.h in Headers */ = {isa = PBXBuildFile; fileRef = F0112C63F1D28E3E5CB8AE34 /* ProofOfPossessionCoordinator.h */; settings = {ATTRIBUTES = (Private, ); }; };
+ 		4A3A479BAB413F796EF38438 /* ProofOfPossessionCredential.h in Headers */ = {isa = PBXBuildFile; fileRef = F6EF1185B9BFEAED5D815C1E /* ProofOfPossessionCredential.h */; };
+ 		A4C507AADDFB428EA96A5E75 /* FrameIndexedDBAgent.h in Headers */ = {isa = PBXBuildFile; fileRef = D4D9D4D70C1F40D88DBFCA80 /* FrameIndexedDBAgent.h */; };
+ 		B1EA5351EAA94AFA936F8771 /* PageIndexedDBAgent.h in Headers */ = {isa = PBXBuildFile; fileRef = E3F630DF69544CEA9A7BE1E2 /* PageIndexedDBAgent.h */; };
+@@ -24318,6 +24320,9 @@
+ 		3D6204E043248DA5C91B85A3 /* ProofOfPossessionProviderData.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ProofOfPossessionProviderData.h; sourceTree = "<group>"; };
+ 		E1DEC3457E95468589B6727B /* DebuggerSuspensionController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = DebuggerSuspensionController.h; sourceTree = "<group>"; };
+ 		2EA33ABA0CA84C378492C732 /* DebuggerSuspensionController.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = DebuggerSuspensionController.cpp; sourceTree = "<group>"; };
++		9B5E23EE1515E7CBFCAF1C81 /* ProofOfPossessionCoordinatorClient.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ProofOfPossessionCoordinatorClient.h; sourceTree = "<group>"; };
++		F0112C63F1D28E3E5CB8AE34 /* ProofOfPossessionCoordinator.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ProofOfPossessionCoordinator.h; sourceTree = "<group>"; };
++		84AD81E546C7B42E0F61A830 /* ProofOfPossessionCoordinator.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ProofOfPossessionCoordinator.cpp; sourceTree = "<group>"; };
+ 		5730C2E5A2794FD7C14E0734 /* ProofOfPossessionCredential.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ProofOfPossessionCredential.cpp; sourceTree = "<group>"; };
+ 		542FC0C1FBF0776D292FF8D6 /* ProofOfPossessionProviderInfo.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ProofOfPossessionProviderInfo.cpp; sourceTree = "<group>"; };
+ 		3880493C91656A8729182D70 /* ProofOfPossessionProviderInfo.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ProofOfPossessionProviderInfo.h; sourceTree = "<group>"; };
+@@ -44452,6 +44457,9 @@
+ 		060ADCE725AA66DEC08F0842 /* proofofpossession */ = {
+ 			isa = PBXGroup;
+ 			children = (
++				84AD81E546C7B42E0F61A830 /* ProofOfPossessionCoordinator.cpp */,
++				F0112C63F1D28E3E5CB8AE34 /* ProofOfPossessionCoordinator.h */,
++				9B5E23EE1515E7CBFCAF1C81 /* ProofOfPossessionCoordinatorClient.h */,
+ 				5730C2E5A2794FD7C14E0734 /* ProofOfPossessionCredential.cpp */,
+ 				F6EF1185B9BFEAED5D815C1E /* ProofOfPossessionCredential.h */,
+ 				3D6204E043248DA5C91B85A3 /* ProofOfPossessionProviderData.h */,
+@@ -48616,6 +48624,8 @@
+ 				1ACADD791880D91C00D8B71D /* ProgressTrackerClient.h in Headers */,
+ 				F47A633D1FF6FD500081B3CC /* PromisedAttachmentInfo.h in Headers */,
+ 				A578F4351DE00EEB003DFC6A /* PromiseRejectionEvent.h in Headers */,
++				7B361F603AFEAC82C3843733 /* ProofOfPossessionCoordinator.h in Headers */,
++				68CE9AC93F8595E11D22A3A7 /* ProofOfPossessionCoordinatorClient.h in Headers */,
+ 				4A3A479BAB413F796EF38438 /* ProofOfPossessionCredential.h in Headers */,
+ 				1EDD4EAC360A2C058339C9A8 /* ProofOfPossessionProviderData.h in Headers */,
+ 				EFC21B040B76E5E705ECE268 /* ProofOfPossessionProviderInfo.h in Headers */,
+diff --git a/Source/WebCore/dom/Document.cpp b/Source/WebCore/dom/Document.cpp
+index 14ecd4e42e571..518b94109a460 100644
+--- a/Source/WebCore/dom/Document.cpp
++++ b/Source/WebCore/dom/Document.cpp
+@@ -4221,6 +4221,17 @@ bool Document::isFullyActive() const
+     return frame->isMainFrame() || frame->loader().client().isProvisionalFrame();
+ }
+ 
++bool Document::isSameOriginWithAncestors() const
++{
++    Ref origin = securityOrigin();
++    for (Ref ancestor : ancestorFrames(frame())) {
++        RefPtr ancestorOrigin = ancestor->frameDocumentSecurityOrigin();
++        if (ancestorOrigin && !origin->isSameOriginAs(*ancestorOrigin))
++            return false;
++    }
++    return true;
++}
++
+ bool Document::canEverRender() const
+ {
+     return isFullyActive() && !m_isNonRenderedPlaceholder;
+diff --git a/Source/WebCore/dom/Document.h b/Source/WebCore/dom/Document.h
+index 87f9e52b4c2ee..90a64096f0c91 100644
+--- a/Source/WebCore/dom/Document.h
++++ b/Source/WebCore/dom/Document.h
+@@ -1274,6 +1274,9 @@ class Document
+     // https://html.spec.whatwg.org/multipage/interaction.html#fully-active-descendant-of-a-top-level-traversable-with-user-attention
+     bool isFullyActiveAndHasUserAttention() const;
+ 
++    // https://w3c.github.io/webappsec-credential-management/#same-origin-with-its-ancestors
++    bool isSameOriginWithAncestors() const;
++
+     // The full URL corresponding to the "site for cookies" in the Same-Site Cookies spec.,
+     // <https://tools.ietf.org/html/draft-ietf-httpbis-cookie-same-site-00>. It is either
+     // the URL of the top-level document or the null URL depending on whether the registrable
+diff --git a/Source/WebCore/page/Page.cpp b/Source/WebCore/page/Page.cpp
+index 0753a8d21ed3a..a348fff156e67 100644
+--- a/Source/WebCore/page/Page.cpp
++++ b/Source/WebCore/page/Page.cpp
+@@ -157,6 +157,8 @@
+ #include "PointerCaptureController.h"
+ #include "PointerLockController.h"
+ #include "ProgressTracker.h"
++#include "ProofOfPossessionCoordinator.h"
++#include "ProofOfPossessionCoordinatorClient.h"
+ #include "Quirks.h"
+ #include "RTCController.h"
+ #include "Range.h"
+@@ -475,6 +477,9 @@ Page::Page(PageConfiguration&& pageConfiguration)
+     , m_authenticatorCoordinator(makeUniqueRefWithoutRefCountedCheck<AuthenticatorCoordinator>(*this, WTF::move(pageConfiguration.authenticatorCoordinatorClient)))
+     , m_credentialRequestCoordinator(CredentialRequestCoordinator::create(WTF::move(pageConfiguration.credentialRequestCoordinatorClient), *this))
+ #endif
++#if ENABLE(PROOF_OF_POSSESSION)
++    , m_proofOfPossessionCoordinator(makeUniqueRefWithoutRefCountedCheck<ProofOfPossessionCoordinator>(*this, WTF::move(pageConfiguration.proofOfPossessionCoordinatorClient)))
++#endif
+ #if ENABLE(APPLICATION_MANIFEST)
+     , m_applicationManifest(pageConfiguration.applicationManifest)
+ #endif
+diff --git a/Source/WebCore/page/Page.h b/Source/WebCore/page/Page.h
+index 67c6abbac329b..59de843be08a6 100644
+--- a/Source/WebCore/page/Page.h
++++ b/Source/WebCore/page/Page.h
+@@ -171,6 +171,7 @@ class PaymentCoordinator;
+ class PerformanceLogging;
+ class PerformanceLoggingClient;
+ class PerformanceMonitor;
++class ProofOfPossessionCoordinator;
+ class PluginData;
+ class PluginInfoProvider;
+ class PointerCaptureController;
+@@ -811,6 +812,9 @@ class Page : public RefCountedAndCanMakeWeakPtr<Page>, public Supplementable<Pag
+ #if ENABLE(WEB_AUTHN)
+     AuthenticatorCoordinator& authenticatorCoordinator() LIFETIME_BOUND { return m_authenticatorCoordinator.get(); }
+     CredentialRequestCoordinator& credentialRequestCoordinator() { return m_credentialRequestCoordinator.get(); }
++#if ENABLE(PROOF_OF_POSSESSION)
++    ProofOfPossessionCoordinator& proofOfPossessionCoordinator() LIFETIME_BOUND { return m_proofOfPossessionCoordinator.get(); }
++#endif
+ #endif
+ 
+ #if ENABLE(APPLICATION_MANIFEST)
+@@ -1790,6 +1794,9 @@ class Page : public RefCountedAndCanMakeWeakPtr<Page>, public Supplementable<Pag
+ #if ENABLE(WEB_AUTHN)
+     const UniqueRef<AuthenticatorCoordinator> m_authenticatorCoordinator;
+     const Ref<CredentialRequestCoordinator> m_credentialRequestCoordinator;
++#if ENABLE(PROOF_OF_POSSESSION)
++    const UniqueRef<ProofOfPossessionCoordinator> m_proofOfPossessionCoordinator;
++#endif
+ #endif // ENABLE(WEB_AUTHN)
+ 
+ #if ENABLE(APPLICATION_MANIFEST)
+diff --git a/Source/WebCore/page/PageConfiguration.cpp b/Source/WebCore/page/PageConfiguration.cpp
+index b92870ff35b53..322945ed2d8b2 100644
+--- a/Source/WebCore/page/PageConfiguration.cpp
++++ b/Source/WebCore/page/PageConfiguration.cpp
+@@ -65,6 +65,7 @@
+ #if ENABLE(WEB_AUTHN)
+ #include "AuthenticatorCoordinatorClient.h"
+ #include "CredentialRequestCoordinatorClient.h"
++#include "ProofOfPossessionCoordinatorClient.h"
+ #endif
+ #if ENABLE(APPLE_PAY)
+ #include "PaymentCoordinatorClient.h"
+diff --git a/Source/WebCore/page/PageConfiguration.h b/Source/WebCore/page/PageConfiguration.h
+index e5e2158f1f364..113a74d41a75c 100644
+--- a/Source/WebCore/page/PageConfiguration.h
++++ b/Source/WebCore/page/PageConfiguration.h
+@@ -85,6 +85,7 @@ class MediaSessionManagerInterface;
+ class ModelPlayerProvider;
+ class PaymentCoordinatorClient;
+ class PerformanceLoggingClient;
++class ProofOfPossessionCoordinatorClient;
+ class PluginInfoProvider;
+ class DocumentSyncClient;
+ class ProgressTrackerClient;
+@@ -173,6 +174,10 @@ class PageConfiguration {
+     std::unique_ptr<AuthenticatorCoordinatorClient> authenticatorCoordinatorClient;
+ #endif
+ 
++#if ENABLE(PROOF_OF_POSSESSION)
++    std::unique_ptr<ProofOfPossessionCoordinatorClient> proofOfPossessionCoordinatorClient;
++#endif
++
+ #if ENABLE(APPLICATION_MANIFEST)
+     std::optional<ApplicationManifest> applicationManifest;
+ #endif

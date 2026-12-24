@@ -1,0 +1,301 @@
+From ecd969cbe7e7f22ac0217e107c5851dceef0e021 Mon Sep 17 00:00:00 2001
+From: Ronan Turner <ronan_turner@apple.com>
+Date: Thu, 19 Nov 2026 05:46:47 -0800
+Subject: [PATCH] Support API tests for Enhanced Security on iOS
+ https://bugs.webkit.org/show_bug.cgi?id=331786 rdar://192869317
+
+Reviewed by Adrian Taylor.
+
+Enhanced Security API tests were disabled on iOS platforms due to
+various failures when trying to enable these in the past.
+
+The issue turned out to be in our manner of detecting which WebContent
+variant process was spawned due to differences in whether libproc.h is
+present in the public SDK. This was included to use proc_pidpath, but
+this is already provided and accessible in libsystem, so we make use of
+it by defining the prototype instead if the header is missing. This
+allows for re-enabling the majority of API tests on iOS.
+
+One further issue remains in tests that disable LDM via
+`lockdownModeEnabled`. This cannot be used without specific entitlements,
+which TestWebKitAPI does not have, and cannot add, as a PSON test depends
+on this behaviour. Instead, we rely on macOS to test this behaviour and
+guard these tests outside of the iOS platform.
+
+Test: Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurity.mm
+
+* Source/WebKit/UIProcess/API/Cocoa/WKWebViewTesting.mm:
+(-[WKWebView _webContentProcessVariantForFrame:]):
+* Tools/TestWebKitAPI/TestWebKitAPI.xcodeproj/project.pbxproj:
+* Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurity.mm:
+(TestWebKitAPI::TEST(EnhancedSecurity, WebProcessLaunchesWithEnhancedSecurity)):
+
+Canonical link: https://commits.webkit.org/327284@main
+---
+ .../UIProcess/API/Cocoa/WKWebViewTesting.mm   |  5 +-
+ .../TestWebKitAPI.xcodeproj/project.pbxproj   |  4 ++
+ .../WKWebView/CALayerTreeAsTextOptions.mm     |  1 +
+ .../WebKit/WKWebView/EnhancedSecurity.mm      | 46 +++++++++++++++----
+ .../WKWebView/EnhancedSecurityPolicies.mm     | 17 +++----
+ 5 files changed, 51 insertions(+), 22 deletions(-)
+
+diff --git a/Source/WebKit/UIProcess/API/Cocoa/WKWebViewTesting.mm b/Source/WebKit/UIProcess/API/Cocoa/WKWebViewTesting.mm
+index 958421636ec0b..7a751957c5305 100644
+--- a/Source/WebKit/UIProcess/API/Cocoa/WKWebViewTesting.mm
++++ b/Source/WebKit/UIProcess/API/Cocoa/WKWebViewTesting.mm
+@@ -84,6 +84,9 @@
+ 
+ #if HAVE(LIBPROC)
+ #include <libproc.h>
++#else
++extern "C" int proc_pidpath(int pid, void* buffer, uint32_t bufferSize);
++#define PROC_PIDPATHINFO_MAXSIZE (4 * MAXPATHLEN)
+ #endif
+ 
+ #if PLATFORM(MAC)
+@@ -1827,7 +1830,6 @@ - (NSString *)_webContentProcessVariantForFrame:(_WKFrameHandle *)frameHandle
+ 
+     Ref connection = process->connection();
+ 
+-#if HAVE(LIBPROC)
+     // The connection's peer pid is unavailable for ExtensionKit processes.
+     if (auto pid = process->processID()) {
+         char path[PROC_PIDPATHINFO_MAXSIZE] = "\0";
+@@ -1844,7 +1846,6 @@ - (NSString *)_webContentProcessVariantForFrame:(_WKFrameHandle *)frameHandle
+                 return @"standard";
+         }
+     }
+-#endif // HAVE(LIBPROC)
+ 
+ #if USE(APPLE_INTERNAL_SDK)
+ 
+diff --git a/Tools/TestWebKitAPI/TestWebKitAPI.xcodeproj/project.pbxproj b/Tools/TestWebKitAPI/TestWebKitAPI.xcodeproj/project.pbxproj
+index a5749048256c3..ddf4e8222d7e6 100644
+--- a/Tools/TestWebKitAPI/TestWebKitAPI.xcodeproj/project.pbxproj
++++ b/Tools/TestWebKitAPI/TestWebKitAPI.xcodeproj/project.pbxproj
+@@ -153,6 +153,7 @@
+ 		A176D24B2D6D2A4E00C63915 /* GPUExtension.appex in Embed Extensions */ = {isa = PBXBuildFile; fileRef = A176D2472D6D295400C63915 /* GPUExtension.appex */; platformFilters = (ios, xros, ); settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+ 		A176D24C2D6D2A4E00C63915 /* NetworkingExtension.appex in Embed Extensions */ = {isa = PBXBuildFile; fileRef = A176D2482D6D295400C63915 /* NetworkingExtension.appex */; platformFilters = (ios, xros, ); settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+ 		A176D24D2D6D2A4E00C63915 /* WebContentExtension.appex in Embed Extensions */ = {isa = PBXBuildFile; fileRef = A176D2492D6D295400C63915 /* WebContentExtension.appex */; platformFilters = (ios, xros, ); settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
++		A176D24E2D6D2A4E00C63915 /* WebContentEnhancedSecurityExtension.appex in Embed Extensions */ = {isa = PBXBuildFile; fileRef = A176D24A2D6D295400C63915 /* WebContentEnhancedSecurityExtension.appex */; platformFilters = (ios, xros, ); settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+ 		A1798B7F22431D2B000764BD /* libWebCoreTestSupport.dylib in Frameworks */ = {isa = PBXBuildFile; fileRef = A1798B7E22431D2B000764BD /* libWebCoreTestSupport.dylib */; };
+ 		A1798B8522433647000764BD /* WebProcessPlugInWithInternals.mm in Sources */ = {isa = PBXBuildFile; fileRef = A1798B8422433647000764BD /* WebProcessPlugInWithInternals.mm */; };
+ 		A17C58252C9AAA25009DD0B5 /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A17C58242C9AAA25009DD0B5 /* UIKit.framework */; platformFilters = (ios, maccatalyst, tvos, xros, ); };
+@@ -379,6 +380,7 @@
+ 			files = (
+ 				A176D24B2D6D2A4E00C63915 /* GPUExtension.appex in Embed Extensions */,
+ 				A176D24C2D6D2A4E00C63915 /* NetworkingExtension.appex in Embed Extensions */,
++				A176D24E2D6D2A4E00C63915 /* WebContentEnhancedSecurityExtension.appex in Embed Extensions */,
+ 				A176D24D2D6D2A4E00C63915 /* WebContentExtension.appex in Embed Extensions */,
+ 			);
+ 			name = "Embed Extensions";
+@@ -532,6 +534,7 @@
+ 		A176D2472D6D295400C63915 /* GPUExtension.appex */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.extensionkit-extension"; path = GPUExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+ 		A176D2482D6D295400C63915 /* NetworkingExtension.appex */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.extensionkit-extension"; path = NetworkingExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+ 		A176D2492D6D295400C63915 /* WebContentExtension.appex */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.extensionkit-extension"; path = WebContentExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
++		A176D24A2D6D295400C63915 /* WebContentEnhancedSecurityExtension.appex */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.extensionkit-extension"; path = WebContentEnhancedSecurityExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+ 		A1798B7E22431D2B000764BD /* libWebCoreTestSupport.dylib */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.dylib"; path = libWebCoreTestSupport.dylib; sourceTree = BUILT_PRODUCTS_DIR; };
+ 		A1798B8322433647000764BD /* WebProcessPlugInWithInternals.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = WebProcessPlugInWithInternals.h; sourceTree = "<group>"; };
+ 		A1798B8422433647000764BD /* WebProcessPlugInWithInternals.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = WebProcessPlugInWithInternals.mm; sourceTree = "<group>"; };
+@@ -2002,6 +2005,7 @@
+ 				A176D2472D6D295400C63915 /* GPUExtension.appex */,
+ 				A176D2482D6D295400C63915 /* NetworkingExtension.appex */,
+ 				A176D2492D6D295400C63915 /* WebContentExtension.appex */,
++				A176D24A2D6D295400C63915 /* WebContentEnhancedSecurityExtension.appex */,
+ 				7B9FC57E28A26137007570E7 /* TestIPC */,
+ 				8DD76FA10486AA7600D96B5E /* TestWebKitAPI */,
+ 				3A15785328D1505B00142DB1 /* TestWGSL */,
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/CALayerTreeAsTextOptions.mm b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/CALayerTreeAsTextOptions.mm
+index 24c27ca098307..84d5bb0acd6ea 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/CALayerTreeAsTextOptions.mm
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/CALayerTreeAsTextOptions.mm
+@@ -25,6 +25,7 @@
+ 
+ #import "config.h"
+ 
++#import "Helpers/PlatformUtilities.h"
+ #import "Helpers/Test.h"
+ #import <QuartzCore/QuartzCore.h>
+ #import <WebKit/WKWebView.h>
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurity.mm b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurity.mm
+index a6db7c5475948..8a7ec778ff1eb 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurity.mm
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurity.mm
+@@ -42,9 +42,29 @@
+ #import <WebKit/_WKProcessPoolConfiguration.h>
+ #import <wtf/Vector.h>
+ 
++// Disabling Lockdown Mode requires specific entitlements. We cannot use these
++// as a test within ProcessSwap also covers the case of throwing when the
++// entitlement is not present. Thus, only run these tests on non-iOS.
++#define HAVE_LOCKDOWNMODE_OPT_OUT !PLATFORM(IOS_FAMILY)
++
+ namespace TestWebKitAPI {
+ 
+-#if !PLATFORM(IOS)
++TEST(EnhancedSecurity, WebProcessLaunchesWithEnhancedSecurity)
++{
++    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
++    configuration.get().defaultWebpagePreferences.securityRestrictionMode = WKSecurityRestrictionModeMaximizeCompatibility;
++    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 800, 600) configuration:configuration.get()]);
++
++    RetainPtr navigationDelegate = adoptNS([TestNavigationDelegate new]);
++    [webView setNavigationDelegate:navigationDelegate.get()];
++
++    NSURL *url = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
++    [webView loadRequest:[NSURLRequest requestWithURL:url]];
++    [navigationDelegate waitForDidFinishNavigation];
++
++    EXPECT_NE([webView _webProcessIdentifier], 0);
++    EXPECT_STREQ("security", [webView _webContentProcessVariantForFrame:nil].UTF8String);
++}
+ 
+ static bool isEnhancedSecurityEnabled(WKWebView *webView)
+ {
+@@ -904,6 +924,8 @@ HTTPServer server({
+     EXPECT_STREQ("lockdown", [webView _webContentProcessVariantForFrame:nil].UTF8String);
+ }
+ 
++#if HAVE(LOCKDOWNMODE_OPT_OUT)
++
+ TEST(EnhancedSecurity, SystemLockdownModeEnablesEnhancedSecurityWhenLockdownOptsOut)
+ {
+     [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
+@@ -923,41 +945,43 @@ HTTPServer server({
+     [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
+ }
+ 
+-TEST(EnhancedSecurity, SystemLockdownModeIgnoresWhenSecurityRestrictionModeNoneSet)
++TEST(EnhancedSecurity, SystemLockdownModeEnablesEnhancedSecurityWhenBothAPIOptsOut)
+ {
+     [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
+ 
+     RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+     webViewConfiguration.get().defaultWebpagePreferences.securityRestrictionMode = WKSecurityRestrictionModeNone;
++    webViewConfiguration.get().defaultWebpagePreferences.lockdownModeEnabled = NO;
+ 
+     RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
+     NSURL *url = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
+     [webView loadRequest:[NSURLRequest requestWithURL:url]];
+     [webView _test_waitForDidFinishNavigation];
+ 
+-    EXPECT_EQ(false, isEnhancedSecurityEnabled(webView.get()));
++    EXPECT_EQ(true, isEnhancedSecurityEnabled(webView.get()));
+     EXPECT_EQ(false, isJITEnabled(webView.get()));
+-    EXPECT_STREQ("lockdown", [webView _webContentProcessVariantForFrame:nil].UTF8String);
++    EXPECT_STREQ("security", [webView _webContentProcessVariantForFrame:nil].UTF8String);
+ 
+     [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
+ }
+ 
+-TEST(EnhancedSecurity, SystemLockdownModeEnablesEnhancedSecurityWhenBothAPIOptsOut)
++#endif // HAVE(LOCKDOWNMODE_OPT_OUT)
++
++TEST(EnhancedSecurity, SystemLockdownModeIgnoresWhenSecurityRestrictionModeNoneSet)
+ {
+     [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
+ 
+     RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+     webViewConfiguration.get().defaultWebpagePreferences.securityRestrictionMode = WKSecurityRestrictionModeNone;
+-    webViewConfiguration.get().defaultWebpagePreferences.lockdownModeEnabled = NO;
+ 
+     RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
+     NSURL *url = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
+     [webView loadRequest:[NSURLRequest requestWithURL:url]];
+     [webView _test_waitForDidFinishNavigation];
+ 
+-    EXPECT_EQ(true, isEnhancedSecurityEnabled(webView.get()));
++    EXPECT_EQ(false, isEnhancedSecurityEnabled(webView.get()));
+     EXPECT_EQ(false, isJITEnabled(webView.get()));
+-    EXPECT_STREQ("security", [webView _webContentProcessVariantForFrame:nil].UTF8String);
++    EXPECT_STREQ("lockdown", [webView _webContentProcessVariantForFrame:nil].UTF8String);
+ 
+     [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
+ }
+@@ -1359,6 +1383,8 @@ static void enableEnhancedSecurityTestFeature(WKWebViewConfiguration *configurat
+     [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
+ }
+ 
++#if HAVE(LOCKDOWNMODE_OPT_OUT)
++
+ TEST(EnhancedSecurityPrecedence, SystemLockdownModeWithLockdownOptOutFallsBackToEnhancedSecurity)
+ {
+     [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
+@@ -1386,6 +1412,8 @@ static void enableEnhancedSecurityTestFeature(WKWebViewConfiguration *configurat
+     [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
+ }
+ 
++#endif // HAVE(LOCKDOWNMODE_OPT_OUT)
++
+ TEST(EnhancedSecurityPrecedence, SystemLockdownModeBeatsRequestedMaximizeCompatibility)
+ {
+     [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
+@@ -1468,6 +1496,4 @@ static void enableEnhancedSecurityTestFeature(WKWebViewConfiguration *configurat
+     EXPECT_STREQ("lockdown", processVariant(webView.get()));
+ }
+ 
+-#endif
+-
+ } // namespace TestWebKitAPI
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurityPolicies.mm b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurityPolicies.mm
+index 67d6a4ce6af9b..996d4cc65046a 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurityPolicies.mm
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurityPolicies.mm
+@@ -70,8 +70,6 @@
+ 
+ using namespace TestWebKitAPI;
+ 
+-#if !PLATFORM(IOS)
+-
+ @interface TestUIDelegate (EnhancedSecurityExtras)
+ - (NSArray *)waitForAlertWithEnhancedSecurity;
+ @end
+@@ -2862,7 +2860,8 @@ static int countSitesInDatabase(WebCore::SQLiteDatabase& database, const String&
+     cleanUpEnhancedSecuritySites();
+ }
+ 
+-#if HAVE(ENHANCED_SECURITY_LINKS)
++// The LinkSecurity store we rely on is disabled in the simulator.
++#if HAVE(ENHANCED_SECURITY_LINKS) && !PLATFORM(IOS_FAMILY_SIMULATOR)
+ 
+ TEST(EnhancedSecurityPolicies, LinkInStoreEnablesEnhancedSecurity)
+ {
+@@ -2879,14 +2878,14 @@ HTTPServer secureServer({
+     [LSLinkSecurityManager.sharedManager addFlaggedURL:enhancedURL];
+ 
+     bool isFlagged = false;
+-    TestWebKitAPI::Util::waitFor([&] {
++    ASSERT_TRUE(TestWebKitAPI::Util::waitFor([&] {
+         if (!LSLinkSecurityManager.sharedManager.hasFlaggedURLs)
+             return false;
+         [LSLinkSecurityManager.sharedManager checkIsFlaggedURL:enhancedURL completion:makeBlockPtr([&](BOOL flagged) {
+             isFlagged = flagged;
+         }).get()];
+         return isFlagged;
+-    });
++    })) << "The LinkSecurity store did not record the flagged URL";
+ 
+     loadRequestAndCheckEnhancedSecurityAlerts(webView, @"https://clicked.example/", {
+         { "secure-page"_s, ExpectedEnhancedSecurity::Enabled }
+@@ -2912,18 +2911,16 @@ HTTPServer secureServer({
+     [LSLinkSecurityManager.sharedManager addFlaggedURL:enhancedURL];
+ 
+     bool isFlagged = false;
+-    TestWebKitAPI::Util::waitFor([&] {
++    ASSERT_TRUE(TestWebKitAPI::Util::waitFor([&] {
+         [LSLinkSecurityManager.sharedManager checkIsFlaggedURL:enhancedURL completion:makeBlockPtr([&](BOOL flagged) {
+             isFlagged = flagged;
+         }).get()];
+         return isFlagged;
+-    });
++    })) << "The LinkSecurity store did not record the flagged URL";
+ 
+     loadRequestAndCheckEnhancedSecurityAlerts(webView, @"http://clicked.example/", {
+         { "secure-page"_s, ExpectedEnhancedSecurity::Enabled }
+     });
+ }
+ 
+-#endif // HAVE(ENHANCED_SECURITY_LINKS)
+-
+-#endif
++#endif // HAVE(ENHANCED_SECURITY_LINKS) && !PLATFORM(IOS_FAMILY_SIMULATOR)

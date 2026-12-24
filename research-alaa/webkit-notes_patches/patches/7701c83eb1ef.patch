@@ -1,0 +1,1051 @@
+From 7701c83eb1ef90fd2569eb738e6cd3bb866a0503 Mon Sep 17 00:00:00 2001
+From: Alex Christensen <achristensen@apple.com>
+Date: Wed, 11 Nov 2026 12:43:12 -0800
+Subject: [PATCH] Disallow cookie use with firstPartyForCookies without a
+ non-empty checked domain https://bugs.webkit.org/show_bug.cgi?id=331011
+ rdar://192397783
+
+Reviewed by Chris Dumez.
+
+We had some inconsistent checks for cases where firstPartyForCookies had an empty domain,
+such as about:blank.  We have discovered a case where firstPartyForCookies can legitimately
+be about:blank when window.open is called, window.opener is set to null, then the opener
+navigates to a javascript URL.  Behavior comparison with other browsers confirms that in
+this case we should successfully load, but without cookies.
+
+I implemented this by simplifying the check in NetworkProcess::allowsFirstPartyForCookies
+to simply return a bool instead of a tri-state enum that was applied inconsistently.  This
+result is looser than before in some cases, because if firstPartyForCookies has an empty
+domain, then we say we do allow the first party for cookies, but we just disallow cookie
+use at the network layer.
+
+Many calls to allowsFirstPartyForCookies in NetworkConnectionToWebProcess.cpp have to do
+with direct cookie access.  In this branch PR it looks like I'm adding a needed check to
+RegistrableDomain(firstParty).isEmpty() that may be easy to forget, but on the main branch
+that code has been refactored to use a tri-state, so it is clean and easy to get right on main.
+
+_WKDataTask needs to continue to work without specifying a valid firstPartyForCookies.
+I added a unit test verifying it continues to work as it did before this PR, and I added
+a comment at the network layer explaining that that request doesn't come from the web content
+process and needs to access cookies like it did before.
+
+I needed to change a few parameters from const ResourceRequest& to ResourceRequest&&.
+That is done outside of RC_REMOVE_SEC_ACCEL_3 checks.
+
+In order to preserve behavior of fast/cookies/cookie-averse-document.html and
+fast/cookies/local-file-can-set-cookies.html testing document.cookie access from file URLs,
+I added a !firstParty.protocolIsFile() check to the direct cookie access functions in
+NetworkConnectionToWebProces
+
+This was originally on the safari-7625-branch as ab6207fabab9f47d009476bb3932cf4fe4dced5b with rdar://176384129
+This was merged to another branch as ab6207fabab9f47d009476bb3932cf4fe4dced5b with rdar://189029175
+This was supposed to merge to main with rdar://191052832 but that got the wrong commit.
+Now, it's on main!
+
+This still needs to be implemented for libcurl and libsoup networking implementations.
+I skipped the tests on those platforms for now.
+
+Tests: Tools/TestWebKitAPI/Tests/WebKit/WKWebView/NetworkProcess.mm
+       http/tests/security/cookies-from-empty-origin-and-detached-opener-fetch.html
+       http/tests/security/cookies-from-empty-origin-and-detached-opener-javascript.html
+       http/tests/security/cookies-from-empty-origin-and-detached-opener-redirect.html
+       http/tests/security/cookies-from-empty-origin-and-detached-opener-syncxhr.html
+       http/tests/security/cookies-from-empty-origin-and-detached-opener-websocket-with-blocked-third-party-cookies.html
+       http/tests/security/cookies-from-empty-origin-and-detached-opener-websocket.html
+       http/tests/security/ipc-cookie-access-from-file-url.html
+       http/tests/security/redirect-to-allow-cookies-request.html
+
+* LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-fetch-expected.txt: Added.
+* LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-fetch.html: Added.
+* LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-javascript-expected.txt: Added.
+* LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-javascript.html: Added.
+* LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-redirect-expected.txt: Added.
+* LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-redirect.html: Added.
+* LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-syncxhr-expected.txt: Added.
+* LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-syncxhr.html: Added.
+* LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-websocket-expected.txt: Added.
+* LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-websocket-with-blocked-third-party-cookies-expected.txt: Added.
+* LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-websocket-with-blocked-third-party-cookies.html: Added.
+* LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-websocket.html: Added.
+* LayoutTests/http/tests/security/ipc-cookie-access-from-file-url-expected.txt: Added.
+* LayoutTests/http/tests/security/ipc-cookie-access-from-file-url.html: Added.
+* LayoutTests/http/tests/security/redirect-to-allow-cookies-request-expected.txt: Added.
+* LayoutTests/http/tests/security/redirect-to-allow-cookies-request.html: Added.
+* LayoutTests/http/tests/security/resources/check-cookie-access.html: Added.
+* Source/WebKit/NetworkProcess/NetworkBroadcastChannelRegistry.cpp:
+(WebKit::NetworkBroadcastChannelRegistry::isOriginAllowedForConnection const):
+* Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp:
+(WebKit::NetworkConnectionToWebProcess::loadImageForDecoding):
+(WebKit::NetworkConnectionToWebProcess::createSocketChannel):
+(WebKit::NetworkConnectionToWebProcess::scheduleResourceLoad):
+(WebKit::NetworkConnectionToWebProcess::performSynchronousLoad):
+(WebKit::NetworkConnectionToWebProcess::startDownload):
+(WebKit::NetworkConnectionToWebProcess::convertMainResourceLoadToDownload):
+(WebKit::allowsCookieAccess):
+(WebKit::NetworkConnectionToWebProcess::validateCookieAccess):
+(WebKit::NetworkConnectionToWebProcess::domCookiesForHost):
+(WebKit::NetworkConnectionToWebProcess::logUserInteraction):
+(WebKit::NetworkConnectionToWebProcess::requestStorageAccessUnderOpener):
+(WebKit::NetworkConnectionToWebProcess::establishSharedWorkerContextConnection):
+(WebKit::NetworkConnectionToWebProcess::establishSWContextConnection):
+* Source/WebKit/NetworkProcess/NetworkProcess.cpp:
+(WebKit::NetworkProcess::allowsFirstPartyForCookies):
+* Source/WebKit/NetworkProcess/NetworkProcess.h:
+* Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp:
+(WebKit::NetworkResourceLoader::checkLocalNetworkAccess):
+(WebKit::NetworkResourceLoader::continueWillSendRedirectedRequest):
+* Source/WebKit/NetworkProcess/NetworkSession.cpp:
+(WebKit::NetworkSession::addAllowedFirstPartyForCookies):
+* Source/WebKit/NetworkProcess/ServiceWorker/WebSWServerConnection.cpp:
+(WebKit::WebSWServerConnection::resolveUnregistrationJobInClient):
+* Source/WebKit/NetworkProcess/cocoa/NetworkDataTaskCocoa.mm:
+(WebKit::NetworkDataTaskCocoa::NetworkDataTaskCocoa):
+(WebKit::NetworkDataTaskCocoa::willPerformHTTPRedirection):
+* Source/WebKit/NetworkProcess/cocoa/NetworkSessionCocoa.mm:
+(WebKit::NetworkSessionCocoa::createWebSocketTask):
+(WebKit::NetworkSessionCocoa::dataTaskWithRequest):
+* Tools/TestWebKitAPI/Tests/WebKit/WKWebView/NetworkProcess.mm:
+(TEST(_WKDataTask, Cookies)):
+* LayoutTests/platform/glib/TestExpectations:
+* LayoutTests/platform/win/TestExpectations:
+
+Canonical link: https://commits.webkit.org/326445@main
+---
+ ...gin-and-detached-opener-fetch-expected.txt |   2 +
+ ...mpty-origin-and-detached-opener-fetch.html |   5 +
+ ...nd-detached-opener-javascript-expected.txt |   2 +
+ ...origin-and-detached-opener-javascript.html |   5 +
+ ...-and-detached-opener-redirect-expected.txt |   2 +
+ ...y-origin-and-detached-opener-redirect.html |   5 +
+ ...n-and-detached-opener-syncxhr-expected.txt |   2 +
+ ...ty-origin-and-detached-opener-syncxhr.html |   5 +
+ ...and-detached-opener-websocket-expected.txt |   2 +
+ ...h-blocked-third-party-cookies-expected.txt |   2 +
+ ...cket-with-blocked-third-party-cookies.html |   5 +
+ ...-origin-and-detached-opener-websocket.html |   5 +
+ ...c-cookie-access-from-file-url-expected.txt |   1 +
+ .../ipc-cookie-access-from-file-url.html      | 130 ++++++++++++++++++
+ ...rect-to-allow-cookies-request-expected.txt |   1 +
+ .../redirect-to-allow-cookies-request.html    | 116 ++++++++++++++++
+ .../resources/check-cookie-access.html        |  43 ++++++
+ LayoutTests/platform/glib/TestExpectations    |   9 ++
+ LayoutTests/platform/win/TestExpectations     |   9 ++
+ .../NetworkBroadcastChannelRegistry.cpp       |   4 +-
+ .../NetworkConnectionToWebProcess.cpp         |  46 ++++---
+ .../WebKit/NetworkProcess/NetworkProcess.cpp  |  34 ++---
+ Source/WebKit/NetworkProcess/NetworkProcess.h |   5 +-
+ .../NetworkProcess/NetworkResourceLoader.cpp  |   6 +-
+ .../WebKit/NetworkProcess/NetworkSession.cpp  |   2 +-
+ .../ServiceWorker/WebSWServerConnection.cpp   |   2 +-
+ .../cocoa/NetworkDataTaskCocoa.mm             |   5 +
+ .../cocoa/NetworkSessionCocoa.mm              |   9 +-
+ .../Tests/WebKit/WKWebView/NetworkProcess.mm  |  49 +++++++
+ 29 files changed, 460 insertions(+), 53 deletions(-)
+ create mode 100644 LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-fetch-expected.txt
+ create mode 100644 LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-fetch.html
+ create mode 100644 LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-javascript-expected.txt
+ create mode 100644 LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-javascript.html
+ create mode 100644 LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-redirect-expected.txt
+ create mode 100644 LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-redirect.html
+ create mode 100644 LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-syncxhr-expected.txt
+ create mode 100644 LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-syncxhr.html
+ create mode 100644 LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-websocket-expected.txt
+ create mode 100644 LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-websocket-with-blocked-third-party-cookies-expected.txt
+ create mode 100644 LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-websocket-with-blocked-third-party-cookies.html
+ create mode 100644 LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-websocket.html
+ create mode 100644 LayoutTests/http/tests/security/ipc-cookie-access-from-file-url-expected.txt
+ create mode 100644 LayoutTests/http/tests/security/ipc-cookie-access-from-file-url.html
+ create mode 100644 LayoutTests/http/tests/security/redirect-to-allow-cookies-request-expected.txt
+ create mode 100644 LayoutTests/http/tests/security/redirect-to-allow-cookies-request.html
+ create mode 100644 LayoutTests/http/tests/security/resources/check-cookie-access.html
+
+diff --git a/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-fetch-expected.txt b/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-fetch-expected.txt
+new file mode 100644
+index 0000000000000..0e1721048a0e1
+--- /dev/null
++++ b/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-fetch-expected.txt
+@@ -0,0 +1,2 @@
++ALERT: PASS
++click to run test outside of WebKitTestRunner
+diff --git a/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-fetch.html b/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-fetch.html
+new file mode 100644
+index 0000000000000..4e93168d70b22
+--- /dev/null
++++ b/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-fetch.html
+@@ -0,0 +1,5 @@
++<script>
++    if (window.testRunner) { testRunner.waitUntilDone(); testRunner.dumpAsText() }
++    document.cookie = 'origin=' + window.origin + ';path=/';
++    window.location = 'http://localhost:8000/security/resources/check-cookie-access.html?method=fetch'
++</script>
+diff --git a/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-javascript-expected.txt b/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-javascript-expected.txt
+new file mode 100644
+index 0000000000000..0e1721048a0e1
+--- /dev/null
++++ b/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-javascript-expected.txt
+@@ -0,0 +1,2 @@
++ALERT: PASS
++click to run test outside of WebKitTestRunner
+diff --git a/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-javascript.html b/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-javascript.html
+new file mode 100644
+index 0000000000000..2cb9ab1b85f84
+--- /dev/null
++++ b/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-javascript.html
+@@ -0,0 +1,5 @@
++<script>
++    if (window.testRunner) { testRunner.waitUntilDone(); testRunner.dumpAsText() }
++    document.cookie = 'origin=' + window.origin + ';path=/';
++    window.location = 'http://localhost:8000/security/resources/check-cookie-access.html?method=javascript'
++</script>
+diff --git a/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-redirect-expected.txt b/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-redirect-expected.txt
+new file mode 100644
+index 0000000000000..0e1721048a0e1
+--- /dev/null
++++ b/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-redirect-expected.txt
+@@ -0,0 +1,2 @@
++ALERT: PASS
++click to run test outside of WebKitTestRunner
+diff --git a/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-redirect.html b/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-redirect.html
+new file mode 100644
+index 0000000000000..dd1c97da8e2cd
+--- /dev/null
++++ b/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-redirect.html
+@@ -0,0 +1,5 @@
++<script>
++    if (window.testRunner) { testRunner.waitUntilDone(); testRunner.dumpAsText() }
++    document.cookie = 'origin=' + window.origin + ';path=/';
++    window.location = 'http://localhost:8000/security/resources/check-cookie-access.html?method=redirect'
++</script>
+diff --git a/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-syncxhr-expected.txt b/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-syncxhr-expected.txt
+new file mode 100644
+index 0000000000000..0e1721048a0e1
+--- /dev/null
++++ b/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-syncxhr-expected.txt
+@@ -0,0 +1,2 @@
++ALERT: PASS
++click to run test outside of WebKitTestRunner
+diff --git a/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-syncxhr.html b/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-syncxhr.html
+new file mode 100644
+index 0000000000000..41532e397eebc
+--- /dev/null
++++ b/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-syncxhr.html
+@@ -0,0 +1,5 @@
++<script>
++    if (window.testRunner) { testRunner.waitUntilDone(); testRunner.dumpAsText() }
++    document.cookie = 'origin=' + window.origin + ';path=/';
++    window.location = 'http://localhost:8000/security/resources/check-cookie-access.html?method=syncxhr'
++</script>
+diff --git a/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-websocket-expected.txt b/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-websocket-expected.txt
+new file mode 100644
+index 0000000000000..0e1721048a0e1
+--- /dev/null
++++ b/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-websocket-expected.txt
+@@ -0,0 +1,2 @@
++ALERT: PASS
++click to run test outside of WebKitTestRunner
+diff --git a/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-websocket-with-blocked-third-party-cookies-expected.txt b/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-websocket-with-blocked-third-party-cookies-expected.txt
+new file mode 100644
+index 0000000000000..0e1721048a0e1
+--- /dev/null
++++ b/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-websocket-with-blocked-third-party-cookies-expected.txt
+@@ -0,0 +1,2 @@
++ALERT: PASS
++click to run test outside of WebKitTestRunner
+diff --git a/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-websocket-with-blocked-third-party-cookies.html b/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-websocket-with-blocked-third-party-cookies.html
+new file mode 100644
+index 0000000000000..b4795faea39ef
+--- /dev/null
++++ b/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-websocket-with-blocked-third-party-cookies.html
+@@ -0,0 +1,5 @@
++<script>
++    if (window.testRunner) { testRunner.waitUntilDone(); testRunner.dumpAsText() }
++    document.cookie = 'origin=' + window.origin + ';path=/';
++    window.location = 'http://localhost:8000/security/resources/check-cookie-access.html?method=websocket&blockthirdpartycookies=true'
++</script>
+diff --git a/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-websocket.html b/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-websocket.html
+new file mode 100644
+index 0000000000000..acc91240bedd2
+--- /dev/null
++++ b/LayoutTests/http/tests/security/cookies-from-empty-origin-and-detached-opener-websocket.html
+@@ -0,0 +1,5 @@
++<script>
++    if (window.testRunner) { testRunner.waitUntilDone(); testRunner.dumpAsText() }
++    document.cookie = 'origin=' + window.origin + ';path=/';
++    window.location = 'http://localhost:8000/security/resources/check-cookie-access.html?method=websocket'
++</script>
+diff --git a/LayoutTests/http/tests/security/ipc-cookie-access-from-file-url-expected.txt b/LayoutTests/http/tests/security/ipc-cookie-access-from-file-url-expected.txt
+new file mode 100644
+index 0000000000000..7ef22e9a431ad
+--- /dev/null
++++ b/LayoutTests/http/tests/security/ipc-cookie-access-from-file-url-expected.txt
+@@ -0,0 +1 @@
++PASS
+diff --git a/LayoutTests/http/tests/security/ipc-cookie-access-from-file-url.html b/LayoutTests/http/tests/security/ipc-cookie-access-from-file-url.html
+new file mode 100644
+index 0000000000000..43f776dbb232b
+--- /dev/null
++++ b/LayoutTests/http/tests/security/ipc-cookie-access-from-file-url.html
+@@ -0,0 +1,130 @@
++<!DOCTYPE html><!-- webkit-test-runner [ IPCTestingAPIEnabled=true ] -->
++<html>
++<head>
++<script>
++
++// A web content process may only name a firstPartyForCookies whose registrable
++// domain the UI process granted it. RegistrableDomain() of both "about:blank"
++// and "file:///" is empty ("nullOrigin"), which the allow-list cannot tell
++// apart from each other, so allowsCookieAccess() in
++// NetworkConnectionToWebProcess.cpp lets such a first party reach only cookies
++// that likewise belong to no registrable domain. A local file document reading
++// its own cookies keeps working; this page is loaded from 127.0.0.1, so
++// nothing it names may reach 127.0.0.1's cookies.
++//
++// An empty first party also makes thirdPartyCookieBlockingDecisionForRequest()
++// return None, so a request that names one is exempt from third-party cookie
++// blocking as well.
++
++if (window.testRunner) {
++    testRunner.dumpAsText();
++    testRunner.waitUntilDone();
++}
++
++const ownOrigin = "http://127.0.0.1:8000/";
++const ungrantedOrigin = "http://localhost:8000/";
++
++const failures = [];
++
++function expect(condition, message)
++{
++    if (!condition)
++        failures.push("FAIL: " + message);
++}
++
++let CoreIPC;
++let frameID;
++
++// Takes and clears the last message check failure recorded on this connection.
++function takeMessageCheckFailure()
++{
++    let error = "";
++    CoreIPC.Networking.NetworkConnectionToWebProcess.TakeInvalidMessageStringForTesting(0, { },
++        reply => { error = reply.error || ""; });
++    return error;
++}
++
++// Asks the network process for cookies the way a compromised web content
++// process would, naming whatever first party and url it likes.
++function cookiesFor(firstParty, url = ownOrigin)
++{
++    takeMessageCheckFailure();
++
++    let cookieString = null;
++    CoreIPC.Networking.NetworkConnectionToWebProcess.CookiesForDOM(0, {
++        firstParty: { string: firstParty },
++        sameSiteInfo: { isSameSite: false, isTopSite: false, isSafeHTTPMethod: true },
++        url: { string: url },
++        frameID: BigInt(frameID),
++        includeSecureCookies: 1,
++        webPageProxyID: BigInt(IPC.webPageProxyIdentifierForMessageArguments),
++    }, reply => { cookieString = reply.cookieString; });
++
++    return { cookies: cookieString || "", rejected: takeMessageCheckFailure().includes("Message check failed") };
++}
++
++async function main()
++{
++    if (!window.IPC)
++        return;
++
++    ({ CoreIPC } = await import("/ipc/coreipc.js"));
++    frameID = Array.isArray(IPC.frameID) ? IPC.frameID[0] : IPC.frameID;
++
++    document.cookie = "owncookie=present; path=/";
++
++    // The granted first party works, so an empty reply below means refusal
++    // rather than a malformed message or a missing cookie.
++    const granted = cookiesFor(ownOrigin);
++    expect(!granted.rejected, "control: the granted first party should not fail a message check");
++    expect(granted.cookies.includes("owncookie"),
++        "control: the granted first party should return our cookie, got " + JSON.stringify(granted.cookies));
++
++    // A first party naming a domain this process was never granted is refused.
++    const ungranted = cookiesFor(ungrantedOrigin);
++    expect(ungranted.rejected, "control: an ungranted first party should fail a message check");
++    expect(!ungranted.cookies.includes("owncookie"),
++        "control: an ungranted first party should return no cookies, got " + JSON.stringify(ungranted.cookies));
++
++    // A first party with an empty registrable domain is refused.
++    const aboutBlank = cookiesFor("about:blank");
++    expect(!aboutBlank.cookies.includes("owncookie"),
++        "control: an about:blank first party should return no cookies, got " + JSON.stringify(aboutBlank.cookies));
++
++    // file:/// has the same empty registrable domain, so it must be refused too.
++    const file = cookiesFor("file:///");
++    expect(!file.cookies.includes("owncookie"),
++        "a file: first party was accepted from a process that was never granted one, got " + JSON.stringify(file.cookies));
++
++    // A file URL that carries a host is not host-less: its registrable domain
++    // is that host, so it is checked against the allow-list like any other
++    // first party rather than taking the empty-domain path above.
++    const fileHost = cookiesFor("file://127.0.0.2/");
++    expect(fileHost.rejected, "a file: first party naming an ungranted host should fail a message check");
++    expect(!fileHost.cookies.includes("owncookie"),
++        "a file: first party naming an ungranted host should return no cookies, got " + JSON.stringify(fileHost.cookies));
++
++    // The empty first party above may only reach cookies that belong to no
++    // registrable domain either. Cookies are not bound to a scheme, so a file
++    // URL carrying a host is a way to ask for that host's cookies: checking
++    // only that the url is a file URL would hand over 127.0.0.1's cookies here.
++    const fileURLWithHost = cookiesFor("file:///", "file://127.0.0.1/");
++    expect(!fileURLWithHost.cookies.includes("owncookie"),
++        "a file: first party reached a hosted file: url's cookies, got " + JSON.stringify(fileURLWithHost.cookies));
++}
++
++window.onload = () => {
++    main().then(() => {
++        document.body.textContent = failures.length ? failures.join("\n") : "PASS";
++    }, error => {
++        document.body.textContent = "FAIL: " + error;
++    }).then(() => {
++        if (window.testRunner)
++            testRunner.notifyDone();
++    });
++};
++
++</script>
++</head>
++<body></body>
++</html>
+\ No newline at end of file
+diff --git a/LayoutTests/http/tests/security/redirect-to-allow-cookies-request-expected.txt b/LayoutTests/http/tests/security/redirect-to-allow-cookies-request-expected.txt
+new file mode 100644
+index 0000000000000..7ef22e9a431ad
+--- /dev/null
++++ b/LayoutTests/http/tests/security/redirect-to-allow-cookies-request-expected.txt
+@@ -0,0 +1 @@
++PASS
+diff --git a/LayoutTests/http/tests/security/redirect-to-allow-cookies-request.html b/LayoutTests/http/tests/security/redirect-to-allow-cookies-request.html
+new file mode 100644
+index 0000000000000..4c3f78d5d5424
+--- /dev/null
++++ b/LayoutTests/http/tests/security/redirect-to-allow-cookies-request.html
+@@ -0,0 +1,116 @@
++<!DOCTYPE html><!-- webkit-test-runner [ IPCTestingAPIEnabled=true ] -->
++<html>
++<head>
++<script>
++
++// On a redirect, NetworkDataTaskCocoa::willPerformHTTPRedirection blocks cookies
++// when the new firstPartyForCookies has an empty registrable domain. It does so
++// before the request is sent to the web content process for WillSendRequest, and
++// ResourceRequest::updateFromDelegatePreservingOldProperties does not preserve
++// m_allowCookies -- it is "*this = delegateProvidedRequest". So whatever the web
++// content process replies with is what reaches nsURLRequest.
++//
++// This forges that reply: it names about:blank as the first party (which
++// allowsFirstPartyForCookies permits, since its registrable domain is empty)
++// and sets allowCookies back to true. Cookies must not be sent on the redirected
++// request.
++
++if (window.testRunner) {
++    testRunner.dumpAsText();
++    testRunner.waitUntilDone();
++}
++
++const origin = "http://127.0.0.1:8000";
++const echoURL = origin + "/cookies/resources/echo-cookies.py";
++const redirectURL = counter => origin + "/resources/redirect.py?url=" + echoURL + "?x=" + counter;
++
++const failures = [];
++
++function expect(condition, message)
++{
++    if (!condition)
++        failures.push("FAIL: " + message);
++}
++
++function forgedRequest(url)
++{
++    return {
++        getRequestDataToSerialize: {
++            variantType: "WebCore::ResourceRequest::RequestData",
++            variant: {
++                m_url: { string: url },
++                m_firstPartyForCookies: { string: "about:blank" },
++                m_timeoutInterval: 60.0,
++                m_httpMethod: "GET",
++                m_httpHeaderFields: { commonHeaders: [], uncommonHeaders: [] },
++                m_responseContentDispositionEncodingFallbackArray: [],
++                m_cachePolicy: 0,
++                m_sameSiteDisposition: 0,
++                m_priority: 1,
++                m_requester: 0,
++                m_allowCookies: true,
++                m_isTopSite: false,
++                m_isAppInitiated: true,
++                m_privacyProxyFailClosedForUnreachableNonMainHosts: false,
++                m_useAdvancedPrivacyProtections: false,
++                m_didFilterLinkDecoration: false,
++                m_isPrivateTokenUsageByThirdPartyAllowed: false,
++                m_wasSchemeOptimisticallyUpgraded: false,
++                m_targetAddressSpace: 0,
++                m_latchedThirdPartyCookieBlockingDecision: 0,
++            },
++        },
++        shouldBlockThirdPartyStorage: true,
++        hiddenFromInspector: false,
++    };
++}
++
++async function main()
++{
++    if (!window.IPC)
++        return;
++
++    const { CoreIPC } = await import("/ipc/coreipc.js");
++
++    document.cookie = "redirectcookie=present; path=/";
++
++    // Control: cookies normally follow a same-origin redirect.
++    const control = await (await fetch(redirectURL(1), { credentials: "include" })).text();
++    expect(control.includes("redirectcookie"),
++        "control: cookies should follow an unmodified same-origin redirect, got " + JSON.stringify(control));
++
++    // The listener runs before Connection::dispatchMessage hands the message to
++    // WebResourceLoader, so this reply reaches the network process first and
++    // takes the async reply handler; the real one is then dropped.
++    let forged = false;
++    IPC.addIncomingMessageListener("Networking", message => {
++        if (forged || message.name !== IPC.messages.WebResourceLoader_WillSendRequest.name)
++            return;
++        forged = true;
++        CoreIPC.Networking.WebResourceLoader.WillSendRequestReply(message.listenerID, {
++            newRequest: forgedRequest(echoURL + "?x=2"),
++            isAllowedToAskUserForCredentials: true,
++        });
++    });
++
++    const attacked = await (await fetch(redirectURL(2), { credentials: "include" })).text();
++    expect(forged, "setup: the WillSendRequest message was never intercepted");
++    expect(!attacked.includes("redirectcookie"),
++        "cookies were sent on a redirect whose firstPartyForCookies has an empty registrable domain, got " + JSON.stringify(attacked));
++}
++
++window.onload = () => {
++    main().then(() => {
++        document.body.textContent = failures.length ? failures.join("\n") : "PASS";
++    }, error => {
++        document.body.textContent = "FAIL: " + error;
++    }).then(() => {
++        if (window.testRunner)
++            testRunner.notifyDone();
++    });
++};
++
++</script>
++</head>
++<body></body>
++</html>
+\ No newline at end of file
+diff --git a/LayoutTests/http/tests/security/resources/check-cookie-access.html b/LayoutTests/http/tests/security/resources/check-cookie-access.html
+new file mode 100644
+index 0000000000000..cadf66044fa5f
+--- /dev/null
++++ b/LayoutTests/http/tests/security/resources/check-cookie-access.html
+@@ -0,0 +1,43 @@
++<script>
++    function expectedCookiesForMethod(method) {
++        if (method == "javascript")
++            return 'origin=' + window.origin; // Only the cookie set by this page: the one set by the opened window must not be stored.
++        if (method == "websocket")
++            return ''; // The echo-cookie WebSocket handler echoes an empty Cookie header.
++        return 'Cookies are:\n'; // The response of echo-cookies.py when no cookies are sent.
++    }
++    async function payload(method, blockthirdpartycookies) {
++        if (blockthirdpartycookies) {
++            await new Promise((resolve, reject) => { if (window.testRunner) { testRunner.setStatisticsShouldBlockThirdPartyCookies(true, resolve) } else resolve() });
++            return payload(method, false);
++        }
++        if (method == "fetch")
++            return 'fetch("http://127.0.0.1:8000/cookies/resources/echo-cookies.py", { credentials: "include" }).then((data)=>{data.text().then((text)=>{echoedCookie(text)})})';
++        if (method == "redirect")
++            return 'fetch("http://127.0.0.1:8000/resources/redirect.py?allowCrossOrigin=1&url=http://127.0.0.1:8000/cookies/resources/echo-cookies.py", { credentials: "include" }).then((data)=>{data.text().then((text)=>{echoedCookie(text)})})';
++        if (method == "websocket")
++            return 'var ws = new WebSocket("ws://127.0.0.1:8880/websocket/tests/hybi/echo-cookie");ws.onmessage = (e)=>{ echoedCookie(e.data) }'
++        if (method == "syncxhr")
++            return 'const r = new XMLHttpRequest(); r.open("GET", "http://127.0.0.1:8000/cookies/resources/echo-cookies.py", false); r.withCredentials = true; r.send(null); echoedCookie(r.responseText)'
++        if (method == "javascript")
++            return 'echoedCookie(document.cookie)'
++    }
++    async function tryUsingCookies() {
++        document.cookie = 'origin=' + window.origin + ';path=/';
++        w = window.open('about:blank');
++        w.opener = null;
++        let params = new URLSearchParams(window.location.search);
++        w.location.href = 'javascript:' + JSON.stringify('<script> const expectedOrigin = ' + JSON.stringify(window.origin) + '; '
++            + 'const expectedCookies = ' + JSON.stringify(expectedCookiesForMethod(params.get('method'))) + '; '
++            + 'function echoedCookie(c) { '
++            + 'if (window.origin !== expectedOrigin) alert("FAIL: expected origin " + expectedOrigin + " but got " + window.origin); '
++            + 'else if (c !== expectedCookies) alert("FAIL: expected cookies " + JSON.stringify(expectedCookies) + " but got " + JSON.stringify(c)); '
++            + 'else alert("PASS"); '
++            + 'testRunner.notifyDone() } '
++            + 'document.cookie = "shouldalso=notbeused;path=/"; '
++            + await payload(params.get('method'), params.get('blockthirdpartycookies') == 'true') + '<' + '/script>');
++    }
++    if (window.internals)
++        internals.withUserGesture(tryUsingCookies)
++</script>
++<button onclick='tryUsingCookies()'>click to run test outside of WebKitTestRunner</button>
+diff --git a/LayoutTests/platform/glib/TestExpectations b/LayoutTests/platform/glib/TestExpectations
+index 34949f8cc228e..42f664ede38c8 100644
+--- a/LayoutTests/platform/glib/TestExpectations
++++ b/LayoutTests/platform/glib/TestExpectations
+@@ -1443,6 +1443,15 @@ http/tests/cookies/same-site/fetch-after-navigating-iframe-in-cross-origin-page.
+ http/tests/cookies/same-site/fetch-in-cross-origin-service-worker.html [ Failure ]
+ http/tests/cookies/same-site/popup-cross-site-post.html [ Failure ]
+ 
++# Cookie blocking for an empty firstPartyForCookies domain is only implemented for Cocoa.
++webkit.org/b/331011 http/tests/security/cookies-from-empty-origin-and-detached-opener-fetch.html [ Failure ]
++webkit.org/b/331011 http/tests/security/cookies-from-empty-origin-and-detached-opener-redirect.html [ Failure ]
++webkit.org/b/331011 http/tests/security/cookies-from-empty-origin-and-detached-opener-syncxhr.html [ Failure ]
++webkit.org/b/331011 http/tests/security/cookies-from-empty-origin-and-detached-opener-websocket-with-blocked-third-party-cookies.html [ Failure ]
++webkit.org/b/331011 http/tests/security/cookies-from-empty-origin-and-detached-opener-websocket.html [ Failure ]
++webkit.org/b/331011 http/tests/security/ipc-cookie-access-from-file-url.html [ Failure ]
++webkit.org/b/331011 http/tests/security/redirect-to-allow-cookies-request.html [ Failure ]
++
+ #////////////////////////////////////////////////////////////////////////////////////////
+ # End of Cookie-related bugs
+ #////////////////////////////////////////////////////////////////////////////////////////
+diff --git a/LayoutTests/platform/win/TestExpectations b/LayoutTests/platform/win/TestExpectations
+index 415a088bd7c2f..9fc7404d16560 100644
+--- a/LayoutTests/platform/win/TestExpectations
++++ b/LayoutTests/platform/win/TestExpectations
+@@ -5006,6 +5006,15 @@ webkit.org/b/328270 http/tests/IndexedDB/transaction-abort-pending-requests-stop
+ webkit.org/b/328270 http/tests/IndexedDB/transaction-commit-pending-requests-stop.html [ Failure ]
+ webkit.org/b/328271 fast/events/suspend-timers.html [ Skip ] # Timeout
+ 
++# Cookie blocking for an empty firstPartyForCookies domain is only implemented for Cocoa.
++webkit.org/b/331011 http/tests/security/cookies-from-empty-origin-and-detached-opener-fetch.html [ Failure ]
++webkit.org/b/331011 http/tests/security/cookies-from-empty-origin-and-detached-opener-redirect.html [ Failure ]
++webkit.org/b/331011 http/tests/security/cookies-from-empty-origin-and-detached-opener-syncxhr.html [ Failure ]
++webkit.org/b/331011 http/tests/security/cookies-from-empty-origin-and-detached-opener-websocket-with-blocked-third-party-cookies.html [ Failure ]
++webkit.org/b/331011 http/tests/security/cookies-from-empty-origin-and-detached-opener-websocket.html [ Failure ]
++webkit.org/b/331011 http/tests/security/ipc-cookie-access-from-file-url.html [ Failure ]
++webkit.org/b/331011 http/tests/security/redirect-to-allow-cookies-request.html [ Failure ]
++
+ # GPU process crashes in WebGL tests. A webgl directory entry here overrides
+ # the webgl entries of LayoutTests/TestExpectations, so these are restated below with Crash.
+ webkit.org/b/326176 webgl [ Pass Crash ]
+diff --git a/Source/WebKit/NetworkProcess/NetworkBroadcastChannelRegistry.cpp b/Source/WebKit/NetworkProcess/NetworkBroadcastChannelRegistry.cpp
+index 4f84e3a4e318d..ff1e152875742 100644
+--- a/Source/WebKit/NetworkProcess/NetworkBroadcastChannelRegistry.cpp
++++ b/Source/WebKit/NetworkProcess/NetworkBroadcastChannelRegistry.cpp
+@@ -49,9 +49,7 @@ bool NetworkBroadcastChannelRegistry::isOriginAllowedForConnection(IPC::Connecti
+         return false;
+ 
+     WebCore::RegistrableDomain registrableDomain { origin.topOrigin };
+-    auto allowCookieAccess = m_networkProcess->allowsFirstPartyForCookies(webProcessConnection->webProcessIdentifier(), registrableDomain);
+-
+-    return allowCookieAccess == NetworkProcess::AllowCookieAccess::Allow;
++    return m_networkProcess->allowsFirstPartyForCookies(webProcessConnection->webProcessIdentifier(), registrableDomain);
+ }
+ 
+ static bool isValidClientOrigin(const WebCore::ClientOrigin& clientOrigin)
+diff --git a/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp b/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp
+index 4d452812794bf..656fd57c450bf 100644
+--- a/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp
++++ b/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp
+@@ -247,7 +247,7 @@ void NetworkConnectionToWebProcess::loadImageForDecoding(WebCore::ResourceReques
+     MESSAGE_CHECK_COMPLETION(url.isValid() && url.protocolIsInHTTPFamily(), completionHandler(makeUnexpected<WebCore::ResourceError>({ })));
+ 
+     if (request.firstPartyForCookies().isValid())
+-        MESSAGE_CHECK_COMPLETION(NetworkProcess::singleton().allowsFirstPartyForCookies(m_webProcessIdentifier, request.firstPartyForCookies()) == NetworkProcess::AllowCookieAccess::Allow, completionHandler(makeUnexpected<WebCore::ResourceError>({ })));
++        MESSAGE_CHECK_COMPLETION(NetworkProcess::singleton().allowsFirstPartyForCookies(m_webProcessIdentifier, request.firstPartyForCookies()), completionHandler(makeUnexpected<WebCore::ResourceError>({ })));
+     else
+         request.setAllowCookies(false);
+     CheckedPtr networkSession = this->networkSession();
+@@ -543,13 +543,12 @@ void NetworkConnectionToWebProcess::queryLocalNetworkAccessPermission(std::optio
+ void NetworkConnectionToWebProcess::createSocketChannel(const ResourceRequest& request, const String& protocol, WebSocketIdentifier identifier, WebPageProxyIdentifier webPageProxyID, std::optional<FrameIdentifier> frameID, std::optional<PageIdentifier> pageID, const ClientOrigin& clientOrigin, bool hadMainFrameMainResourcePrivateRelayed, bool allowPrivacyProxy, OptionSet<AdvancedPrivacyProtections> advancedPrivacyProtections, WebCore::StoredCredentialsPolicy storedCredentialsPolicy, WebCore::IsInitiatedByWorker isInitiatedByWorker)
+ {
+     MESSAGE_CHECK(request.url().isValid());
+-    auto allowCookieAccess = NetworkProcess::singleton().allowsFirstPartyForCookies(m_webProcessIdentifier, request.firstPartyForCookies());
+-    MESSAGE_CHECK(allowCookieAccess != NetworkProcess::AllowCookieAccess::Terminate);
++    MESSAGE_CHECK(NetworkProcess::singleton().allowsFirstPartyForCookies(m_webProcessIdentifier, request.firstPartyForCookies()));
+     if (!NetworkProcess::singleton().allowsWebPageProxyIdentifier(m_webProcessIdentifier, webPageProxyID)) {
+         RELEASE_LOG_ERROR(IPC, "createSocketChannel: dropping request from process %" PRIu64 " for pageID not in allow-list", m_webProcessIdentifier.toUInt64());
+         return;
+     }
+-    if (allowCookieAccess != NetworkProcess::AllowCookieAccess::Allow) {
++    if (RegistrableDomain(request.firstPartyForCookies()).isEmpty()) {
+         CONNECTION_RELEASE_LOG(Loading, "createSocketChannel: forcing EphemeralStateless because Web process is not allowed to use firstPartyForCookies %" SENSITIVE_LOG_STRING " for url %" SENSITIVE_LOG_STRING, request.firstPartyForCookies().string().utf8(), request.url().string().utf8());
+         storedCredentialsPolicy = WebCore::StoredCredentialsPolicy::EphemeralStateless;
+     }
+@@ -605,11 +604,11 @@ RefPtr<ServiceWorkerFetchTask> NetworkConnectionToWebProcess::createFetchTask(Ne
+ 
+ void NetworkConnectionToWebProcess::scheduleResourceLoad(NetworkResourceLoadParameters&& loadParameters, std::optional<NetworkResourceLoadIdentifier> existingLoaderToResume)
+ {
+-    auto allowCookieAccess = NetworkProcess::singleton().allowsFirstPartyForCookies(m_webProcessIdentifier, loadParameters.request.firstPartyForCookies());
+-    if (allowCookieAccess != NetworkProcess::AllowCookieAccess::Allow) [[unlikely]]
++    bool allowCookieAccess = NetworkProcess::singleton().allowsFirstPartyForCookies(m_webProcessIdentifier, loadParameters.request.firstPartyForCookies());
++    if (!allowCookieAccess) [[unlikely]]
+         RELEASE_LOG_ERROR(Loading, "scheduleResourceLoad: Web process does not have cookie access to url %" SENSITIVE_LOG_STRING " for request %" SENSITIVE_LOG_STRING, loadParameters.request.firstPartyForCookies().string().utf8(), loadParameters.request.url().string().utf8());
+ 
+-    MESSAGE_CHECK(allowCookieAccess != NetworkProcess::AllowCookieAccess::Terminate);
++    MESSAGE_CHECK(allowCookieAccess);
+     if (!NetworkProcess::singleton().allowsWebPageProxyIdentifier(m_webProcessIdentifier, loadParameters.webPageProxyID)) {
+         RELEASE_LOG_ERROR(Loading, "scheduleResourceLoad: dropping load from process %" PRIu64 " for pageID not in allow-list", m_webProcessIdentifier.toUInt64());
+         return;
+@@ -697,7 +696,7 @@ void NetworkConnectionToWebProcess::terminateForInvalidLoaderResumeClaim()
+ 
+ void NetworkConnectionToWebProcess::performSynchronousLoad(NetworkResourceLoadParameters&& loadParameters, CompletionHandler<void(const ResourceError&, const ResourceResponse, Vector<uint8_t>&&)>&& reply)
+ {
+-    MESSAGE_CHECK(NetworkProcess::singleton().allowsFirstPartyForCookies(m_webProcessIdentifier, loadParameters.request.firstPartyForCookies()) == NetworkProcess::AllowCookieAccess::Allow);
++    MESSAGE_CHECK(NetworkProcess::singleton().allowsFirstPartyForCookies(m_webProcessIdentifier, loadParameters.request.firstPartyForCookies()));
+     if (!NetworkProcess::singleton().allowsWebPageProxyIdentifier(m_webProcessIdentifier, loadParameters.webPageProxyID)) {
+         RELEASE_LOG_ERROR(Loading, "performSynchronousLoad: dropping load from process %" PRIu64 " for pageID not in allow-list", m_webProcessIdentifier.toUInt64());
+         return reply({ }, { }, { });
+@@ -898,7 +897,7 @@ void NetworkConnectionToWebProcess::startDownload(DownloadID downloadID, const R
+         return;
+ 
+     if (!request.firstPartyForCookies().isEmpty())
+-        MESSAGE_CHECK(NetworkProcess::singleton().allowsFirstPartyForCookies(m_webProcessIdentifier, request.firstPartyForCookies()) == NetworkProcess::AllowCookieAccess::Allow);
++        MESSAGE_CHECK(NetworkProcess::singleton().allowsFirstPartyForCookies(m_webProcessIdentifier, request.firstPartyForCookies()));
+ 
+     protect(NetworkProcess::singleton().downloadManager())->startDownload(m_sessionID, downloadID, request, topOrigin, isNavigatingToAppBoundDomain, advancedPrivacyProtections, suggestedName, fromDownloadAttribute, frameID, pageID, webProcessIdentifier());
+ }
+@@ -916,7 +915,7 @@ void NetworkConnectionToWebProcess::convertMainResourceLoadToDownload(std::optio
+         return;
+ 
+     if (!request.firstPartyForCookies().isEmpty())
+-        MESSAGE_CHECK(NetworkProcess::singleton().allowsFirstPartyForCookies(m_webProcessIdentifier, request.firstPartyForCookies()) == NetworkProcess::AllowCookieAccess::Allow);
++        MESSAGE_CHECK(NetworkProcess::singleton().allowsFirstPartyForCookies(m_webProcessIdentifier, request.firstPartyForCookies()));
+ 
+     if (!mainResourceLoadIdentifier) {
+         protect(NetworkProcess::singleton().downloadManager())->startDownload(m_sessionID, downloadID, request, topOrigin, isNavigatingToAppBoundDomain, { });
+@@ -957,10 +956,19 @@ bool NetworkConnectionToWebProcess::hostsDomain(const RegistrableDomain& domain)
+     return !m_hostedDomains || domain.isEmpty() || m_hostedDomains->contains(domain);
+ }
+ 
++// An empty first party domain (such as about:blank) is acceptable at the IPC layer but does not permit cookie use,
++// unless it is a file URL accessing cookies for another URL without a registrable domain.
++static bool allowsCookieAccess(const URL& firstParty, const URL& url)
++{
++    if (!RegistrableDomain(firstParty).isEmpty())
++        return true;
++
++    return firstParty.protocolIsFile() && RegistrableDomain(url).isEmpty();
++}
++
+ auto NetworkConnectionToWebProcess::validateCookieAccess(ASCIILiteral messageName, const URL& firstParty, const URL& url, const SameSiteInfo* sameSiteInfo, std::optional<WebPageProxyIdentifier> webPageProxyID, AllowUnhostedURL allowUnhostedURL) -> CookieAccess
+ {
+-    auto allowCookieAccess = NetworkProcess::singleton().allowsFirstPartyForCookies(m_webProcessIdentifier, firstParty);
+-    if (allowCookieAccess == NetworkProcess::AllowCookieAccess::Terminate)
++    if (!NetworkProcess::singleton().allowsFirstPartyForCookies(m_webProcessIdentifier, firstParty))
+         return CookieAccess::Terminate;
+ 
+     // Deliberately not a MESSAGE_CHECK: a process can legitimately send a stale page identifier during page
+@@ -970,7 +978,7 @@ auto NetworkConnectionToWebProcess::validateCookieAccess(ASCIILiteral messageNam
+         return CookieAccess::Disallow;
+     }
+ 
+-    if (allowCookieAccess != NetworkProcess::AllowCookieAccess::Allow)
++    if (!allowsCookieAccess(firstParty, url))
+         return CookieAccess::Disallow;
+ 
+     // firstParty is not enough: under site isolation, a cross-site iframe's process is allowed its embedder as a
+@@ -1166,7 +1174,7 @@ void NetworkConnectionToWebProcess::domCookiesForHost(const URL& url, Completion
+     MESSAGE_CHECK_COMPLETION(HashSet<String>::isValidValue(url.host().toString()), completionHandler(std::nullopt));
+     auto access = validateCookieAccess("domCookiesForHost"_s, url, url, nullptr, std::nullopt);
+     MESSAGE_CHECK_COMPLETION(access != CookieAccess::Terminate, completionHandler(std::nullopt));
+-    if (access != CookieAccess::Allow)
++    if (access != CookieAccess::Allow || RegistrableDomain(url).isEmpty())
+         return completionHandler(std::nullopt);
+ 
+     CheckedPtr networkStorageSession = storageSession();
+@@ -1501,7 +1509,7 @@ void NetworkConnectionToWebProcess::removeStorageAccessForFrame(FrameIdentifier
+ 
+ void NetworkConnectionToWebProcess::logUserInteraction(RegistrableDomain&& domain)
+ {
+-    if (NetworkProcess::singleton().allowsFirstPartyForCookies(m_webProcessIdentifier, domain) != NetworkProcess::AllowCookieAccess::Allow) {
++    if (!NetworkProcess::singleton().allowsFirstPartyForCookies(m_webProcessIdentifier, domain)) {
+         ASSERT_NOT_REACHED();
+         return;
+     }
+@@ -1617,7 +1625,7 @@ void NetworkConnectionToWebProcess::storageAccessQuirkForTopFrameDomain(URL&& to
+ 
+ void NetworkConnectionToWebProcess::requestStorageAccessUnderOpener(WebCore::RegistrableDomain&& domainInNeedOfStorageAccess, WebPageProxyIdentifier openerWebPageProxyID, WebCore::RegistrableDomain&& openerDomain)
+ {
+-    MESSAGE_CHECK(NetworkProcess::singleton().allowsFirstPartyForCookies(m_webProcessIdentifier, domainInNeedOfStorageAccess) == NetworkProcess::AllowCookieAccess::Allow);
++    MESSAGE_CHECK(NetworkProcess::singleton().allowsFirstPartyForCookies(m_webProcessIdentifier, domainInNeedOfStorageAccess));
+ 
+     if (CheckedPtr networkSession = this->networkSession()) {
+         if (RefPtr resourceLoadStatistics = networkSession->resourceLoadStatistics())
+@@ -1763,8 +1771,7 @@ void NetworkConnectionToWebProcess::establishSharedWorkerContextConnection(WebPa
+ {
+     CONNECTION_RELEASE_LOG(SharedWorker, "establishSharedWorkerContextConnection:");
+     if (CheckedPtr session = networkSession()) {
+-        auto allowCookieAccess = session->networkProcess().allowsFirstPartyForCookies(webProcessIdentifier(), site.domain());
+-        MESSAGE_CHECK_COMPLETION(allowCookieAccess != NetworkProcess::AllowCookieAccess::Terminate, completionHandler());
++        MESSAGE_CHECK_COMPLETION(session->networkProcess().allowsFirstPartyForCookies(webProcessIdentifier(), site.domain()), completionHandler());
+         if (CheckedPtr swServer = session->sharedWorkerServer())
+             m_sharedWorkerContextConnection = WebSharedWorkerServerToContextConnection::create(*this, WTF::move(site), *swServer, crossOriginEmbedderPolicy);
+     }
+@@ -1847,8 +1854,7 @@ void NetworkConnectionToWebProcess::establishSWContextConnection(WebPageProxyIde
+ 
+     if (session) {
+         Ref swServer = session->ensureSWServer();
+-        auto allowCookieAccess = session->networkProcess().allowsFirstPartyForCookies(webProcessIdentifier(), site.domain());
+-        MESSAGE_CHECK_COMPLETION(allowCookieAccess != NetworkProcess::AllowCookieAccess::Terminate, completionHandler());
++        MESSAGE_CHECK_COMPLETION(session->networkProcess().allowsFirstPartyForCookies(webProcessIdentifier(), site.domain()), completionHandler());
+ 
+         // FIXME: We should MESSAGE_CHECK m_swContextConnection.
+ 
+diff --git a/Source/WebKit/NetworkProcess/NetworkProcess.cpp b/Source/WebKit/NetworkProcess/NetworkProcess.cpp
+index d76b8125c84e8..d47af1c926d0b 100644
+--- a/Source/WebKit/NetworkProcess/NetworkProcess.cpp
++++ b/Source/WebKit/NetworkProcess/NetworkProcess.cpp
+@@ -533,47 +533,39 @@ void NetworkProcess::addAllowedFirstPartyDomainForCookies(WebCore::ProcessIdenti
+     completionHandler();
+ }
+ 
+-auto NetworkProcess::allowsFirstPartyForCookies(WebCore::ProcessIdentifier processIdentifier, const URL& firstParty) -> AllowCookieAccess
++bool NetworkProcess::allowsFirstPartyForCookies(WebCore::ProcessIdentifier processIdentifier, const URL& firstParty)
+ {
+-    auto allowCookieAccess = allowsFirstPartyForCookies(processIdentifier, RegistrableDomain { firstParty });
+-    if (allowCookieAccess == NetworkProcess::AllowCookieAccess::Terminate) {
+-        // FIXME: This should probably not be necessary. If about:blank is the first party for cookies,
+-        // we should set it to be the inherited origin then remove this exception.
+-        if (firstParty.isAboutBlank())
+-            return AllowCookieAccess::Disallow;
+-
+-        if (firstParty.isNull())
+-            return AllowCookieAccess::Disallow; // FIXME: This shouldn't be allowed.
+-    }
+-
+-    return allowCookieAccess;
++    return allowsFirstPartyForCookies(processIdentifier, RegistrableDomain { firstParty });
+ }
+ 
+-auto NetworkProcess::allowsFirstPartyForCookies(WebCore::ProcessIdentifier processIdentifier, const RegistrableDomain& firstPartyDomain) -> AllowCookieAccess
++// This returns false only if the web process is not permitted to use the domain, which is a security violation.
++// An empty domain (such as about:blank) is permitted, but cookie use with it is disallowed.
++bool NetworkProcess::allowsFirstPartyForCookies(WebCore::ProcessIdentifier processIdentifier, const RegistrableDomain& firstPartyDomain)
+ {
+-    // FIXME: This shouldn't be needed but it is hit sometimes at least with PDFs.
+-    auto terminateOrDisallow = firstPartyDomain.isEmpty() ? AllowCookieAccess::Disallow : AllowCookieAccess::Terminate;
++    if (firstPartyDomain.isEmpty())
++        return true;
++
+     if (!decltype(m_allowedFirstPartiesForCookies)::isValidKey(processIdentifier)) {
+         ASSERT_NOT_REACHED();
+-        return terminateOrDisallow;
++        return false;
+     }
+ 
+     auto iterator = m_allowedFirstPartiesForCookies.find(processIdentifier);
+     if (iterator == m_allowedFirstPartiesForCookies.end()) {
+         ASSERT_NOT_REACHED();
+-        return terminateOrDisallow;
++        return false;
+     }
+ 
+     if (iterator->value.loadedWebArchive == LoadedWebArchive::Yes)
+-        return AllowCookieAccess::Allow;
++        return true;
+ 
+     auto& set = iterator->value.domains;
+     if (!std::remove_reference_t<decltype(set)>::isValidValue(firstPartyDomain)) {
+         ASSERT_NOT_REACHED();
+-        return terminateOrDisallow;
++        return false;
+     }
+ 
+-    return set.contains(firstPartyDomain) ? AllowCookieAccess::Allow : terminateOrDisallow;
++    return set.contains(firstPartyDomain);
+ }
+ 
+ // Dropped when the connection does not exist yet: NetworkProcessConnectionParameters carries the current value.
+diff --git a/Source/WebKit/NetworkProcess/NetworkProcess.h b/Source/WebKit/NetworkProcess/NetworkProcess.h
+index 8782a3ae479ec..1c51f60b8714b 100644
+--- a/Source/WebKit/NetworkProcess/NetworkProcess.h
++++ b/Source/WebKit/NetworkProcess/NetworkProcess.h
+@@ -482,9 +482,8 @@ class NetworkProcess final : public AuxiliaryProcess, private DownloadManager::C
+     void deleteWebsiteDataForOrigin(PAL::SessionID, OptionSet<WebsiteDataType>, const WebCore::ClientOrigin&, CompletionHandler<void()>&&);
+     void deleteWebsiteDataForOrigins(PAL::SessionID, OptionSet<WebsiteDataType>, const Vector<WebCore::SecurityOriginData>& origins, const Vector<String>& cookieHostNames, const Vector<String>& HSTSCacheHostnames, const Vector<RegistrableDomain>&, CompletionHandler<void()>&&);
+ 
+-    enum class AllowCookieAccess : uint8_t { Disallow, Allow, Terminate };
+-    AllowCookieAccess allowsFirstPartyForCookies(WebCore::ProcessIdentifier, const URL&);
+-    AllowCookieAccess allowsFirstPartyForCookies(WebCore::ProcessIdentifier, const RegistrableDomain&);
++    bool allowsFirstPartyForCookies(WebCore::ProcessIdentifier, const URL&);
++    bool allowsFirstPartyForCookies(WebCore::ProcessIdentifier, const RegistrableDomain&);
+ 
+     // Unlike allowsFirstPartyForCookies, this compares the scheme as well as the registrable domain.
+     bool allowsFirstPartySite(WebCore::ProcessIdentifier, const WebCore::Site&) const;
+diff --git a/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp b/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp
+index 2d16ff24edb6d..146370da2b262 100644
+--- a/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp
++++ b/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp
+@@ -1051,7 +1051,8 @@ void NetworkResourceLoader::checkLocalNetworkAccess(const ResourceRequest& reque
+     if (isLessPublicThan(clientAddressSpace, recordedAddressSpace))
+         clientAddressSpace = recordedAddressSpace;
+ 
+-    bool topOriginIsAllowed = !topOrigin.isOpaque() && NetworkProcess::singleton().allowsFirstPartyForCookies(connection->webProcessIdentifier(), RegistrableDomain::uncheckedCreateFromHost(topOrigin.host())) == NetworkProcess::AllowCookieAccess::Allow;
++    auto topOriginDomain = RegistrableDomain::uncheckedCreateFromHost(topOrigin.host());
++    bool topOriginIsAllowed = !topOrigin.isOpaque() && !topOriginDomain.isEmpty() && NetworkProcess::singleton().allowsFirstPartyForCookies(connection->webProcessIdentifier(), topOriginDomain);
+     clientIsSecureContext = clientIsSecureContext && topOriginIsAllowed && shouldTreatAsPotentiallyTrustworthy(sourceOrigin.toURL());
+ 
+     auto clientOrigin = ClientOrigin { topOrigin, sourceOrigin };
+@@ -2138,8 +2139,7 @@ void NetworkResourceLoader::continueWillSendRedirectedRequest(ResourceRequest&&
+             return completionHandler({ });
+ 
+         if (newRequest.firstPartyForCookies() != firstPartyForCookiesFromRedirectRequest) {
+-            auto allowCookieAccess = NetworkProcess::singleton().allowsFirstPartyForCookies(connection->webProcessIdentifier(), newRequest.firstPartyForCookies());
+-            MESSAGE_CHECK_COMPLETION_BASE(allowCookieAccess == NetworkProcess::AllowCookieAccess::Allow, connection->connection(), completionHandler({ }));
++            MESSAGE_CHECK_COMPLETION_BASE(NetworkProcess::singleton().allowsFirstPartyForCookies(connection->webProcessIdentifier(), newRequest.firstPartyForCookies()), connection->connection(), completionHandler({ }));
+ 
+             if (RegistrableDomain { newRequest.firstPartyForCookies() } != RegistrableDomain { firstPartyForCookiesFromRedirectRequest })
+                 protectedThis->m_shouldRestartLoad = true;
+diff --git a/Source/WebKit/NetworkProcess/NetworkSession.cpp b/Source/WebKit/NetworkProcess/NetworkSession.cpp
+index e9c38891149c8..7ff4b3657be0d 100644
+--- a/Source/WebKit/NetworkProcess/NetworkSession.cpp
++++ b/Source/WebKit/NetworkProcess/NetworkSession.cpp
+@@ -1135,7 +1135,7 @@ void NetworkSession::appBoundDomains(CompletionHandler<void(HashSet<WebCore::Reg
+ 
+ void NetworkSession::addAllowedFirstPartyForCookies(WebCore::ProcessIdentifier webProcessIdentifier, std::optional<WebCore::ProcessIdentifier> requestingProcessIdentifier, WebCore::RegistrableDomain&& firstPartyForCookies)
+ {
+-    if (requestingProcessIdentifier && (requestingProcessIdentifier != webProcessIdentifier) && m_networkProcess->allowsFirstPartyForCookies(requestingProcessIdentifier.value(), firstPartyForCookies) != NetworkProcess::AllowCookieAccess::Allow) {
++    if (requestingProcessIdentifier && (requestingProcessIdentifier != webProcessIdentifier) && !m_networkProcess->allowsFirstPartyForCookies(requestingProcessIdentifier.value(), firstPartyForCookies)) {
+         ASSERT_NOT_REACHED();
+         return;
+     }
+diff --git a/Source/WebKit/NetworkProcess/ServiceWorker/WebSWServerConnection.cpp b/Source/WebKit/NetworkProcess/ServiceWorker/WebSWServerConnection.cpp
+index 933b730ef6a96..9e3d26e310cc6 100644
+--- a/Source/WebKit/NetworkProcess/ServiceWorker/WebSWServerConnection.cpp
++++ b/Source/WebKit/NetworkProcess/ServiceWorker/WebSWServerConnection.cpp
+@@ -1092,7 +1092,7 @@ bool WebSWServerConnection::checkTopOrigin(const WebCore::SecurityOriginData& or
+         return false;
+ 
+     Ref networkProcess = NetworkProcess::singleton();
+-    MESSAGE_CHECK_WITH_RETURN_VALUE(networkProcess->allowsFirstPartyForCookies(networkConnectionToWebProcess->webProcessIdentifier(), WebCore::RegistrableDomain::uncheckedCreateFromHost(origin.host())) != NetworkProcess::AllowCookieAccess::Terminate, false);
++    MESSAGE_CHECK_WITH_RETURN_VALUE(networkProcess->allowsFirstPartyForCookies(networkConnectionToWebProcess->webProcessIdentifier(), WebCore::RegistrableDomain::uncheckedCreateFromHost(origin.host())), false);
+     return true;
+ }
+ 
+diff --git a/Source/WebKit/NetworkProcess/cocoa/NetworkDataTaskCocoa.mm b/Source/WebKit/NetworkProcess/cocoa/NetworkDataTaskCocoa.mm
+index d9234c03d18a7..8e65ba7715434 100644
+--- a/Source/WebKit/NetworkProcess/cocoa/NetworkDataTaskCocoa.mm
++++ b/Source/WebKit/NetworkProcess/cocoa/NetworkDataTaskCocoa.mm
+@@ -256,6 +256,9 @@ NODELETE static float toNSURLSessionTaskPriority(WebCore::ResourceLoadPriority p
+         applyBasicAuthorizationHeader(request, m_initialCredential);
+     }
+ 
++    if (WebCore::RegistrableDomain(request.firstPartyForCookies()).isEmpty())
++        request.setAllowCookies(false);
++
+     auto thirdPartyCookieBlockingDecision = requestThirdPartyCookieBlockingDecision(request);
+     restrictRequestReferrerToOriginIfNeeded(request);
+ 
+@@ -584,6 +587,8 @@ NODELETE static float toNSURLSessionTaskPriority(WebCore::ResourceLoadPriority p
+                 protectedThis->restrictRequestReferrerToOriginIfNeeded(request);
+                 updateTaskWithFirstPartyForSameSiteCookies(protectedThis->m_task.get(), request);
+                 protectedThis->updateCompressionDictionaryForRedirect(request);
++                if (WebCore::RegistrableDomain(request.firstPartyForCookies()).isEmpty())
++                    request.setAllowCookies(false);
+             }
+             protectedThis->m_previousRequest = request;
+             completionHandler(WTF::move(request));
+diff --git a/Source/WebKit/NetworkProcess/cocoa/NetworkSessionCocoa.mm b/Source/WebKit/NetworkProcess/cocoa/NetworkSessionCocoa.mm
+index cb4d09ef869ac..8a5706f77fc61 100644
+--- a/Source/WebKit/NetworkProcess/cocoa/NetworkSessionCocoa.mm
++++ b/Source/WebKit/NetworkProcess/cocoa/NetworkSessionCocoa.mm
+@@ -54,6 +54,7 @@
+ #import <WebCore/FrameLoaderTypes.h>
+ #import <WebCore/HTTPStatusCodes.h>
+ #import <WebCore/NotImplemented.h>
++#import <WebCore/RegistrableDomain.h>
+ #import <WebCore/ResourceError.h>
+ #import <WebCore/ResourceRequest.h>
+ #import <WebCore/ResourceRequestCFNet.h>
+@@ -1714,8 +1715,12 @@ - (void)URLSession:(NSURLSession *)session webSocketTask:(NSURLSessionWebSocketT
+ #endif
+ }
+ 
+-RefPtr<WebSocketTask> NetworkSessionCocoa::createWebSocketTask(WebPageProxyIdentifier webPageProxyID, std::optional<WebCore::FrameIdentifier> frameID, std::optional<WebCore::PageIdentifier> pageID, NetworkSocketChannel& channel, const WebCore::ResourceRequest& request, const String& protocol, const WebCore::ClientOrigin& clientOrigin, bool hadMainFrameMainResourcePrivateRelayed, bool allowPrivacyProxy, OptionSet<WebCore::AdvancedPrivacyProtections> advancedPrivacyProtections, WebCore::StoredCredentialsPolicy storedCredentialsPolicy, WebCore::IsInitiatedByWorker isInitiatedByWorker)
++RefPtr<WebSocketTask> NetworkSessionCocoa::createWebSocketTask(WebPageProxyIdentifier webPageProxyID, std::optional<WebCore::FrameIdentifier> frameID, std::optional<WebCore::PageIdentifier> pageID, NetworkSocketChannel& channel, const WebCore::ResourceRequest& originalRequest, const String& protocol, const WebCore::ClientOrigin& clientOrigin, bool hadMainFrameMainResourcePrivateRelayed, bool allowPrivacyProxy, OptionSet<WebCore::AdvancedPrivacyProtections> advancedPrivacyProtections, WebCore::StoredCredentialsPolicy storedCredentialsPolicy, WebCore::IsInitiatedByWorker isInitiatedByWorker)
+ {
++    auto request = originalRequest;
++    if (WebCore::RegistrableDomain(request.firstPartyForCookies()).isEmpty())
++        request.setAllowCookies(false);
++
+     ASSERT(!request.hasHTTPHeaderField(WebCore::HTTPHeaderName::SecWebSocketProtocol));
+     RetainPtr nsRequest = request.nsURLRequest(WebCore::HTTPBodyUpdatePolicy::DoNotUpdateHTTPBody);
+     if (!nsRequest || ![nsRequest URL])
+@@ -1900,6 +1905,8 @@ void didCompleteWithError(const WebCore::ResourceError& error, const WebCore::Ne
+         return;
+     }
+ 
++    // This does not call request.setAllowCookies(false) if RegistrableDomain(request.firstPartyForCookies()).isEmpty()
++    // because calls to this don't come from the web content process, and it would break SPI behavior.
+     auto session = sessionWrapperForTask(pageID, request, WebCore::StoredCredentialsPolicy::Use, std::nullopt)->session;
+     RetainPtr task = [session dataTaskWithRequest:nsRequest.get()];
+     auto delegate = adoptNS([[WKURLSessionTaskDelegate alloc] initWithTask:task.get() identifier:identifier session:*this]);
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/NetworkProcess.mm b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/NetworkProcess.mm
+index 70628504d9250..2e67d81686d3f 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/NetworkProcess.mm
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/NetworkProcess.mm
+@@ -656,6 +656,55 @@ - (void)dataTask:(_WKDataTask *)dataTask didCompleteWithError:(NSError *)error
+     Util::run(&done);
+ }
+ 
++TEST(_WKDataTask, Cookies)
++{
++    using namespace TestWebKitAPI;
++    Vector<char> receivedRequest;
++    HTTPServer server([&](Connection connection) {
++        connection.receiveHTTPRequest([&, connection](Vector<char>&& request) {
++            auto cookies = HTTPServer::parseCookies(request);
++            receivedRequest = WTF::move(request);
++            connection.send(HTTPResponse(cookies).serialize());
++        });
++    });
++
++    RetainPtr dataStore = [WKWebsiteDataStore nonPersistentDataStore];
++    RetainPtr cookie = [NSHTTPCookie cookieWithProperties:@{
++        NSHTTPCookiePath: @"/",
++        NSHTTPCookieName: @"testkey",
++        NSHTTPCookieValue: @"testvalue",
++        NSHTTPCookieDomain: @"127.0.0.1",
++    }];
++    __block bool setCookieDone = false;
++    [dataStore.get().httpCookieStore setCookie:cookie.get() completionHandler:^{
++        setCookieDone = true;
++    }];
++    Util::run(&setCookieDone);
++
++    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
++    [configuration setWebsiteDataStore:dataStore.get()];
++    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:configuration.get()]);
++
++    __block bool done = false;
++    __block RetainPtr<NSMutableData> receivedData = adoptNS([NSMutableData new]);
++    [webView _dataTaskWithRequest:server.request() completionHandler:^(_WKDataTask *task) {
++        RetainPtr delegate = adoptNS([TestDataTaskDelegate new]);
++        task.delegate = delegate.get();
++        delegate.get().didReceiveData = ^(_WKDataTask *, NSData *data) {
++            [receivedData appendData:data];
++        };
++        delegate.get().didCompleteWithError = ^(_WKDataTask *, NSError *error) {
++            EXPECT_NULL(error);
++            done = true;
++        };
++    }];
++    Util::run(&done);
++
++    RetainPtr echoedCookies = adoptNS([[NSString alloc] initWithData:receivedData.get() encoding:NSUTF8StringEncoding]);
++    EXPECT_WK_STREQ(echoedCookies.get(), "testkey=testvalue");
++    EXPECT_TRUE(contains(receivedRequest.span(), "Cookie: testkey=testvalue\r\n"_span));
++}
++
+ TEST(_WKDataTask, Challenge)
+ {
+     using namespace TestWebKitAPI;

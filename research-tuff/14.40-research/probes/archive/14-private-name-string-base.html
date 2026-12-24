@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>14.40 private name on a string base</title>
+<style>
+  body{background:#0e1014;color:#d6dae2;font:14px/1.55 ui-monospace,Consolas,monospace;margin:0;padding:24px;max-width:900px}
+  h1{font-size:16px;color:#d98a8a;margin:0 0 4px}
+  p.sub{color:#6c7686;margin:0 0 14px;font-size:12px}
+  #out{white-space:pre-wrap;font-size:12px;color:#9aa4b2;border-top:1px solid #232833;padding-top:12px;margin-top:16px}
+</style>
+</head>
+<body>
+<h1>static private method access with a string base in a computed field name</h1>
+<p class="sub">
+  `class T { static #m(){}; ['foo'.#m]; }` — string base crashes the 1400-era JSC with a
+  read at 0x5 inside jstricteq. Number / object / null bases throw TypeError correctly.
+  Load direct, no click. Non-string variants run first as controls, then the crasher.
+</p>
+<div id="out"></div>
+
+<script src="../lib/probe.js"></script>
+<script>
+(function () {
+  R.init("private-name-string-base");
+
+  function log(k, v) {
+    var d = document.createElement("div");
+    d.textContent = k + "  " + v;
+    document.getElementById("out").appendChild(d);
+  }
+
+  function step(name, fn) {
+    try {
+      fn();
+      R.event("step", { at: name, ok: true });
+      log(name, "no throw");
+    } catch (e) {
+      R.event("step", { at: name, ok: false, err: String(e).slice(0, 120) });
+      log(name, String(e).slice(0, 120));
+    }
+    R.flushNow();
+  }
+
+  /* controls: these throw TypeError on the fork and must not crash */
+  step("object-base", function () {
+    class T1 { static #m() {}; [{ a: 1 }.#m]; }
+  });
+
+  step("null-base", function () {
+    class T2 { static #m() {}; [null.#m]; }
+  });
+
+  step("number-base", function () {
+    class T3 { static #m() {}; [1 .#m]; }
+  });
+
+  /* crasher */
+  R.event("step", { at: "before-string-base" });
+  R.flushNow();
+  log("about to evaluate ['foo'.#m]", "if the page never sends done, it crashed");
+
+  try {
+    class T4 { static #m() {}; ["foo".#m]; }
+  } catch (e) {
+    log("string-base", String(e).slice(0, 120));
+  }
+
+  R.event("done", { fw: R.firmware });
+  R.flushNow();
+})();
+</script>
+</body>
+</html>

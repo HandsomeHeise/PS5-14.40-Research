@@ -1,0 +1,1176 @@
+From a667599b1626f837881ba216e1037b078565b88a Mon Sep 17 00:00:00 2001
+From: Sam Weinig <sam@webkit.org>
+Date: Sat, 28 Nov 2026 06:17:56 -0800
+Subject: [PATCH] [Fetch] More closely map loader option fields to their Fetch
+ request names https://bugs.webkit.org/show_bug.cgi?id=333324
+
+Reviewed by Anne van Kesteren.
+
+Add a comment above each field in FetchOptions.h and ResourceLoaderOptions.h linking it to its
+https://fetch.spec.whatwg.org/#concept-request counterpart, and rename the priority fields to match
+the spec:
+
+- ResourceLoaderOptions::fetchPriority and CachedResourceRequest::fetchPriority() are the
+  request's `priority`, so they get renamed to `priority`.
+- ResourceRequest's existing `priority` is actually the request's "internal priority", so
+  priority()/setPriority() get renamed internalPriority()/setInternalPriority().
+
+* LayoutTests/http/tests/ipc/cocoa/webpageproxy-didfailload-failingurl-message-check.html:
+* LayoutTests/http/tests/ipc/createnewpage-file-body-sandbox-extension.html:
+* LayoutTests/http/tests/ipc/provisional-page-forged-provisional-url-message-check.html:
+* LayoutTests/http/tests/ipc/web-authenticator-get-assertion-spoofed-origin-crash.html:
+* LayoutTests/http/tests/ipc/web-authenticator-make-credential-spoofed-origin-crash.html:
+* LayoutTests/http/tests/security/redirect-to-allow-cookies-request.html:
+* LayoutTests/ipc/create-socket-channel-invalid-url-crash.html:
+* LayoutTests/ipc/invalid-url-network-data-task-crash.html:
+* LayoutTests/ipc/load-image-for-decoding-file-url.html:
+* LayoutTests/ipc/scheduleresourceload-resume-bind-to-claimant-message-check.html:
+* Source/WebCore/Modules/fetch/FetchLoader.cpp:
+* Source/WebCore/bindings/js/CachedScriptFetcher.cpp:
+* Source/WebCore/dom/LoadableSpeculationRules.cpp:
+* Source/WebCore/html/HTMLLinkElement.cpp:
+* Source/WebCore/html/parser/HTMLResourcePreloader.cpp:
+* Source/WebCore/loader/ApplicationManifestLoader.cpp:
+* Source/WebCore/loader/CrossOriginAccessControl.cpp:
+* Source/WebCore/loader/DocumentPrefetcher.cpp:
+* Source/WebCore/loader/FetchOptions.h:
+* Source/WebCore/loader/FrameLoader.cpp:
+* Source/WebCore/loader/ImageLoader.cpp:
+* Source/WebCore/loader/LinkLoader.cpp:
+* Source/WebCore/loader/ResourceLoaderOptions.h:
+* Source/WebCore/loader/ThreadableLoader.cpp:
+* Source/WebCore/loader/cache/CachedResource.cpp:
+* Source/WebCore/loader/cache/CachedResourceLoader.cpp:
+* Source/WebCore/loader/cache/CachedResourceRequest.cpp:
+* Source/WebCore/loader/cache/CachedResourceRequest.h:
+* Source/WebCore/loader/icon/IconLoader.cpp:
+* Source/WebCore/platform/WebCorePersistentCoders.cpp:
+* Source/WebCore/platform/graphics/avfoundation/cf/WebCoreAVCFResourceLoader.cpp:
+* Source/WebCore/platform/graphics/avfoundation/objc/WebCoreAVFResourceLoader.mm:
+* Source/WebCore/platform/network/ResourceRequestBase.cpp:
+* Source/WebCore/platform/network/ResourceRequestBase.h:
+* Source/WebCore/platform/network/cf/ResourceRequestCFNet.cpp:
+* Source/WebCore/platform/network/cocoa/ResourceRequestCocoa.mm:
+* Source/WebCore/platform/network/curl/ResourceRequestCurl.cpp:
+* Source/WebCore/platform/network/soup/ResourceRequestSoup.cpp:
+* Source/WebCore/workers/service/server/SWServer.cpp:
+* Source/WebKit/NetworkProcess/NetworkLoad.cpp:
+* Source/WebKit/NetworkProcess/NetworkLoadScheduler.cpp:
+* Source/WebKit/NetworkProcess/QualifiedServerTrustFetch.cpp:
+* Source/WebKit/NetworkProcess/cache/AsyncRevalidation.cpp:
+* Source/WebKit/NetworkProcess/cache/NetworkCache.cpp:
+* Source/WebKit/NetworkProcess/cache/NetworkCacheSpeculativeLoadManager.cpp:
+* Source/WebKit/NetworkProcess/cache/NetworkCacheSubresourcesEntry.cpp:
+* Source/WebKit/NetworkProcess/cocoa/NetworkDataTaskCocoa.mm:
+* Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in:
+* Source/WebKit/UIProcess/WebPageProxy.cpp:
+* Source/WebKit/WebProcess/Network/WebLoaderStrategy.cpp:
+* Source/WebKit/WebProcess/WebPage/WebPage.cpp:
+* Source/WebKitLegacy/WebCoreSupport/WebResourceLoadScheduler.cpp:
+
+Canonical link: https://commits.webkit.org/328006@main
+---
+ ...-didfailload-failingurl-message-check.html |  2 +-
+ ...tenewpage-file-body-sandbox-extension.html |  2 +-
+ ...-forged-provisional-url-message-check.html |  2 +-
+ ...or-get-assertion-spoofed-origin-crash.html |  2 +-
+ ...-make-credential-spoofed-origin-crash.html |  2 +-
+ .../redirect-to-allow-cookies-request.html    |  2 +-
+ ...eate-socket-channel-invalid-url-crash.html |  2 +-
+ .../invalid-url-network-data-task-crash.html  |  2 +-
+ .../ipc/load-image-for-decoding-file-url.html |  2 +-
+ ...resume-bind-to-claimant-message-check.html |  2 +-
+ Source/WebCore/Modules/fetch/FetchLoader.cpp  |  2 +-
+ .../bindings/js/CachedScriptFetcher.cpp       |  4 +--
+ .../WebCore/dom/LoadableSpeculationRules.cpp  |  4 +--
+ Source/WebCore/html/HTMLLinkElement.cpp       |  4 +--
+ .../html/parser/HTMLResourcePreloader.cpp     |  4 +--
+ .../loader/ApplicationManifestLoader.cpp      |  2 +-
+ .../loader/CrossOriginAccessControl.cpp       |  2 +-
+ Source/WebCore/loader/DocumentPrefetcher.cpp  |  4 +--
+ Source/WebCore/loader/FetchOptions.h          | 23 ++++++++++++++--
+ Source/WebCore/loader/FrameLoader.cpp         |  2 +-
+ Source/WebCore/loader/ImageLoader.cpp         |  2 +-
+ Source/WebCore/loader/LinkLoader.cpp          |  8 +++---
+ Source/WebCore/loader/ResourceLoaderOptions.h | 26 ++++++++++++++++---
+ Source/WebCore/loader/ThreadableLoader.cpp    |  2 +-
+ .../WebCore/loader/cache/CachedResource.cpp   |  4 +--
+ .../loader/cache/CachedResourceLoader.cpp     |  4 +--
+ .../loader/cache/CachedResourceRequest.cpp    |  4 +--
+ .../loader/cache/CachedResourceRequest.h      |  8 +++---
+ Source/WebCore/loader/icon/IconLoader.cpp     |  2 +-
+ .../platform/WebCorePersistentCoders.cpp      |  4 +--
+ .../cf/WebCoreAVCFResourceLoader.cpp          |  2 +-
+ .../objc/WebCoreAVFResourceLoader.mm          |  2 +-
+ .../platform/network/ResourceRequestBase.cpp  | 14 +++++-----
+ .../platform/network/ResourceRequestBase.h    | 11 ++++----
+ .../network/cf/ResourceRequestCFNet.cpp       |  4 +--
+ .../network/cocoa/ResourceRequestCocoa.mm     |  6 ++---
+ .../network/curl/ResourceRequestCurl.cpp      |  4 +--
+ .../network/soup/ResourceRequestSoup.cpp      |  6 ++---
+ .../workers/service/server/SWServer.cpp       |  2 +-
+ Source/WebKit/NetworkProcess/NetworkLoad.cpp  |  2 +-
+ .../NetworkProcess/NetworkLoadScheduler.cpp   |  4 +--
+ .../QualifiedServerTrustFetch.cpp             |  2 +-
+ .../cache/AsyncRevalidation.cpp               |  2 +-
+ .../NetworkProcess/cache/NetworkCache.cpp     |  8 +++---
+ .../NetworkCacheSpeculativeLoadManager.cpp    |  2 +-
+ .../cache/NetworkCacheSubresourcesEntry.cpp   |  2 +-
+ .../cocoa/NetworkDataTaskCocoa.mm             |  4 +--
+ .../WebCoreArgumentCoders.serialization.in    |  2 +-
+ Source/WebKit/UIProcess/WebPageProxy.cpp      |  2 +-
+ .../WebProcess/Network/WebLoaderStrategy.cpp  |  8 +++---
+ Source/WebKit/WebProcess/WebPage/WebPage.cpp  |  2 +-
+ .../WebResourceLoadScheduler.cpp              |  2 +-
+ 52 files changed, 134 insertions(+), 94 deletions(-)
+
+diff --git a/LayoutTests/http/tests/ipc/cocoa/webpageproxy-didfailload-failingurl-message-check.html b/LayoutTests/http/tests/ipc/cocoa/webpageproxy-didfailload-failingurl-message-check.html
+index c2f57f4c2506a..26dd451709517 100644
+--- a/LayoutTests/http/tests/ipc/cocoa/webpageproxy-didfailload-failingurl-message-check.html
++++ b/LayoutTests/http/tests/ipc/cocoa/webpageproxy-didfailload-failingurl-message-check.html
+@@ -27,7 +27,7 @@
+         U64(0n),                    // m_responseContentDispositionEncodingFallbackArray size
+         U8(0),                      // m_cachePolicy
+         U8(0),                      // m_sameSiteDisposition
+-        U8(0),                      // m_priority
++        U8(0),                      // m_internalPriority
+         U8(0),                      // m_requester
+         B(1),                       // m_allowCookies
+         B(0),                       // m_isTopSite
+diff --git a/LayoutTests/http/tests/ipc/createnewpage-file-body-sandbox-extension.html b/LayoutTests/http/tests/ipc/createnewpage-file-body-sandbox-extension.html
+index ca97531ac1cd1..ed541fff8b716 100644
+--- a/LayoutTests/http/tests/ipc/createnewpage-file-body-sandbox-extension.html
++++ b/LayoutTests/http/tests/ipc/createnewpage-file-body-sandbox-extension.html
+@@ -32,7 +32,7 @@
+                         m_timeoutInterval: 0.0, m_httpMethod: 'GET',
+                         m_httpHeaderFields: { commonHeaders: [], uncommonHeaders: [] },
+                         m_responseContentDispositionEncodingFallbackArray: [],
+-                        m_cachePolicy: 0, m_sameSiteDisposition: 0, m_priority: 2, m_requester: 0,
++                        m_cachePolicy: 0, m_sameSiteDisposition: 0, m_internalPriority: 2, m_requester: 0,
+                         m_allowCookies: false, m_isTopSite: false, m_isAppInitiated: false,
+                         m_privacyProxyFailClosedForUnreachableNonMainHosts: false,
+                         m_useAdvancedPrivacyProtections: false, m_didFilterLinkDecoration: false,
+diff --git a/LayoutTests/http/tests/ipc/provisional-page-forged-provisional-url-message-check.html b/LayoutTests/http/tests/ipc/provisional-page-forged-provisional-url-message-check.html
+index 118a5bc1a3720..2eb47cb169aa3 100644
+--- a/LayoutTests/http/tests/ipc/provisional-page-forged-provisional-url-message-check.html
++++ b/LayoutTests/http/tests/ipc/provisional-page-forged-provisional-url-message-check.html
+@@ -36,7 +36,7 @@
+         U64(0n),            // m_responseContentDispositionEncodingFallbackArray size
+         U8(0),              // m_cachePolicy
+         U8(0),              // m_sameSiteDisposition
+-        U8(0),              // m_priority
++        U8(0),              // m_internalPriority
+         U8(0),              // m_requester
+         B(1),               // m_allowCookies
+         B(0),               // m_isTopSite
+diff --git a/LayoutTests/http/tests/ipc/web-authenticator-get-assertion-spoofed-origin-crash.html b/LayoutTests/http/tests/ipc/web-authenticator-get-assertion-spoofed-origin-crash.html
+index 7a6aae7fecb60..de6369dda8de7 100644
+--- a/LayoutTests/http/tests/ipc/web-authenticator-get-assertion-spoofed-origin-crash.html
++++ b/LayoutTests/http/tests/ipc/web-authenticator-get-assertion-spoofed-origin-crash.html
+@@ -31,7 +31,7 @@
+         m_responseContentDispositionEncodingFallbackArray: [],
+         m_cachePolicy: 0,
+         m_sameSiteDisposition: 0,
+-        m_priority: 0,
++        m_internalPriority: 0,
+         m_requester: 0,
+         m_allowCookies: false,
+         m_isTopSite: false,
+diff --git a/LayoutTests/http/tests/ipc/web-authenticator-make-credential-spoofed-origin-crash.html b/LayoutTests/http/tests/ipc/web-authenticator-make-credential-spoofed-origin-crash.html
+index 031284e50a43a..8245849c56b55 100644
+--- a/LayoutTests/http/tests/ipc/web-authenticator-make-credential-spoofed-origin-crash.html
++++ b/LayoutTests/http/tests/ipc/web-authenticator-make-credential-spoofed-origin-crash.html
+@@ -31,7 +31,7 @@
+         m_responseContentDispositionEncodingFallbackArray: [],
+         m_cachePolicy: 0,
+         m_sameSiteDisposition: 0,
+-        m_priority: 0,
++        m_internalPriority: 0,
+         m_requester: 0,
+         m_allowCookies: false,
+         m_isTopSite: false,
+diff --git a/LayoutTests/http/tests/security/redirect-to-allow-cookies-request.html b/LayoutTests/http/tests/security/redirect-to-allow-cookies-request.html
+index 4c3f78d5d5424..45ba18da71566 100644
+--- a/LayoutTests/http/tests/security/redirect-to-allow-cookies-request.html
++++ b/LayoutTests/http/tests/security/redirect-to-allow-cookies-request.html
+@@ -46,7 +46,7 @@
+                 m_responseContentDispositionEncodingFallbackArray: [],
+                 m_cachePolicy: 0,
+                 m_sameSiteDisposition: 0,
+-                m_priority: 1,
++                m_internalPriority: 1,
+                 m_requester: 0,
+                 m_allowCookies: true,
+                 m_isTopSite: false,
+diff --git a/LayoutTests/ipc/create-socket-channel-invalid-url-crash.html b/LayoutTests/ipc/create-socket-channel-invalid-url-crash.html
+index bbadaa9d777a7..6f56ca6e71ae0 100644
+--- a/LayoutTests/ipc/create-socket-channel-invalid-url-crash.html
++++ b/LayoutTests/ipc/create-socket-channel-invalid-url-crash.html
+@@ -22,7 +22,7 @@
+                     m_responseContentDispositionEncodingFallbackArray: [],
+                     m_cachePolicy: 0,
+                     m_sameSiteDisposition: 0,
+-                    m_priority: 1,
++                    m_internalPriority: 1,
+                     m_requester: 0,
+                     m_allowCookies: true,
+                     m_isTopSite: true,
+diff --git a/LayoutTests/ipc/invalid-url-network-data-task-crash.html b/LayoutTests/ipc/invalid-url-network-data-task-crash.html
+index cc9e4271755a9..5b8ec482e8601 100644
+--- a/LayoutTests/ipc/invalid-url-network-data-task-crash.html
++++ b/LayoutTests/ipc/invalid-url-network-data-task-crash.html
+@@ -33,7 +33,7 @@
+                     m_responseContentDispositionEncodingFallbackArray: ['', '', 'A', '', ''],
+                     m_cachePolicy: 4,
+                     m_sameSiteDisposition: 0,
+-                    m_priority: 3,
++                    m_internalPriority: 3,
+                     m_requester: 7,
+                     m_allowCookies: false,
+                     m_isTopSite: true,
+diff --git a/LayoutTests/ipc/load-image-for-decoding-file-url.html b/LayoutTests/ipc/load-image-for-decoding-file-url.html
+index 2f9f1635fbd0f..f4d7beae4f8de 100644
+--- a/LayoutTests/ipc/load-image-for-decoding-file-url.html
++++ b/LayoutTests/ipc/load-image-for-decoding-file-url.html
+@@ -28,7 +28,7 @@
+                 m_responseContentDispositionEncodingFallbackArray: [],
+                 m_cachePolicy: 0,
+                 m_sameSiteDisposition: 1,
+-                m_priority: 2,
++                m_internalPriority: 2,
+                 m_requester: 0,
+                 m_allowCookies: true,
+                 m_isTopSite: true,
+diff --git a/LayoutTests/ipc/scheduleresourceload-resume-bind-to-claimant-message-check.html b/LayoutTests/ipc/scheduleresourceload-resume-bind-to-claimant-message-check.html
+index af5cfcab5e106..b176be1ba2284 100644
+--- a/LayoutTests/ipc/scheduleresourceload-resume-bind-to-claimant-message-check.html
++++ b/LayoutTests/ipc/scheduleresourceload-resume-bind-to-claimant-message-check.html
+@@ -62,7 +62,7 @@
+                     m_responseContentDispositionEncodingFallbackArray: [],
+                     m_cachePolicy: 0,
+                     m_sameSiteDisposition: 1,
+-                    m_priority: 2,
++                    m_internalPriority: 2,
+                     m_requester: 0,
+                     m_allowCookies: true,
+                     m_isTopSite: true,
+diff --git a/Source/WebCore/Modules/fetch/FetchLoader.cpp b/Source/WebCore/Modules/fetch/FetchLoader.cpp
+index 0b5fc64df2fc2..02b90b2c5929d 100644
+--- a/Source/WebCore/Modules/fetch/FetchLoader.cpp
++++ b/Source/WebCore/Modules/fetch/FetchLoader.cpp
+@@ -100,7 +100,7 @@ void FetchLoader::start(ScriptExecutionContext& context, const FetchRequest& req
+     options.sameOriginDataURLFlag = SameOriginDataURLFlag::Set;
+     options.navigationPreloadIdentifier = request.navigationPreloadIdentifier();
+     options.contentEncodingSniffingPolicy = ContentEncodingSniffingPolicy::Disable;
+-    options.fetchPriority = request.priority();
++    options.priority = request.priority();
+     options.shouldEnableContentExtensionsCheck = request.shouldEnableContentExtensionsCheck() ? ShouldEnableContentExtensionsCheck::Yes : ShouldEnableContentExtensionsCheck::No;
+ 
+     ResourceRequest fetchRequest = request.resourceRequest();
+diff --git a/Source/WebCore/bindings/js/CachedScriptFetcher.cpp b/Source/WebCore/bindings/js/CachedScriptFetcher.cpp
+index 886fc4674664f..26a342781ab49 100644
+--- a/Source/WebCore/bindings/js/CachedScriptFetcher.cpp
++++ b/Source/WebCore/bindings/js/CachedScriptFetcher.cpp
+@@ -60,14 +60,14 @@ RefPtr<CachedResource> CachedScriptFetcher::requestResourceWithCache(Document& d
+     options.serviceWorkersMode = serviceWorkersMode.value_or(ServiceWorkersMode::All);
+     options.integrity = WTF::move(integrity);
+     options.referrerPolicy = m_referrerPolicy;
+-    options.fetchPriority = m_fetchPriority;
++    options.priority = m_fetchPriority;
+     options.nonce = m_nonce;
+     options.destination = destination;
+ 
+     auto request = createPotentialAccessControlRequest(URL { sourceURL }, WTF::move(options), document, crossOriginMode);
+     request.upgradeInsecureRequestIfNeeded(document);
+     request.setCharset(m_charset);
+-    request.setPriority(WTF::move(resourceLoadPriority));
++    request.setInternalPriority(WTF::move(resourceLoadPriority));
+     // Only an HTTP(S) fetch appends a Referer header, and CachedResourceLoader applies the referrer
+     // policy to the request only for those. Setting it for any other scheme would send the importing
+     // script's URL unfiltered, e.g. to a URL scheme handler.
+diff --git a/Source/WebCore/dom/LoadableSpeculationRules.cpp b/Source/WebCore/dom/LoadableSpeculationRules.cpp
+index 0c89bd2f3c67e..e7f9ede4446e9 100644
+--- a/Source/WebCore/dom/LoadableSpeculationRules.cpp
++++ b/Source/WebCore/dom/LoadableSpeculationRules.cpp
+@@ -75,12 +75,12 @@ RefPtr<CachedScript> LoadableSpeculationRules::requestSpeculationRules(Document&
+     options.serviceWorkersMode = ServiceWorkersMode::All;
+     options.integrity = ""_s;
+     options.referrerPolicy = ReferrerPolicy::EmptyString;
+-    options.fetchPriority = RequestPriority::Auto;
++    options.priority = RequestPriority::Auto;
+     options.destination = FetchOptionsDestination::Speculationrules;
+ 
+     auto request = createPotentialAccessControlRequest(URL { sourceURL }, WTF::move(options), document, ""_s);
+     request.upgradeInsecureRequestIfNeeded(document);
+-    request.setPriority(ResourceLoadPriority::Low);
++    request.setInternalPriority(ResourceLoadPriority::Low);
+ 
+     auto result = protect(document.cachedResourceLoader())->requestScript(WTF::move(request));
+     return result ? RefPtr { WTF::move(result.value()) } : nullptr;
+diff --git a/Source/WebCore/html/HTMLLinkElement.cpp b/Source/WebCore/html/HTMLLinkElement.cpp
+index aea32540857cd..dfdc420ff08e9 100644
+--- a/Source/WebCore/html/HTMLLinkElement.cpp
++++ b/Source/WebCore/html/HTMLLinkElement.cpp
+@@ -376,10 +376,10 @@ void HTMLLinkElement::process()
+             options.contentSecurityPolicyImposition = ContentSecurityPolicyImposition::SkipPolicyCheck;
+         options.integrity = attributeWithoutSynchronization(HTMLNames::integrityAttr);
+         options.referrerPolicy = params.referrerPolicy;
+-        options.fetchPriority = fetchPriority();
++        options.priority = fetchPriority();
+ 
+         auto request = createPotentialAccessControlRequest(URL { m_url }, WTF::move(options), document, crossOrigin());
+-        request.setPriority(WTF::move(priority));
++        request.setInternalPriority(WTF::move(priority));
+         request.setCharset(WTF::move(charset));
+         request.setInitiator(*this);
+ 
+diff --git a/Source/WebCore/html/parser/HTMLResourcePreloader.cpp b/Source/WebCore/html/parser/HTMLResourcePreloader.cpp
+index 9470d1cf5ffa1..f2afdf06255f7 100644
+--- a/Source/WebCore/html/parser/HTMLResourcePreloader.cpp
++++ b/Source/WebCore/html/parser/HTMLResourcePreloader.cpp
+@@ -70,14 +70,14 @@ CachedResourceRequest PreloadRequest::resourceRequest(Document& document)
+             crossOriginMode = CachedScriptFetcher::defaultCrossOriginModeForModule;
+     }
+     options.referrerPolicy = m_referrerPolicy;
+-    options.fetchPriority = m_fetchPriority;
++    options.priority = m_fetchPriority;
+     options.nonce = m_nonceAttribute;
+     options.integrity = m_integrityAttribute;
+     auto request = createPotentialAccessControlRequest(completeURL(document), WTF::move(options), document, crossOriginMode);
+     request.setInitiatorType(m_initiatorType);
+ 
+     if (m_scriptIsAsync && m_resourceType == CachedResource::Type::Script && m_scriptType == ScriptType::Classic)
+-        request.setPriority(DefaultResourceLoadPriority::asyncScript);
++        request.setInternalPriority(DefaultResourceLoadPriority::asyncScript);
+ 
+     return request;
+ }
+diff --git a/Source/WebCore/loader/ApplicationManifestLoader.cpp b/Source/WebCore/loader/ApplicationManifestLoader.cpp
+index 42c0c25d2f5da..50ba16dd71fd7 100644
+--- a/Source/WebCore/loader/ApplicationManifestLoader.cpp
++++ b/Source/WebCore/loader/ApplicationManifestLoader.cpp
+@@ -63,7 +63,7 @@ bool ApplicationManifestLoader::startLoading()
+         return false;
+ 
+     ResourceRequest resourceRequest { URL { m_url } };
+-    resourceRequest.setPriority(ResourceLoadPriority::Low);
++    resourceRequest.setInternalPriority(ResourceLoadPriority::Low);
+ #if !ERROR_DISABLED
+     // Copy this because we may want to access it after transferring the
+     // `resourceRequest` to the `request`. If we don't, then the LOG_ERROR
+diff --git a/Source/WebCore/loader/CrossOriginAccessControl.cpp b/Source/WebCore/loader/CrossOriginAccessControl.cpp
+index 76de723078c73..ac84cc21879a6 100644
+--- a/Source/WebCore/loader/CrossOriginAccessControl.cpp
++++ b/Source/WebCore/loader/CrossOriginAccessControl.cpp
+@@ -97,7 +97,7 @@ ResourceRequest createAccessControlPreflightRequest(const ResourceRequest& reque
+     updateRequestForAccessControl(preflightRequest, securityOrigin, StoredCredentialsPolicy::DoNotUse);
+     preflightRequest.setHTTPMethod("OPTIONS"_s);
+     preflightRequest.setHTTPHeaderField(HTTPHeaderName::AccessControlRequestMethod, request.httpMethod());
+-    preflightRequest.setPriority(request.priority());
++    preflightRequest.setInternalPriority(request.internalPriority());
+     preflightRequest.setFirstPartyForCookies(request.firstPartyForCookies());
+     preflightRequest.setIsAppInitiated(request.isAppInitiated());
+     if (!referrer.isNull())
+diff --git a/Source/WebCore/loader/DocumentPrefetcher.cpp b/Source/WebCore/loader/DocumentPrefetcher.cpp
+index 8fd896e963184..563d7fadb072c 100644
+--- a/Source/WebCore/loader/DocumentPrefetcher.cpp
++++ b/Source/WebCore/loader/DocumentPrefetcher.cpp
+@@ -102,7 +102,7 @@ static ResourceRequest makePrefetchRequest(URL&& url, const Vector<String>& tags
+     String referrer = SecurityPolicy::generateReferrerHeader(*referrerPolicy, url, referrerURL, OriginAccessPatternsForWebProcess::singleton());
+ 
+     ResourceRequest request { WTF::move(url) };
+-    request.setPriority(ResourceLoadPriority::VeryLow);
++    request.setInternalPriority(ResourceLoadPriority::VeryLow);
+ 
+     // https://html.spec.whatwg.org/multipage/speculative-loading.html#the-sec-speculation-tags-header
+     if (!tags.isEmpty()) {
+@@ -163,7 +163,7 @@ void DocumentPrefetcher::prefetch(const URL& url, const Vector<String>& tags, st
+     prefetchOptions.destination = FetchOptions::Destination::Document;
+     CachedResourceRequest prefetchRequest(WTF::move(request), prefetchOptions);
+     if (lowPriority)
+-        prefetchRequest.setPriority(ResourceLoadPriority::Low);
++        prefetchRequest.setInternalPriority(ResourceLoadPriority::Low);
+ 
+     auto resourceErrorOr = protect(document->cachedResourceLoader())->requestRawResource(WTF::move(prefetchRequest));
+ 
+diff --git a/Source/WebCore/loader/FetchOptions.h b/Source/WebCore/loader/FetchOptions.h
+index 5522491b52e9b..6eb8353f085e5 100644
+--- a/Source/WebCore/loader/FetchOptions.h
++++ b/Source/WebCore/loader/FetchOptions.h
+@@ -56,16 +56,35 @@ struct FetchOptions {
+     template<class Encoder> void encodePersistent(Encoder&) const;
+     template<class Decoder> [[nodiscard]] static bool decodePersistent(Decoder&, FetchOptions&);
+ 
++    // https://fetch.spec.whatwg.org/#concept-request-destination
+     Destination destination { Destination::EmptyString };
++
++    // https://fetch.spec.whatwg.org/#concept-request-mode
+     Mode mode { Mode::NoCors };
++
++    // https://fetch.spec.whatwg.org/#concept-request-credentials-mode
+     Credentials credentials { Credentials::Omit };
++
++    // https://fetch.spec.whatwg.org/#concept-request-cache-mode
+     Cache cache { Cache::Default };
++
++    // https://fetch.spec.whatwg.org/#concept-request-redirect-mode
+     Redirect redirect { Redirect::Follow };
++
++    // https://fetch.spec.whatwg.org/#concept-request-referrer-policy
+     ReferrerPolicy referrerPolicy { ReferrerPolicy::EmptyString };
++
++    // https://fetch.spec.whatwg.org/#request-keepalive-flag
+     bool keepAlive { false };
++
++    // https://fetch.spec.whatwg.org/#concept-request-integrity-metadata
+     String integrity;
+-    Markable<WTF::UUID> clientIdentifier; // Identifier of https://fetch.spec.whatwg.org/#concept-request-client
+-    Markable<WTF::UUID> resultingClientIdentifier; // Identifier of https://fetch.spec.whatwg.org/#concept-request-reserved-client
++
++    // Identifier of https://fetch.spec.whatwg.org/#concept-request-client
++    Markable<WTF::UUID> clientIdentifier;
++
++    // Identifier of https://fetch.spec.whatwg.org/#concept-request-reserved-client
++    Markable<WTF::UUID> resultingClientIdentifier;
+ };
+ 
+ inline FetchOptions::FetchOptions(Destination destination, Mode mode, Credentials credentials, Cache cache, Redirect redirect, ReferrerPolicy referrerPolicy, bool keepAlive, String&& integrity, Markable<WTF::UUID> clientIdentifier, Markable<WTF::UUID> resultingClientIdentifier)
+diff --git a/Source/WebCore/loader/FrameLoader.cpp b/Source/WebCore/loader/FrameLoader.cpp
+index 41c36d167e873..34c645ad8d025 100644
+--- a/Source/WebCore/loader/FrameLoader.cpp
++++ b/Source/WebCore/loader/FrameLoader.cpp
+@@ -3814,7 +3814,7 @@ void FrameLoader::updateRequestAndAddExtraFields(Frame& targetFrame, ResourceReq
+     }
+ 
+     if (m_overrideResourceLoadPriorityForTesting)
+-        request.setPriority(m_overrideResourceLoadPriorityForTesting.value());
++        request.setInternalPriority(m_overrideResourceLoadPriorityForTesting.value());
+ 
+     // Make sure we send the Origin header.
+     addHTTPOriginIfNeeded(request, String());
+diff --git a/Source/WebCore/loader/ImageLoader.cpp b/Source/WebCore/loader/ImageLoader.cpp
+index a0f7be3954bd1..9594226b557e4 100644
+--- a/Source/WebCore/loader/ImageLoader.cpp
++++ b/Source/WebCore/loader/ImageLoader.cpp
+@@ -265,7 +265,7 @@ void ImageLoader::updateFromElement(RelevantMutation relevantMutation)
+     RefPtr imageElement = dynamicDowncast<HTMLImageElement>(element);
+     if (imageElement) {
+         options.referrerPolicy = imageElement->referrerPolicy();
+-        options.fetchPriority = imageElement->fetchPriority();
++        options.priority = imageElement->fetchPriority();
+         if (imageElement->usesSrcsetOrPicture())
+             options.initiator = Initiator::Imageset;
+     } else if (RefPtr svgImageElement = dynamicDowncast<SVGImageElement>(element))
+diff --git a/Source/WebCore/loader/LinkLoader.cpp b/Source/WebCore/loader/LinkLoader.cpp
+index a24b705b69f2c..b06a3c9118e06 100644
+--- a/Source/WebCore/loader/LinkLoader.cpp
++++ b/Source/WebCore/loader/LinkLoader.cpp
+@@ -428,7 +428,7 @@ RefPtr<LinkPreloadResourceClient> LinkLoader::preloadIfNeeded(const LinkLoadPara
+ 
+     auto options = CachedResourceLoader::defaultCachedResourceOptions();
+     options.referrerPolicy = params.referrerPolicy;
+-    options.fetchPriority = params.fetchPriority;
++    options.priority = params.fetchPriority;
+     options.nonce = params.nonce;
+     options.integrity = params.integrity;
+ 
+@@ -444,7 +444,7 @@ RefPtr<LinkPreloadResourceClient> LinkLoader::preloadIfNeeded(const LinkLoadPara
+         }
+         return createPotentialAccessControlRequest(WTF::move(url), WTF::move(options), document, params.crossOrigin);
+     }();
+-    linkRequest.setPriority(DefaultResourceLoadPriority::forResourceType(type.value()));
++    linkRequest.setInternalPriority(DefaultResourceLoadPriority::forResourceType(type.value()));
+     linkRequest.setInitiatorType("link"_s);
+     linkRequest.setIgnoreForRequestCount(true);
+     linkRequest.setIsLinkPreload();
+@@ -540,14 +540,14 @@ RefPtr<LinkPreloadResourceClient> LinkLoader::loadCompressionDictionaryIfNeeded(
+ 
+     auto options = CachedResourceLoader::defaultCachedResourceOptions();
+     options.referrerPolicy = params.referrerPolicy;
+-    options.fetchPriority = params.fetchPriority;
++    options.priority = params.fetchPriority;
+     options.nonce = params.nonce;
+     options.destination = FetchOptions::Destination::CompressionDictionary;
+ 
+     // No CORS is coerced to Anonymous, so this is always a CORS fetch.
+     auto crossOrigin = params.crossOrigin.isNull() ? String { "anonymous"_s } : params.crossOrigin;
+     auto linkRequest = createPotentialAccessControlRequest(ResourceRequest { WTF::move(url) }, WTF::move(options), document, crossOrigin);
+-    linkRequest.setPriority(DefaultResourceLoadPriority::forResourceType(CachedResource::Type::RawResource));
++    linkRequest.setInternalPriority(DefaultResourceLoadPriority::forResourceType(CachedResource::Type::RawResource));
+     linkRequest.setInitiatorType("link"_s);
+     linkRequest.setIgnoreForRequestCount(true);
+ 
+diff --git a/Source/WebCore/loader/ResourceLoaderOptions.h b/Source/WebCore/loader/ResourceLoaderOptions.h
+index 9cb16b088390f..2aebab2c112f3 100644
+--- a/Source/WebCore/loader/ResourceLoaderOptions.h
++++ b/Source/WebCore/loader/ResourceLoaderOptions.h
+@@ -187,7 +187,7 @@ struct ResourceLoaderOptions : public FetchOptions {
+         , loadedFromOpaqueSource(LoadedFromOpaqueSource::No)
+         , loadedFromPluginElement(LoadedFromPluginElement::No)
+         , loadedFromFetch(LoadedFromFetch::No)
+-        , fetchPriority(RequestPriority::Auto)
++        , priority(RequestPriority::Auto)
+         , shouldEnableContentExtensionsCheck(ShouldEnableContentExtensionsCheck::Yes)
+     { }
+ 
+@@ -211,7 +211,7 @@ struct ResourceLoaderOptions : public FetchOptions {
+         , loadedFromOpaqueSource(LoadedFromOpaqueSource::No)
+         , loadedFromPluginElement(LoadedFromPluginElement::No)
+         , loadedFromFetch(LoadedFromFetch::No)
+-        , fetchPriority(RequestPriority::Auto)
++        , priority(RequestPriority::Auto)
+         , shouldEnableContentExtensionsCheck(ShouldEnableContentExtensionsCheck::Yes)
+     {
+         this->credentials = credentials;
+@@ -219,10 +219,16 @@ struct ResourceLoaderOptions : public FetchOptions {
+     }
+ 
+     Markable<ServiceWorkerRegistrationIdentifier> serviceWorkerRegistrationIdentifier;
++
++    // https://html.spec.whatwg.org/multipage/browsers.html#policy-container-csp-list of the request's policy container
+     Markable<ContentSecurityPolicyResponseHeaders> cspResponseHeaders;
++
++    // https://html.spec.whatwg.org/multipage/browsers.html#policy-container-embedder-policy of the request's policy container
+     std::optional<CrossOriginEmbedderPolicy> crossOriginEmbedderPolicy;
+ 
++    // https://fetch.spec.whatwg.org/#concept-request-redirect-count
+     uint8_t maxRedirectCount { 20 };
++
+     OptionSet<HTTPHeadersToKeepFromCleaning> httpHeadersToKeep;
+ 
+     SendCallbackPolicy sendLoadCallbacks : bitWidthOfSendCallbackPolicy;
+@@ -237,18 +243,32 @@ struct ResourceLoaderOptions : public FetchOptions {
+     CachingPolicy cachingPolicy : bitWidthOfCachingPolicy;
+     SameOriginDataURLFlag sameOriginDataURLFlag : bitWidthOfSameOriginDataURLFlag;
+     InitiatorContext initiatorContext : bitWidthOfInitiatorContext;
++
++    // https://fetch.spec.whatwg.org/#concept-request-initiator
+     Initiator initiator : bitWidthOfInitiator;
++
++    // https://fetch.spec.whatwg.org/#request-service-workers-mode (ServiceWorkersMode::Only is WebKit's)
+     ServiceWorkersMode serviceWorkersMode : bitWidthOfServiceWorkersMode;
++
+     ClientCredentialPolicy clientCredentialPolicy : bitWidthOfClientCredentialPolicy;
++
++    // PreflightPolicy::Force sets https://fetch.spec.whatwg.org/#use-cors-preflight-flag
+     PreflightPolicy preflightPolicy : bitWidthOfPreflightPolicy;
++
+     LoadedFromOpaqueSource loadedFromOpaqueSource : bitWidthOfLoadedFromOpaqueSource;
+     LoadedFromPluginElement loadedFromPluginElement : bitWidthOfLoadedFromPluginElement;
+     LoadedFromFetch loadedFromFetch : bitWidthOfLoadedFromFetch;
+-    RequestPriority fetchPriority : bitWidthOfRequestPriority;
++
++    // https://fetch.spec.whatwg.org/#request-priority
++    RequestPriority priority : bitWidthOfRequestPriority;
++
+     ShouldEnableContentExtensionsCheck shouldEnableContentExtensionsCheck : bitWidthOfShouldEnableContentExtensionsCheck;
+ 
+     Markable<FetchIdentifier> navigationPreloadIdentifier;
++
++    // https://fetch.spec.whatwg.org/#concept-request-nonce-metadata
+     String nonce;
++
+     FetchingWorkerIdentifier workerIdentifier;
+     URL workerURL;
+ };
+diff --git a/Source/WebCore/loader/ThreadableLoader.cpp b/Source/WebCore/loader/ThreadableLoader.cpp
+index acbc3815d3676..455d9fdb95257 100644
+--- a/Source/WebCore/loader/ThreadableLoader.cpp
++++ b/Source/WebCore/loader/ThreadableLoader.cpp
+@@ -101,7 +101,7 @@ ThreadableLoaderOptions ThreadableLoaderOptions::isolatedCopy() const
+     copy.maxRedirectCount = this->maxRedirectCount;
+     copy.preflightPolicy = this->preflightPolicy;
+     copy.navigationPreloadIdentifier = this->navigationPreloadIdentifier;
+-    copy.fetchPriority = this->fetchPriority;
++    copy.priority = this->priority;
+     copy.shouldEnableContentExtensionsCheck = this->shouldEnableContentExtensionsCheck;
+     copy.workerIdentifier = this->workerIdentifier;
+     copy.workerURL = this->workerURL.isolatedCopy();
+diff --git a/Source/WebCore/loader/cache/CachedResource.cpp b/Source/WebCore/loader/cache/CachedResource.cpp
+index e1e4b9b501b7f..edb71668b3f91 100644
+--- a/Source/WebCore/loader/cache/CachedResource.cpp
++++ b/Source/WebCore/loader/cache/CachedResource.cpp
+@@ -99,7 +99,7 @@ CachedResource::CachedResource(CachedResourceRequest&& request, Type type, PAL::
+ {
+     ASSERT(m_sessionID.isValid());
+ 
+-    setLoadPriority(request.priority(), request.fetchPriority());
++    setLoadPriority(request.internalPriority(), request.priority());
+ 
+     // FIXME: We should have a better way of checking for Navigation loads, maybe FetchMode::Options::Navigate.
+     ASSERT(m_origin || m_type == Type::MainResource || m_options.cachingPolicy == CachingPolicy::AllowCachingMainResourcePrefetch);
+@@ -230,7 +230,7 @@ void CachedResource::load(CachedResourceLoader& cachedResourceLoader)
+ 
+     if (type() == Type::LinkPrefetch)
+         m_resourceRequest.setHTTPHeaderField(HTTPHeaderName::SecPurpose, "prefetch"_s);
+-    m_resourceRequest.setPriority(loadPriority());
++    m_resourceRequest.setInternalPriority(loadPriority());
+ 
+     // Navigation algorithm is setting up the request before sending it to CachedResourceLoader?CachedResource.
+     // So no need for extra fields for MainResource.
+diff --git a/Source/WebCore/loader/cache/CachedResourceLoader.cpp b/Source/WebCore/loader/cache/CachedResourceLoader.cpp
+index 7007bb8ca7eef..48da37c592f77 100644
+--- a/Source/WebCore/loader/cache/CachedResourceLoader.cpp
++++ b/Source/WebCore/loader/cache/CachedResourceLoader.cpp
+@@ -1307,7 +1307,7 @@ ResourceErrorOr<Ref<CachedResource>> CachedResourceLoader::requestResource(Cache
+         return makeUnexpected(ResourceError { errorDomainWebKitInternal, 0, url, "URL is invalid"_s });
+     }
+ 
+-    LOG(ResourceLoading, "CachedResourceLoader::requestResource '%.255s', charset '%s', priority=%d, forPreload=%u", makeUTF8CString(url.stringCenterEllipsizedToLength()), makeUTF8CString(request.charset()), request.priority() ? static_cast<int>(request.priority().value()) : -1, forPreload == ForPreload::Yes);
++    LOG(ResourceLoading, "CachedResourceLoader::requestResource '%.255s', charset '%s', priority=%d, forPreload=%u", makeUTF8CString(url.stringCenterEllipsizedToLength()), makeUTF8CString(request.charset()), request.internalPriority() ? static_cast<int>(request.internalPriority().value()) : -1, forPreload == ForPreload::Yes);
+ 
+     request.setDestinationIfNotSet(destinationForType(type, frame));
+ 
+@@ -1567,7 +1567,7 @@ ResourceErrorOr<Ref<CachedResource>> CachedResourceLoader::requestResource(Cache
+             }
+ 
+             if (forPreload == ForPreload::No)
+-                resource->setLoadPriority(request.priority(), request.fetchPriority());
++                resource->setLoadPriority(request.internalPriority(), request.priority());
+         }
+         break;
+     }
+diff --git a/Source/WebCore/loader/cache/CachedResourceRequest.cpp b/Source/WebCore/loader/cache/CachedResourceRequest.cpp
+index 3ba1d9de20511..30de4cc829077 100644
+--- a/Source/WebCore/loader/cache/CachedResourceRequest.cpp
++++ b/Source/WebCore/loader/cache/CachedResourceRequest.cpp
+@@ -54,11 +54,11 @@
+ 
+ namespace WebCore {
+ 
+-CachedResourceRequest::CachedResourceRequest(ResourceRequest&& resourceRequest, const ResourceLoaderOptions& options, std::optional<ResourceLoadPriority> priority, String&& charset)
++CachedResourceRequest::CachedResourceRequest(ResourceRequest&& resourceRequest, const ResourceLoaderOptions& options, std::optional<ResourceLoadPriority> internalPriority, String&& charset)
+     : m_resourceRequest(WTF::move(resourceRequest))
+     , m_charset(WTF::move(charset))
+     , m_options(options)
+-    , m_priority(priority)
++    , m_internalPriority(internalPriority)
+     , m_fragmentIdentifier(splitFragmentIdentifierFromRequestURL(m_resourceRequest))
+ {
+ }
+diff --git a/Source/WebCore/loader/cache/CachedResourceRequest.h b/Source/WebCore/loader/cache/CachedResourceRequest.h
+index 1a5b8d31530fd..8eb46f34c567b 100644
+--- a/Source/WebCore/loader/cache/CachedResourceRequest.h
++++ b/Source/WebCore/loader/cache/CachedResourceRequest.h
+@@ -62,10 +62,10 @@ class CachedResourceRequest {
+     const ResourceLoaderOptions& options() const LIFETIME_BOUND { return m_options; }
+     void setOptions(const ResourceLoaderOptions& options) { m_options = options; }
+ 
+-    const std::optional<ResourceLoadPriority>& priority() const LIFETIME_BOUND { return m_priority; }
+-    void setPriority(std::optional<ResourceLoadPriority>&& priority) { m_priority = WTF::move(priority); }
++    const std::optional<ResourceLoadPriority>& internalPriority() const LIFETIME_BOUND { return m_internalPriority; }
++    void setInternalPriority(std::optional<ResourceLoadPriority>&& priority) { m_internalPriority = WTF::move(priority); }
+ 
+-    RequestPriority fetchPriority() const { return m_options.fetchPriority; }
++    RequestPriority priority() const { return m_options.priority; }
+ 
+     void setInitiator(Element&);
+     void setInitiatorType(const AtomString&);
+@@ -121,7 +121,7 @@ class CachedResourceRequest {
+     ResourceRequest m_resourceRequest;
+     String m_charset;
+     ResourceLoaderOptions m_options;
+-    std::optional<ResourceLoadPriority> m_priority;
++    std::optional<ResourceLoadPriority> m_internalPriority;
+     RefPtr<Element> m_initiatorElement;
+     AtomString m_initiatorType;
+     RefPtr<SecurityOrigin> m_origin;
+diff --git a/Source/WebCore/loader/icon/IconLoader.cpp b/Source/WebCore/loader/icon/IconLoader.cpp
+index 308f44c345b09..e6f5456092bc8 100644
+--- a/Source/WebCore/loader/icon/IconLoader.cpp
++++ b/Source/WebCore/loader/icon/IconLoader.cpp
+@@ -69,7 +69,7 @@ void IconLoader::startLoading()
+         return;
+ 
+     ResourceRequest resourceRequest = URL { m_url };
+-    resourceRequest.setPriority(ResourceLoadPriority::Low);
++    resourceRequest.setInternalPriority(ResourceLoadPriority::Low);
+ #if !ERROR_DISABLED
+     // Copy this because we may want to access it after transferring the
+     // `resourceRequest` to the `request`. If we don't, then the LOG_ERROR
+diff --git a/Source/WebCore/platform/WebCorePersistentCoders.cpp b/Source/WebCore/platform/WebCorePersistentCoders.cpp
+index da7939f2fed9c..646a4f4ee7adf 100644
+--- a/Source/WebCore/platform/WebCorePersistentCoders.cpp
++++ b/Source/WebCore/platform/WebCorePersistentCoders.cpp
+@@ -234,7 +234,7 @@ void Coder<WebCore::ResourceRequest>::encodeForPersistence(Encoder& encoder, con
+     encoder << instance.allowCookies();
+     encoder << instance.sameSiteDisposition();
+     encoder << instance.isTopSite();
+-    encoder << instance.priority();
++    encoder << instance.internalPriority();
+     encoder << instance.requester();
+     encoder << instance.isAppInitiated();
+ }
+@@ -317,7 +317,7 @@ std::optional<WebCore::ResourceRequest> Coder<WebCore::ResourceRequest>::decodeF
+     request.setAllowCookies(*allowCookies);
+     request.setSameSiteDisposition(*sameSiteDisposition);
+     request.setIsTopSite(*isTopSite);
+-    request.setPriority(*priority);
++    request.setInternalPriority(*priority);
+     request.setRequester(*requester);
+     request.setIsAppInitiated(*isAppInitiated);
+     return { request };
+diff --git a/Source/WebCore/platform/graphics/avfoundation/cf/WebCoreAVCFResourceLoader.cpp b/Source/WebCore/platform/graphics/avfoundation/cf/WebCoreAVCFResourceLoader.cpp
+index 9841516c161fe..51e2edccda9f5 100644
+--- a/Source/WebCore/platform/graphics/avfoundation/cf/WebCoreAVCFResourceLoader.cpp
++++ b/Source/WebCore/platform/graphics/avfoundation/cf/WebCoreAVCFResourceLoader.cpp
+@@ -70,7 +70,7 @@ void WebCoreAVCFResourceLoader::startLoading()
+     RetainPtr<CFURLRequestRef> urlRequest = AVCFAssetResourceLoadingRequestGetURLRequest(m_avRequest.get());
+ 
+     ResourceRequest resourceRequest(urlRequest.get());
+-    resourceRequest.setPriority(ResourceLoadPriority::Low);
++    resourceRequest.setInternalPriority(ResourceLoadPriority::Low);
+ 
+     // ContentSecurityPolicyImposition::DoPolicyCheck is a placeholder value. It does not affect the request since Content Security Policy does not apply to raw resources.
+     CachedResourceRequest request(WTF::move(resourceRequest), ResourceLoaderOptions(
+diff --git a/Source/WebCore/platform/graphics/avfoundation/objc/WebCoreAVFResourceLoader.mm b/Source/WebCore/platform/graphics/avfoundation/objc/WebCoreAVFResourceLoader.mm
+index ce9f1b69da52c..094a2d4e76be8 100644
+--- a/Source/WebCore/platform/graphics/avfoundation/objc/WebCoreAVFResourceLoader.mm
++++ b/Source/WebCore/platform/graphics/avfoundation/objc/WebCoreAVFResourceLoader.mm
+@@ -350,7 +350,7 @@ void dataSent(PlatformMediaResource&, unsigned long long, unsigned long long) fi
+     RetainPtr<NSURLRequest> nsRequest = [m_avRequest request];
+ 
+     ResourceRequest request(nsRequest.get());
+-    request.setPriority(ResourceLoadPriority::Low);
++    request.setInternalPriority(ResourceLoadPriority::Low);
+ 
+     m_loadStartTime = MonotonicTime::now();
+ 
+diff --git a/Source/WebCore/platform/network/ResourceRequestBase.cpp b/Source/WebCore/platform/network/ResourceRequestBase.cpp
+index fb2b6c84ebf60..fdac072074151 100644
+--- a/Source/WebCore/platform/network/ResourceRequestBase.cpp
++++ b/Source/WebCore/platform/network/ResourceRequestBase.cpp
+@@ -69,7 +69,7 @@ void ResourceRequestBase::setAsIsolatedCopy(const ResourceRequest& other)
+     setTimeoutInterval(other.timeoutInterval());
+     setFirstPartyForCookies(other.firstPartyForCookies().isolatedCopy());
+     setHTTPMethod(other.httpMethod().isolatedCopy());
+-    setPriority(other.priority());
++    setInternalPriority(other.internalPriority());
+     setRequester(other.requester());
+     setInitiatorIdentifier(other.initiatorIdentifier().isolatedCopy());
+     setShouldBlockThirdPartyStorage(other.shouldBlockThirdPartyStorage());
+@@ -609,21 +609,21 @@ void ResourceRequestBase::setAllowCookies(bool allowCookies)
+     m_platformRequestUpdated = false;
+ }
+ 
+-ResourceLoadPriority ResourceRequestBase::priority() const
++ResourceLoadPriority ResourceRequestBase::internalPriority() const
+ {
+     updateResourceRequest();
+ 
+-    return m_requestData.m_priority;
++    return m_requestData.m_internalPriority;
+ }
+ 
+-void ResourceRequestBase::setPriority(ResourceLoadPriority priority)
++void ResourceRequestBase::setInternalPriority(ResourceLoadPriority priority)
+ {
+     updateResourceRequest();
+ 
+-    if (m_requestData.m_priority == priority)
++    if (m_requestData.m_internalPriority == priority)
+         return;
+ 
+-    m_requestData.m_priority = priority;
++    m_requestData.m_internalPriority = priority;
+ 
+     m_platformRequestUpdated = false;
+ }
+@@ -772,7 +772,7 @@ bool equalIgnoringHeaderFields(const ResourceRequestBase& a, const ResourceReque
+     if (a.allowCookies() != b.allowCookies())
+         return false;
+     
+-    if (a.priority() != b.priority())
++    if (a.internalPriority() != b.internalPriority())
+         return false;
+ 
+     if (a.requester() != b.requester())
+diff --git a/Source/WebCore/platform/network/ResourceRequestBase.h b/Source/WebCore/platform/network/ResourceRequestBase.h
+index bcc8a977bd07b..a65318bd2f38e 100644
+--- a/Source/WebCore/platform/network/ResourceRequestBase.h
++++ b/Source/WebCore/platform/network/ResourceRequestBase.h
+@@ -75,7 +75,7 @@ class ResourceRequestBase {
+     struct RequestData {
+         RequestData() { }
+ 
+-        RequestData(URL&& url, URL&& firstPartyForCookies, double timeoutInterval, String&& httpMethod, HTTPHeaderMap&& httpHeaderFields, Vector<String>&& responseContentDispositionEncodingFallbackArray, ResourceRequestCachePolicy cachePolicy, SameSiteDisposition sameSiteDisposition, ResourceLoadPriority priority, ResourceRequestRequester requester, bool allowCookies, bool isTopSite, bool isAppInitiated = true, bool privacyProxyFailClosedForUnreachableNonMainHosts = false, bool useAdvancedPrivacyProtections = false, bool didFilterLinkDecoration = false, bool isPrivateTokenUsageByThirdPartyAllowed = false, bool wasSchemeOptimisticallyUpgraded = false, IPAddressSpace targetAddressSpace = IPAddressSpace::Public, ThirdPartyCookieBlockingDecision latchedThirdPartyCookieBlockingDecision = ThirdPartyCookieBlockingDecision::None)
++        RequestData(URL&& url, URL&& firstPartyForCookies, double timeoutInterval, String&& httpMethod, HTTPHeaderMap&& httpHeaderFields, Vector<String>&& responseContentDispositionEncodingFallbackArray, ResourceRequestCachePolicy cachePolicy, SameSiteDisposition sameSiteDisposition, ResourceLoadPriority internalPriority, ResourceRequestRequester requester, bool allowCookies, bool isTopSite, bool isAppInitiated = true, bool privacyProxyFailClosedForUnreachableNonMainHosts = false, bool useAdvancedPrivacyProtections = false, bool didFilterLinkDecoration = false, bool isPrivateTokenUsageByThirdPartyAllowed = false, bool wasSchemeOptimisticallyUpgraded = false, IPAddressSpace targetAddressSpace = IPAddressSpace::Public, ThirdPartyCookieBlockingDecision latchedThirdPartyCookieBlockingDecision = ThirdPartyCookieBlockingDecision::None)
+             : m_url(WTF::move(url))
+             , m_firstPartyForCookies(WTF::move(firstPartyForCookies))
+             , m_timeoutInterval(timeoutInterval)
+@@ -84,7 +84,7 @@ class ResourceRequestBase {
+             , m_responseContentDispositionEncodingFallbackArray(WTF::move(responseContentDispositionEncodingFallbackArray))
+             , m_cachePolicy(cachePolicy)
+             , m_sameSiteDisposition(sameSiteDisposition)
+-            , m_priority(priority)
++            , m_internalPriority(internalPriority)
+             , m_requester(requester)
+             , m_isTopSite(isTopSite)
+             , m_allowCookies(allowCookies)
+@@ -113,7 +113,7 @@ class ResourceRequestBase {
+         Vector<String> m_responseContentDispositionEncodingFallbackArray;
+         ResourceRequestCachePolicy m_cachePolicy { ResourceRequestCachePolicy::UseProtocolCachePolicy };
+         SameSiteDisposition m_sameSiteDisposition { SameSiteDisposition::Unspecified };
+-        ResourceLoadPriority m_priority { ResourceLoadPriority::Low };
++        ResourceLoadPriority m_internalPriority { ResourceLoadPriority::Low };
+         ResourceRequestRequester m_requester { ResourceRequestRequester::Unspecified };
+         bool m_isTopSite : 1 { false };
+         bool m_allowCookies : 1 { false };
+@@ -240,8 +240,9 @@ class ResourceRequestBase {
+     WEBCORE_EXPORT bool allowCookies() const;
+     WEBCORE_EXPORT void setAllowCookies(bool);
+ 
+-    WEBCORE_EXPORT ResourceLoadPriority priority() const;
+-    WEBCORE_EXPORT void setPriority(ResourceLoadPriority);
++    // https://fetch.spec.whatwg.org/#request-internal-priority
++    WEBCORE_EXPORT ResourceLoadPriority internalPriority() const;
++    WEBCORE_EXPORT void setInternalPriority(ResourceLoadPriority);
+ 
+     WEBCORE_EXPORT String cachePartition() const;
+     bool shouldBlockThirdPartyStorage() const { return m_shouldBlockThirdPartyStorage; }
+diff --git a/Source/WebCore/platform/network/cf/ResourceRequestCFNet.cpp b/Source/WebCore/platform/network/cf/ResourceRequestCFNet.cpp
+index 1aacbb5b16989..0e3d5fed33ea3 100644
+--- a/Source/WebCore/platform/network/cf/ResourceRequestCFNet.cpp
++++ b/Source/WebCore/platform/network/cf/ResourceRequestCFNet.cpp
+@@ -50,7 +50,7 @@ bool ResourceRequest::s_httpPipeliningEnabled = false;
+ void ResourceRequest::updateFromDelegatePreservingOldProperties(const ResourceRequest& delegateProvidedRequest)
+ {
+     // These are things we don't want willSendRequest delegate to mutate or reset.
+-    ResourceLoadPriority oldPriority = priority();
++    auto oldPriority = internalPriority();
+     RefPtr<FormData> oldHTTPBody = httpBody();
+     bool isHiddenFromInspector = hiddenFromInspector();
+     auto oldRequester = requester();
+@@ -62,7 +62,7 @@ void ResourceRequest::updateFromDelegatePreservingOldProperties(const ResourceRe
+ 
+     *this = delegateProvidedRequest;
+ 
+-    setPriority(oldPriority);
++    setInternalPriority(oldPriority);
+     setHTTPBody(WTF::move(oldHTTPBody));
+     setHiddenFromInspector(isHiddenFromInspector);
+     setRequester(oldRequester);
+diff --git a/Source/WebCore/platform/network/cocoa/ResourceRequestCocoa.mm b/Source/WebCore/platform/network/cocoa/ResourceRequestCocoa.mm
+index bbc0013184053..2b9ce6bb7bb36 100644
+--- a/Source/WebCore/platform/network/cocoa/ResourceRequestCocoa.mm
++++ b/Source/WebCore/platform/network/cocoa/ResourceRequestCocoa.mm
+@@ -185,7 +185,7 @@ NODELETE static inline NSURLRequestCachePolicy toPlatformRequestCachePolicy(Reso
+     m_requestData.m_allowCookies = [m_nsRequest HTTPShouldHandleCookies];
+ 
+     if (resourcePrioritiesEnabled())
+-        m_requestData.m_priority = toResourceLoadPriority(m_nsRequest ? CFURLRequestGetRequestPriority([m_nsRequest _CFURLRequest]) : 0);
++        m_requestData.m_internalPriority = toResourceLoadPriority(m_nsRequest ? CFURLRequestGetRequestPriority([m_nsRequest _CFURLRequest]) : 0);
+ 
+     m_requestData.m_httpHeaderFields.clear();
+     [retainPtr([m_nsRequest allHTTPHeaderFields]) enumerateKeysAndObjectsUsingBlock: ^(NSString *name, NSString *value, BOOL *) {
+@@ -277,10 +277,10 @@ static void configureRequestWithData(NSMutableURLRequest *request, const Resourc
+         CFURLRequestSetShouldPipelineHTTP([nsRequest _CFURLRequest], true, true);
+ 
+     if (ResourceRequest::resourcePrioritiesEnabled()) {
+-        CFURLRequestSetRequestPriority([nsRequest _CFURLRequest], toPlatformRequestPriority(priority()));
++        CFURLRequestSetRequestPriority([nsRequest _CFURLRequest], toPlatformRequestPriority(internalPriority()));
+ 
+         // Used by PLT to ignore very low priority beacon and ping loads.
+-        if (priority() == ResourceLoadPriority::VeryLow)
++        if (internalPriority() == ResourceLoadPriority::VeryLow)
+             _CFURLRequestSetProtocolProperty([nsRequest _CFURLRequest], CFSTR("WKVeryLowLoadPriority"), kCFBooleanTrue);
+     }
+ 
+diff --git a/Source/WebCore/platform/network/curl/ResourceRequestCurl.cpp b/Source/WebCore/platform/network/curl/ResourceRequestCurl.cpp
+index 335893f23f76c..ac4f467e415cc 100644
+--- a/Source/WebCore/platform/network/curl/ResourceRequestCurl.cpp
++++ b/Source/WebCore/platform/network/curl/ResourceRequestCurl.cpp
+@@ -34,7 +34,7 @@ namespace WebCore {
+ void ResourceRequest::updateFromDelegatePreservingOldProperties(const ResourceRequest& delegateProvidedRequest)
+ {
+     // These are things we don't want willSendRequest delegate to mutate or reset.
+-    ResourceLoadPriority oldPriority = priority();
++    auto oldPriority = internalPriority();
+     RefPtr<FormData> oldHTTPBody = httpBody();
+     bool isHiddenFromInspector = hiddenFromInspector();
+     auto oldRequester = requester();
+@@ -43,7 +43,7 @@ void ResourceRequest::updateFromDelegatePreservingOldProperties(const ResourceRe
+ 
+     *this = delegateProvidedRequest;
+ 
+-    setPriority(oldPriority);
++    setInternalPriority(oldPriority);
+     setHTTPBody(WTF::move(oldHTTPBody));
+     setHiddenFromInspector(isHiddenFromInspector);
+     setRequester(oldRequester);
+diff --git a/Source/WebCore/platform/network/soup/ResourceRequestSoup.cpp b/Source/WebCore/platform/network/soup/ResourceRequestSoup.cpp
+index bfdaa434c73ad..58a2bbc59d07b 100644
+--- a/Source/WebCore/platform/network/soup/ResourceRequestSoup.cpp
++++ b/Source/WebCore/platform/network/soup/ResourceRequestSoup.cpp
+@@ -85,7 +85,7 @@ GRefPtr<SoupMessage> ResourceRequest::createSoupMessage(BlobRegistryImpl& blobRe
+ 
+     GRefPtr soupMessage = adoptGRef(soup_message_new_from_uri(method.ascii().data(), uri.get()));
+ 
+-    soup_message_set_priority(soupMessage.get(), toSoupMessagePriority(priority()));
++    soup_message_set_priority(soupMessage.get(), toSoupMessagePriority(internalPriority()));
+ 
+     updateSoupMessageHeaders(soup_message_get_request_headers(soupMessage.get()));
+ 
+@@ -193,7 +193,7 @@ GRefPtr<GUri> ResourceRequest::createSoupURI() const
+ void ResourceRequest::updateFromDelegatePreservingOldProperties(const ResourceRequest& delegateProvidedRequest)
+ {
+     // These are things we don't want willSendRequest delegate to mutate or reset.
+-    ResourceLoadPriority oldPriority = priority();
++    auto oldPriority = internalPriority();
+     RefPtr<FormData> oldHTTPBody = httpBody();
+     bool isHiddenFromInspector = hiddenFromInspector();
+     auto oldRequester = requester();
+@@ -202,7 +202,7 @@ void ResourceRequest::updateFromDelegatePreservingOldProperties(const ResourceRe
+ 
+     *this = delegateProvidedRequest;
+ 
+-    setPriority(oldPriority);
++    setInternalPriority(oldPriority);
+     setHTTPBody(WTF::move(oldHTTPBody));
+     setHiddenFromInspector(isHiddenFromInspector);
+     setRequester(oldRequester);
+diff --git a/Source/WebCore/workers/service/server/SWServer.cpp b/Source/WebCore/workers/service/server/SWServer.cpp
+index 69c735ebbb961..cb3188c24d753 100644
+--- a/Source/WebCore/workers/service/server/SWServer.cpp
++++ b/Source/WebCore/workers/service/server/SWServer.cpp
+@@ -799,7 +799,7 @@ ResourceRequest SWServer::createScriptRequest(const URL& url, const ServiceWorke
+     request.setHTTPHeaderField(HTTPHeaderName::Origin, origin->toString());
+     request.setHTTPReferrer(SecurityPolicy::referrerToOriginString(jobData.scriptURL));
+     request.setHTTPUserAgent(serviceWorkerClientUserAgent(ClientOrigin { jobData.topOrigin, SecurityOrigin::create(jobData.scriptURL)->data() }));
+-    request.setPriority(ResourceLoadPriority::Low);
++    request.setInternalPriority(ResourceLoadPriority::Low);
+     request.setIsAppInitiated(registration.isAppInitiated());
+ 
+     if (isMainScript == IsMainScript::Yes) {
+diff --git a/Source/WebKit/NetworkProcess/NetworkLoad.cpp b/Source/WebKit/NetworkProcess/NetworkLoad.cpp
+index 7d1b96870f66d..ac7b5517260e4 100644
+--- a/Source/WebKit/NetworkProcess/NetworkLoad.cpp
++++ b/Source/WebKit/NetworkProcess/NetworkLoad.cpp
+@@ -334,7 +334,7 @@ void NetworkLoad::updateRequestAfterRedirection(WebCore::ResourceRequest& newReq
+ 
+ void NetworkLoad::reprioritizeRequest(ResourceLoadPriority priority)
+ {
+-    m_currentRequest.setPriority(priority);
++    m_currentRequest.setInternalPriority(priority);
+     if (RefPtr task = m_task)
+         task->setPriority(priority);
+ }
+diff --git a/Source/WebKit/NetworkProcess/NetworkLoadScheduler.cpp b/Source/WebKit/NetworkProcess/NetworkLoadScheduler.cpp
+index 5911658b62e72..4a3a479b537e9 100644
+--- a/Source/WebKit/NetworkProcess/NetworkLoadScheduler.cpp
++++ b/Source/WebKit/NetworkProcess/NetworkLoadScheduler.cpp
+@@ -62,7 +62,7 @@ void NetworkLoadScheduler::HostContext::schedule(NetworkLoad& load)
+ {
+     auto startImmediately = [&] {
+         auto& request = load.currentRequest();
+-        if (request.priority() > WebCore::ResourceLoadPriority::Low)
++        if (request.internalPriority() > WebCore::ResourceLoadPriority::Low)
+             return true;
+         
+         if (request.isConditional())
+@@ -96,7 +96,7 @@ void NetworkLoadScheduler::HostContext::unschedule(NetworkLoad& load)
+ 
+ void NetworkLoadScheduler::HostContext::prioritize(NetworkLoad& load)
+ {
+-    auto priority = load.parameters().request.priority();
++    auto priority = load.parameters().request.internalPriority();
+     load.reprioritizeRequest(++priority);
+ 
+     if (!m_pendingLoads.remove(load))
+diff --git a/Source/WebKit/NetworkProcess/QualifiedServerTrustFetch.cpp b/Source/WebKit/NetworkProcess/QualifiedServerTrustFetch.cpp
+index 49f614a811c50..70173c2c390e9 100644
+--- a/Source/WebKit/NetworkProcess/QualifiedServerTrustFetch.cpp
++++ b/Source/WebKit/NetworkProcess/QualifiedServerTrustFetch.cpp
+@@ -64,7 +64,7 @@ void QualifiedServerTrustFetch::didReachCompletion(QualifiedServerTrustFetch& fe
+ static NetworkLoadParameters qualifiedServerTrustParameters(URL&& url, const NetworkResourceLoadParameters& parameters)
+ {
+     WebCore::ResourceRequest request(WTF::move(url));
+-    request.setPriority(ResourceLoadPriority::VeryLow);
++    request.setInternalPriority(ResourceLoadPriority::VeryLow);
+     return NetworkLoadParameters {
+         parameters.webPageProxyID,
+         parameters.webPageID,
+diff --git a/Source/WebKit/NetworkProcess/cache/AsyncRevalidation.cpp b/Source/WebKit/NetworkProcess/cache/AsyncRevalidation.cpp
+index 25a276b86c621..c2db25229df9b 100644
+--- a/Source/WebKit/NetworkProcess/cache/AsyncRevalidation.cpp
++++ b/Source/WebKit/NetworkProcess/cache/AsyncRevalidation.cpp
+@@ -47,7 +47,7 @@ static inline WebCore::ResourceRequest constructRevalidationRequest(const Key& k
+     if (!lastModified.isEmpty())
+         revalidationRequest.setHTTPHeaderField(WebCore::HTTPHeaderName::IfModifiedSince, lastModified);
+ 
+-    revalidationRequest.setPriority(WebCore::ResourceLoadPriority::Low);
++    revalidationRequest.setInternalPriority(WebCore::ResourceLoadPriority::Low);
+ 
+     return revalidationRequest;
+ }
+diff --git a/Source/WebKit/NetworkProcess/cache/NetworkCache.cpp b/Source/WebKit/NetworkProcess/cache/NetworkCache.cpp
+index 4fd94abfe4cd2..3091303f97f18 100644
+--- a/Source/WebKit/NetworkProcess/cache/NetworkCache.cpp
++++ b/Source/WebKit/NetworkProcess/cache/NetworkCache.cpp
+@@ -331,7 +331,7 @@ static StoreDecision makeStoreDecision(const WebCore::ResourceRequest& originalR
+         return StoreDecision::NoDueToRequestContainingFragments;
+ 
+     bool isMainResource = originalRequest.requester() == WebCore::ResourceRequestRequester::Main;
+-    bool storeUnconditionallyForHistoryNavigation = isMainResource || originalRequest.priority() == WebCore::ResourceLoadPriority::VeryHigh;
++    bool storeUnconditionallyForHistoryNavigation = isMainResource || originalRequest.internalPriority() == WebCore::ResourceLoadPriority::VeryHigh;
+     if (!storeUnconditionallyForHistoryNavigation) {
+         auto now = WallTime::now();
+         Seconds allowedStale { 0_ms };
+@@ -434,10 +434,10 @@ void Cache::retrieve(const WebCore::ResourceRequest& request, std::optional<Glob
+ {
+     ASSERT(request.url().protocolIsInHTTPFamily());
+ 
+-    LOG(NetworkCache, "(NetworkProcess) retrieving %s priority %d", makeUTF8CString(request.url().stringWithoutFragmentIdentifier()), static_cast<int>(request.priority()));
++    LOG(NetworkCache, "(NetworkProcess) retrieving %s priority %d", makeUTF8CString(request.url().stringWithoutFragmentIdentifier()), static_cast<int>(request.internalPriority()));
+ 
+     Key storageKey = makeCacheKey(RecordType::Resource, request);
+-    auto priority = static_cast<unsigned>(request.priority());
++    auto priority = static_cast<unsigned>(request.internalPriority());
+ 
+     RetrieveInfo info;
+     info.url = request.url();
+@@ -511,7 +511,7 @@ void Cache::retrieve(const WebCore::ResourceRequest& request, std::optional<Glob
+ 
+ #if !LOG_DISABLED
+         auto elapsed = MonotonicTime::now() - info.startTime;
+-        LOG(NetworkCache, "(NetworkProcess) retrieve complete useDecision=%d priority=%d time=%" PRIi64 "ms", static_cast<int>(useDecision), static_cast<int>(request.priority()), elapsed.millisecondsAs<int64_t>());
++        LOG(NetworkCache, "(NetworkProcess) retrieve complete useDecision=%d priority=%d time=%" PRIi64 "ms", static_cast<int>(useDecision), static_cast<int>(request.internalPriority()), elapsed.millisecondsAs<int64_t>());
+ #endif
+         completeRetrieve(WTF::move(completionHandler), WTF::move(entry), info);
+ 
+diff --git a/Source/WebKit/NetworkProcess/cache/NetworkCacheSpeculativeLoadManager.cpp b/Source/WebKit/NetworkProcess/cache/NetworkCacheSpeculativeLoadManager.cpp
+index 138af511e7681..9d445d64fc308 100644
+--- a/Source/WebKit/NetworkProcess/cache/NetworkCacheSpeculativeLoadManager.cpp
++++ b/Source/WebKit/NetworkProcess/cache/NetworkCacheSpeculativeLoadManager.cpp
+@@ -114,7 +114,7 @@ static inline ResourceRequest constructRevalidationRequest(const Key& key, const
+             revalidationRequest.setHTTPHeaderField(HTTPHeaderName::IfModifiedSince, lastModified);
+     }
+     
+-    revalidationRequest.setPriority(subResourceInfo.priority());
++    revalidationRequest.setInternalPriority(subResourceInfo.priority());
+ 
+     return revalidationRequest;
+ }
+diff --git a/Source/WebKit/NetworkProcess/cache/NetworkCacheSubresourcesEntry.cpp b/Source/WebKit/NetworkProcess/cache/NetworkCacheSubresourcesEntry.cpp
+index f201f9d92cdc1..e6ce1454ef3cc 100644
+--- a/Source/WebKit/NetworkProcess/cache/NetworkCacheSubresourcesEntry.cpp
++++ b/Source/WebKit/NetworkProcess/cache/NetworkCacheSubresourcesEntry.cpp
+@@ -91,7 +91,7 @@ SubresourceInfo::SubresourceInfo(const Key& key, const WebCore::ResourceRequest&
+     , m_isAppInitiated(request.isAppInitiated())
+     , m_firstPartyForCookies(request.firstPartyForCookies())
+     , m_requestHeaders(request.httpHeaderFields())
+-    , m_priority(request.priority())
++    , m_priority(request.internalPriority())
+ {
+ }
+ 
+diff --git a/Source/WebKit/NetworkProcess/cocoa/NetworkDataTaskCocoa.mm b/Source/WebKit/NetworkProcess/cocoa/NetworkDataTaskCocoa.mm
+index ceeeffad4d8f1..0093c5da529a2 100644
+--- a/Source/WebKit/NetworkProcess/cocoa/NetworkDataTaskCocoa.mm
++++ b/Source/WebKit/NetworkProcess/cocoa/NetworkDataTaskCocoa.mm
+@@ -351,7 +351,7 @@ NODELETE static float toNSURLSessionTaskPriority(WebCore::ResourceLoadPriority p
+     updateTaskWithStoragePartitionIdentifier(request);
+ #endif
+ 
+-    WTFBeginSignpost(m_task.get(), DataTask, "%" PUBLIC_LOG_STRING " %" PRIVATE_LOG_STRING " pri: %.2f preconnect: %d", makeUTF8CString(request.httpMethod()), makeUTF8CString(url.string()), toNSURLSessionTaskPriority(request.priority()), parameters.shouldPreconnectOnly == PreconnectOnly::Yes);
++    WTFBeginSignpost(m_task.get(), DataTask, "%" PUBLIC_LOG_STRING " %" PRIVATE_LOG_STRING " pri: %.2f preconnect: %d", makeUTF8CString(request.httpMethod()), makeUTF8CString(url.string()), toNSURLSessionTaskPriority(request.internalPriority()), parameters.shouldPreconnectOnly == PreconnectOnly::Yes);
+ 
+     switch (parameters.storedCredentialsPolicy) {
+     case WebCore::StoredCredentialsPolicy::Use:
+@@ -389,7 +389,7 @@ NODELETE static float toNSURLSessionTaskPriority(WebCore::ResourceLoadPriority p
+     }
+ 
+     if (WebCore::ResourceRequest::resourcePrioritiesEnabled())
+-        m_task.get().priority = toNSURLSessionTaskPriority(request.priority());
++        m_task.get().priority = toNSURLSessionTaskPriority(request.internalPriority());
+ 
+     updateTaskWithFirstPartyForSameSiteCookies(m_task.get(), request);
+ 
+diff --git a/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in b/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in
+index f9d8e7959ce0a..a46b46bfda50d 100644
+--- a/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in
++++ b/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in
+@@ -1199,7 +1199,7 @@ header: <WebCore/ResourceRequest.h>
+     Vector<String> m_responseContentDispositionEncodingFallbackArray;
+     WebCore::ResourceRequestCachePolicy m_cachePolicy;
+     WebCore::ResourceRequestBase::SameSiteDisposition m_sameSiteDisposition;
+-    WebCore::ResourceLoadPriority m_priority;
++    WebCore::ResourceLoadPriority m_internalPriority;
+     WebCore::ResourceRequestRequester m_requester;
+     [BitField] bool m_allowCookies;
+     [BitField] bool m_isTopSite;
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
+index 9920cb75051a4..3caedd6ec70f5 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.cpp
++++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
+@@ -9940,7 +9940,7 @@ void WebPageProxy::preconnectTo(ResourceRequest&& request, OptionSet<WebCore::Ad
+         }
+     }
+     request.setFirstPartyForCookies(request.url());
+-    request.setPriority(ResourceLoadPriority::VeryHigh);
++    request.setInternalPriority(ResourceLoadPriority::VeryHigh);
+     protect(websiteDataStore->networkProcess())->preconnectTo(sessionID(), identifier(), webPageIDInMainFrameProcess(), WTF::move(request), storedCredentialsPolicy, isNavigatingToAppBoundDomain(), advancedPrivacyProtections);
+ }
+ 
+diff --git a/Source/WebKit/WebProcess/Network/WebLoaderStrategy.cpp b/Source/WebKit/WebProcess/Network/WebLoaderStrategy.cpp
+index 4238e48c085b9..0addc07206a58 100644
+--- a/Source/WebKit/WebProcess/Network/WebLoaderStrategy.cpp
++++ b/Source/WebKit/WebProcess/Network/WebLoaderStrategy.cpp
+@@ -466,7 +466,7 @@ void WebLoaderStrategy::scheduleLoadFromNetworkProcess(ResourceLoader& resourceL
+     auto contentEncodingSniffingPolicy = resourceLoader.contentEncodingSniffingPolicy();
+     StoredCredentialsPolicy storedCredentialsPolicy = resourceLoader.shouldUseCredentialStorage() ? StoredCredentialsPolicy::Use : StoredCredentialsPolicy::DoNotUse;
+ 
+-    LOG_WITH_STREAM(NetworkScheduling, stream << "(WebProcess) WebLoaderStrategy::scheduleLoad, url '"_s << resourceLoader.url().string() << "' will be scheduled with the NetworkProcess with priority "_s << static_cast<int>(resourceLoader.request().priority()) << ", storedCredentialsPolicy "_s << (int)storedCredentialsPolicy);
++    LOG_WITH_STREAM(NetworkScheduling, stream << "(WebProcess) WebLoaderStrategy::scheduleLoad, url '"_s << resourceLoader.url().string() << "' will be scheduled with the NetworkProcess with priority "_s << static_cast<int>(resourceLoader.request().internalPriority()) << ", storedCredentialsPolicy "_s << (int)storedCredentialsPolicy);
+ 
+     NetworkResourceLoadParameters loadParameters {
+         trackingParameters.webPageProxyID,
+@@ -576,7 +576,7 @@ void WebLoaderStrategy::scheduleLoadFromNetworkProcess(ResourceLoader& resourceL
+     if (loadParameters.options.mode != FetchOptions::Mode::Navigate) {
+         ASSERT(loadParameters.sourceOrigin);
+         if (!loadParameters.sourceOrigin) {
+-            WEBLOADERSTRATEGY_RELEASE_LOG_ERROR("scheduleLoad: no sourceOrigin (priority=%d)", static_cast<int>(resourceLoader.request().priority()));
++            WEBLOADERSTRATEGY_RELEASE_LOG_ERROR("scheduleLoad: no sourceOrigin (priority=%d)", static_cast<int>(resourceLoader.request().internalPriority()));
+             scheduleInternallyFailedLoad(resourceLoader);
+             return;
+         }
+@@ -663,11 +663,11 @@ void WebLoaderStrategy::scheduleLoadFromNetworkProcess(ResourceLoader& resourceL
+         if (RefPtr webFrame = WebFrame::webFrame(frame->frameID()))
+             loadParameters.shouldConsiderEnhancedSecurityForInsecureResponse = webFrame->page() ? webFrame->page()->takeShouldConsiderEnhancedSecurityForInsecureResponseForCurrentNavigation() : false;
+     }
+-    WEBLOADERSTRATEGY_RELEASE_LOG_FORWARDABLE(WebLoaderStrategyScheduleLoadResourceScheduledWithNetworkProcess, static_cast<int>(resourceLoader.request().priority()), existingNetworkResourceLoadIdentifierToResume ? existingNetworkResourceLoadIdentifierToResume->toUInt64() : 0);
++    WEBLOADERSTRATEGY_RELEASE_LOG_FORWARDABLE(WebLoaderStrategyScheduleLoadResourceScheduledWithNetworkProcess, static_cast<int>(resourceLoader.request().internalPriority()), existingNetworkResourceLoadIdentifierToResume ? existingNetworkResourceLoadIdentifierToResume->toUInt64() : 0);
+ 
+     loadParameters.isInitiatedByWorker = resourceLoader.options().initiatorContext == InitiatorContext::Worker;
+     if (protect(WebProcess::singleton().ensureNetworkProcessConnection().connection())->send(Messages::NetworkConnectionToWebProcess::ScheduleResourceLoad(WTF::move(loadParameters), existingNetworkResourceLoadIdentifierToResume), 0) != IPC::Error::NoError) {
+-        WEBLOADERSTRATEGY_RELEASE_LOG_ERROR("scheduleLoad: Unable to schedule resource with the NetworkProcess (priority=%d)", static_cast<int>(resourceLoader.request().priority()));
++        WEBLOADERSTRATEGY_RELEASE_LOG_ERROR("scheduleLoad: Unable to schedule resource with the NetworkProcess (priority=%d)", static_cast<int>(resourceLoader.request().internalPriority()));
+         // We probably failed to schedule this load with the NetworkProcess because it had crashed.
+         // This load will never succeed so we will schedule it to fail asynchronously.
+         scheduleInternallyFailedLoad(resourceLoader);
+diff --git a/Source/WebKit/WebProcess/WebPage/WebPage.cpp b/Source/WebKit/WebProcess/WebPage/WebPage.cpp
+index 187efd7d775e0..1d1ce0c266d7c 100644
+--- a/Source/WebKit/WebProcess/WebPage/WebPage.cpp
++++ b/Source/WebKit/WebProcess/WebPage/WebPage.cpp
+@@ -7972,7 +7972,7 @@ void WebPage::addResourceRequest(WebCore::ResourceLoaderIdentifier identifier, c
+     // See 283102@main for an explanation for how we handle main resource loads. We also ignore
+     // very low priority loads like ping and beacon requests to match previous PLT heuristics.
+     // We consider file requests as part of the PLT network heuristic for ease of API testing.
+-    if (frame && request.requester() != ResourceRequestRequester::Main && request.priority() != WebCore::ResourceLoadPriority::VeryLow && (isHTTPRequest || request.url().protocolIsFile())) {
++    if (frame && request.requester() != ResourceRequestRequester::Main && request.internalPriority() != WebCore::ResourceLoadPriority::VeryLow && (isHTTPRequest || request.url().protocolIsFile())) {
+         auto frameID = frame->frameID();
+         auto& identifiers = m_networkResourceRequestIdentifiersForPageLoadTiming.ensure(frameID, [] {
+             return HashSet<WebCore::ResourceLoaderIdentifier> { };
+diff --git a/Source/WebKitLegacy/WebCoreSupport/WebResourceLoadScheduler.cpp b/Source/WebKitLegacy/WebCoreSupport/WebResourceLoadScheduler.cpp
+index 1eff60f8e8d50..0718160ccb0a5 100644
+--- a/Source/WebKitLegacy/WebCoreSupport/WebResourceLoadScheduler.cpp
++++ b/Source/WebKitLegacy/WebCoreSupport/WebResourceLoadScheduler.cpp
+@@ -161,7 +161,7 @@ void WebResourceLoadScheduler::scheduleLoad(ResourceLoader* resourceLoader)
+     CheckedRef host = hostForURL(resourceLoader->url(), CreateIfNotFound).releaseNonNull();
+ #endif
+ 
+-    ResourceLoadPriority priority = resourceLoader->request().priority();
++    auto priority = resourceLoader->request().internalPriority();
+ 
+     bool hadRequests = host->hasRequests();
+     host->schedule(resourceLoader, priority);

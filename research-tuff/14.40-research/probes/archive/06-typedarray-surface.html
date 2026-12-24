@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>14.40 typed array surface</title>
+<style>
+  body{background:#0e1014;color:#d6dae2;font:14px/1.55 ui-monospace,Consolas,monospace;margin:0;padding:24px;max-width:900px}
+  h1{font-size:16px;color:#7fd1ae;margin:0 0 4px}
+  p.sub{color:#6c7686;margin:0 0 14px;font-size:12px}
+  button{background:#1a2230;color:#cfe4dc;border:1px solid #2c3a4c;padding:8px 14px;border-radius:4px;font:inherit;cursor:pointer}
+  #out{white-space:pre-wrap;font-size:12px;color:#9aa4b2;border-top:1px solid #232833;padding-top:12px;margin-top:16px}
+  .bad{color:#d98a8a}.good{color:#7fd1ae}
+</style>
+</head>
+<body>
+<h1>typed array / ArrayBuffer surface</h1>
+<p class="sub">
+  Resizable and growable buffers, transfer, detached views, overlapping set, subarray.
+  The point is any place a view keeps a length or pointer past the backing store's life.
+</p>
+<button id="run">run</button>
+<div id="out"></div>
+
+<script src="../lib/probe.js"></script>
+<script>
+(function () {
+  R.init("typedarray-surface");
+  var out = document.getElementById("out");
+
+  function log(k, v, cls) {
+    var d = document.createElement("div");
+    d.className = cls || "";
+    d.textContent = k + "  " + v;
+    out.appendChild(d);
+  }
+
+  function step(name, fn) {
+    try {
+      var v = fn();
+      R.event(name, { ok: true, value: String(v).slice(0, 200) });
+      log(name, String(v).slice(0, 140), "good");
+    } catch (e) {
+      R.event(name, { ok: false, err: (e && e.name) + ": " + String(e && e.message).slice(0, 160) });
+      log(name, String(e).slice(0, 140), "bad");
+    }
+    R.flushNow();
+  }
+
+  step("rab-basic", function () {
+    var ab = new ArrayBuffer(8, { maxByteLength: 32 });
+    var before = ab.byteLength;
+    ab.resize(24);
+    return before + "->" + ab.byteLength + "/max" + ab.maxByteLength;
+  });
+
+  step("rab-grow-detach-view", function () {
+    var ab = new ArrayBuffer(8, { maxByteLength: 64 });
+    var u = new Uint8Array(ab);
+    ab.resize(64);
+    u[0] = 7;
+    return "u.length=" + u.length + " u0=" + u[0] + " ab=" + ab.byteLength;
+  });
+
+  step("rab-shrink-view", function () {
+    var ab = new ArrayBuffer(64, { maxByteLength: 64 });
+    var u = new Uint8Array(ab);
+    u[63] = 9;
+    ab.resize(8);
+    return "u.length=" + u.length + " u63=" + u[63];
+  });
+
+  step("transfer", function () {
+    var ab = new ArrayBuffer(16, { maxByteLength: 32 });
+    var u = new Uint8Array(ab); u[0] = 42;
+    var t = ab.transfer();
+    return "old=" + ab.byteLength + " new=" + t.byteLength + " v=" + new Uint8Array(t)[0];
+  });
+
+  step("transfer-to-fixed", function () {
+    var ab = new ArrayBuffer(16);
+    var t = ab.transfer({ maxByteLength: 64 });
+    return "old=" + ab.byteLength + " new=" + t.byteLength + "/" + t.maxByteLength;
+  });
+
+  step("detached-view", function () {
+    var ab = new ArrayBuffer(8);
+    var u = new Uint8Array(ab);
+    structuredClone(ab, { transfer: [ab] });
+    try { return "len=" + u.length + " b0=" + u[0]; }
+    catch (e) { return "threw:" + e.name; }
+  });
+
+  step("subarray-order", function () {
+    var u = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
+    var s = u.subarray(2, 6);
+    return s.length + ":" + s.join(",");
+  });
+
+  step("set-overlap", function () {
+    var u = new Uint8Array([1, 2, 3, 4, 5]);
+    u.set(u.subarray(0, 3), 1);
+    return u.join(",");
+  });
+
+  step("slice-after-resize", function () {
+    var ab = new ArrayBuffer(8, { maxByteLength: 32 });
+    var u = new Uint8Array(ab);
+    var s = u.slice(0, 4);
+    ab.resize(32);
+    return "s=" + s.length + " u=" + u.length;
+  });
+
+  step("sort-typedarray", function () {
+    var f = new Float64Array([3.5, -1, 2, 0]);
+    f.sort();
+    return Array.prototype.join.call(f, ",");
+  });
+
+  step("sort-typedarray-cmp", function () {
+    var f = new Uint8Array([9, 1, 5, 3]);
+    f.sort(function (a, b) { return b - a; });
+    return f.join(",");
+  });
+
+  step("bigint-array", function () {
+    var b = new BigInt64Array(3);
+    b[0] = 9007199254740993n;
+    return String(b[0]);
+  });
+
+  step("dataview-resize", function () {
+    var ab = new ArrayBuffer(16, { maxByteLength: 32 });
+    var dv = new DataView(ab, 4, 8);
+    ab.resize(32);
+    dv.setUint32(0, 0x41424344);
+    return dv.byteOffset + "/" + dv.byteLength;
+  });
+
+  step("messagechannel-transfer", function () {
+    var mc = new MessageChannel();
+    var ab = new ArrayBuffer(8);
+    var got = "pending";
+    mc.port1.onmessage = function (e) { got = e.data.byteLength; };
+    mc.port2.postMessage(ab, [ab]);
+    return "sent, old=" + ab.byteLength;
+  });
+
+  R.event("done", { fw: R.firmware });
+})();
+</script>
+</body>
+</html>

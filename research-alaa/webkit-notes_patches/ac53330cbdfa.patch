@@ -1,0 +1,1045 @@
+From ac53330cbdfa86d2e83116fdc7586230395d74bb Mon Sep 17 00:00:00 2001
+From: Sihui Liu <sihui_liu@apple.com>
+Date: Fri, 23 Oct 2026 16:35:21 -0700
+Subject: [PATCH] [Remote Snapshotting] Add a dedicated print process for
+ remote snapshots https://bugs.webkit.org/show_bug.cgi?id=328404
+ rdar://190662659
+
+Reviewed by Ryosuke Niwa.
+
+When a page with cross-site frames is printed with remote snapshotting, the GPU process draws the
+completed snapshot into a PDF by itself, so it can only draw an embedded PDF as a bitmap. An
+upcoming change will instead send the snapshot to a web process that replays it into a PDF context
+and draws embedded PDFs with PDFKit, like local printing does. This change adds that process, behind
+the new internal preference RemoteSnapshottingPrintProcessEnabled. Nothing uses it yet.
+
+The print process is a web process without pages:
+- It uses its own ephemeral website data store, whichever store the printed page uses.
+- It has enhanced security enabled, and the Lockdown Mode of the process of the printed root frame.
+  A process pool has one print process for each Lockdown Mode, so a page printing in Lockdown Mode
+  and a page printing without it don't replace each other's print process.
+- It never connects to the network process. The web process doesn't establish the connection when
+  it gets its data store parameters, or to set its display name, and the UI process kills it if it
+  asks for one anyway.
+- It is never chosen for a page, a worker or the web process cache.
+- PrepareForPrinting connects it to the GPU process. The print process is ready once it replies.
+
+The UI process launches it when printing or creating a PDF starts (beginPrinting(),
+computePagesForPrinting(), computePagesForPrintingiOS() and drawToPDF()), on pages hosted in more
+than one process when the preference is on. Launching takes several hundred milliseconds, which the
+synchronous print paths can't wait for, so it has to start before the pages are drawn.
+
+The pool keeps the print process alive and runnable while it is in use, and shuts it down after it
+has been idle for a minute, so that printing several times in a row doesn't launch it again each
+time. The timeout is an arbitrary value. A request to draw pages or a PDF (drawPagesToPDF(),
+drawToPDFiOS() and drawToPDF()) uses it until the request gets its reply. On macOS a page also uses
+it from the start of printing until endPrinting() or until the page closes. UIKit printing doesn't
+end printing in the UI process, so on iOS only the idle timeout keeps it between computing and
+drawing the pages. A print process that exits or crashes is launched again the next time it is
+needed.
+
+If PrepareForPrinting fails, the pool shuts the print process down on the next run loop iteration,
+because the reply is also cancelled while shutting down the process invalidates its connection,
+and shutting down from there would reenter it.
+
+Tests: SiteIsolation.PrintProcessIsDedicated
+       SiteIsolation.PrintProcessIsNotLaunchedWithoutCrossSiteFrames
+       SiteIsolation.PrintProcessIsNotLaunchedWithoutPreference
+       SiteIsolation.PrintProcessIsNotLaunchedForDisplaySnapshots
+       SiteIsolation.PrintProcessExitsWhenIdle
+       SiteIsolation.PrintProcessIsKeptUntilPrintingEnds
+       SiteIsolation.PrintProcessFollowsLockdownMode
+       SiteIsolation.PrintProcessIsRelaunchedAfterCrash
+       WKWebView.PrintFormatterLaunchesPrintProcess
+
+* Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml:
+* Source/WebKit/Shared/WebProcessCreationParameters.h:
+* Source/WebKit/Shared/WebProcessCreationParameters.serialization.in:
+* Source/WebKit/UIProcess/API/Cocoa/WKWebViewPrivateForTesting.h:
+* Source/WebKit/UIProcess/API/Cocoa/WKWebViewTesting.mm:
+(-[WKWebView _printProcessIdentifierForTesting:]):
+(-[WKWebView _setPrintProcessIdleTimeoutForTesting:]):
+* Source/WebKit/UIProcess/ProcessThrottler.h:
+* Source/WebKit/UIProcess/WebPageProxy.cpp:
+(WebKit::WebPageProxy::close):
+(WebKit::WebPageProxy::beginPrinting):
+(WebKit::WebPageProxy::endPrinting):
+(WebKit::WebPageProxy::computePagesForPrinting):
+(WebKit::WebPageProxy::shouldLaunchPrintProcess):
+(WebKit::WebPageProxy::launchPrintProcessIfNeeded):
+(WebKit::CompletionHandler<void):
+(WebKit::WebPageProxy::drawPagesToPDF):
+(WebKit::WebPageProxy::drawToPDF):
+* Source/WebKit/UIProcess/WebPageProxy.h:
+* Source/WebKit/UIProcess/WebPageProxyInternals.h:
+* Source/WebKit/UIProcess/WebProcessPool.cpp:
+(WebKit::WebProcessPool::establishRemoteWorkerContextConnectionToNetworkProcess):
+(WebKit::WebProcessPool::initializeNewWebProcess):
+(WebKit::WebProcessPool::disconnectProcess):
+(WebKit::WebProcessPool::processForSite):
+(WebKit::WebProcessPool::PrintProcessState::PrintProcessState):
+(WebKit::useCounter):
+(WebKit::WebProcessPool::ensurePrintProcess):
+(WebKit::WebProcessPool::printProcessUseCountDidChange):
+(WebKit::WebProcessPool::whenPrintProcessReady):
+(WebKit::WebProcessPool::shutDownPrintProcess):
+(WebKit::WebProcessPool::printProcessDidDisconnect):
+* Source/WebKit/UIProcess/WebProcessPool.h:
+* Source/WebKit/UIProcess/WebProcessProxy.cpp:
+(WebKit::WebProcessProxy::getNetworkProcessConnection):
+(WebKit::WebProcessProxy::canBeAddedToWebProcessCache const):
+* Source/WebKit/UIProcess/WebProcessProxy.h:
+* Source/WebKit/UIProcess/ios/WebPageProxyIOS.mm:
+(WebKit::WebPageProxy::computePagesForPrintingiOS):
+(WebKit::WebPageProxy::drawToPDFiOS):
+* Source/WebKit/WebProcess/WebProcess.cpp:
+(WebKit::WebProcess::initializeWebProcess):
+(WebKit::WebProcess::setWebsiteDataStoreParameters):
+(WebKit::WebProcess::prepareForPrinting):
+* Source/WebKit/WebProcess/WebProcess.h:
+* Source/WebKit/WebProcess/WebProcess.messages.in:
+* Source/WebKit/WebProcess/cocoa/WebProcessCocoa.mm:
+(WebKit::WebProcess::accessibilityFocusedUIElement):
+* Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm:
+(TestWebKitAPI::(SiteIsolation, PrintProcessIsDedicated)):
+(TestWebKitAPI::(SiteIsolation, PrintProcessIsNotLaunchedWithoutCrossSiteFrames)):
+(TestWebKitAPI::(SiteIsolation, PrintProcessIsNotLaunchedWithoutPreference)):
+(TestWebKitAPI::(SiteIsolation, PrintProcessIsNotLaunchedForDisplaySnapshots)):
+(TestWebKitAPI::(SiteIsolation, PrintProcessExitsWhenIdle)):
+(TestWebKitAPI::(SiteIsolation, PrintProcessIsKeptUntilPrintingEnds)):
+(TestWebKitAPI::(SiteIsolation, PrintProcessFollowsLockdownMode)):
+(TestWebKitAPI::(SiteIsolation, PrintProcessIsRelaunchedAfterCrash)):
+* Tools/TestWebKitAPI/Tests/WebKit/WKWebView/WKWebViewPrintFormatter.mm:
+(TEST(WKWebView, PrintFormatterLaunchesPrintProcess)):
+
+Canonical link: https://commits.webkit.org/324578@main
+---
+ .../Preferences/UnifiedWebPreferences.yaml    |   8 +
+ .../Shared/WebProcessCreationParameters.h     |   1 +
+ ...ProcessCreationParameters.serialization.in |   1 +
+ .../API/Cocoa/WKWebViewPrivateForTesting.h    |   3 +
+ .../UIProcess/API/Cocoa/WKWebViewTesting.mm   |  13 ++
+ Source/WebKit/UIProcess/ProcessThrottler.h    |   3 +
+ Source/WebKit/UIProcess/WebPageProxy.cpp      |  51 +++-
+ Source/WebKit/UIProcess/WebPageProxy.h        |   3 +
+ .../WebKit/UIProcess/WebPageProxyInternals.h  |   3 +
+ Source/WebKit/UIProcess/WebProcessPool.cpp    | 125 +++++++++-
+ Source/WebKit/UIProcess/WebProcessPool.h      |  31 +++
+ Source/WebKit/UIProcess/WebProcessProxy.cpp   |   7 +
+ Source/WebKit/UIProcess/WebProcessProxy.h     |   4 +
+ .../WebKit/UIProcess/ios/WebPageProxyIOS.mm   |   4 +-
+ Source/WebKit/WebProcess/WebProcess.cpp       |  15 +-
+ Source/WebKit/WebProcess/WebProcess.h         |   5 +
+ .../WebKit/WebProcess/WebProcess.messages.in  |   3 +
+ .../WebProcess/cocoa/WebProcessCocoa.mm       |   4 +-
+ .../Tests/WebKit/WKWebView/SiteIsolation.mm   | 218 ++++++++++++++++++
+ .../WKWebView/WKWebViewPrintFormatter.mm      |  39 ++++
+ 20 files changed, 532 insertions(+), 9 deletions(-)
+
+diff --git a/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml b/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml
+index ed7402a78dc5e..472e2a72c75fd 100644
+--- a/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml
++++ b/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml
+@@ -5148,6 +5148,14 @@ RemoteSnapshottingEnabled:
+     default: false
+   sharedPreferenceForWebProcess: true
+ 
++RemoteSnapshottingPrintProcessEnabled:
++  type: bool
++  status: internal
++  category: media
++  humanReadableName: "Remote Snapshotting Print Process"
++  humanReadableDescription: "Draw remote snapshot PDFs in a dedicated print process"
++  defaultValue: false
++
+ RemoveBackgroundEnabled:
+   type: bool
+   # FIXME: Change to "embedder" when there is a way to enable/disable embedder features from API tests.
+diff --git a/Source/WebKit/Shared/WebProcessCreationParameters.h b/Source/WebKit/Shared/WebProcessCreationParameters.h
+index da875a473bbe1..1bab1316ce2b1 100644
+--- a/Source/WebKit/Shared/WebProcessCreationParameters.h
++++ b/Source/WebKit/Shared/WebProcessCreationParameters.h
+@@ -210,6 +210,7 @@ struct WebProcessCreationParameters {
+ #endif
+ 
+     std::optional<WebProcessDataStoreParameters> websiteDataStoreParameters;
++    bool isPrintProcess { false };
+ 
+ #if (PLATFORM(MAC) || PLATFORM(MACCATALYST)) && !ENABLE(LAUNCHSERVICES_SANDBOX_EXTENSION_BLOCKING)
+     std::optional<SandboxExtension::Handle> launchServicesExtensionHandle;
+diff --git a/Source/WebKit/Shared/WebProcessCreationParameters.serialization.in b/Source/WebKit/Shared/WebProcessCreationParameters.serialization.in
+index 75d578c76fb83..058fc4a663935 100644
+--- a/Source/WebKit/Shared/WebProcessCreationParameters.serialization.in
++++ b/Source/WebKit/Shared/WebProcessCreationParameters.serialization.in
+@@ -146,6 +146,7 @@ using WebCore::SystemSettings::State = WebCore::SystemSettingsState;
+ #endif
+ 
+     std::optional<WebKit::WebProcessDataStoreParameters> websiteDataStoreParameters;
++    bool isPrintProcess;
+ 
+ #if (PLATFORM(MAC) || PLATFORM(MACCATALYST)) && !ENABLE(LAUNCHSERVICES_SANDBOX_EXTENSION_BLOCKING)
+     std::optional<WebKit::SandboxExtensionHandle> launchServicesExtensionHandle;
+diff --git a/Source/WebKit/UIProcess/API/Cocoa/WKWebViewPrivateForTesting.h b/Source/WebKit/UIProcess/API/Cocoa/WKWebViewPrivateForTesting.h
+index 123e557363755..c5abc32aed76b 100644
+--- a/Source/WebKit/UIProcess/API/Cocoa/WKWebViewPrivateForTesting.h
++++ b/Source/WebKit/UIProcess/API/Cocoa/WKWebViewPrivateForTesting.h
+@@ -210,6 +210,9 @@ WK_CLASS_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA))
+ - (void)_endPrintingForTesting:(void(^)(void))completionHandler;
+ // Blocks the main thread until the pages have been drawn, as UIKit printing does. Needs printing to have begun.
+ - (NSData *)_drawPagesToPDFSynchronouslyForTesting:(_WKFrameHandle *)handle pageCount:(NSUInteger)pageCount;
++// Waits for the print process with this web view's Lockdown Mode to be ready. Reports 0 if there is no such process.
++- (void)_printProcessIdentifierForTesting:(void(^)(pid_t))completionHandler;
++- (void)_setPrintProcessIdleTimeoutForTesting:(NSTimeInterval)timeout;
+ 
+ - (void)_setConnectedToHardwareConsoleForTesting:(BOOL)connected;
+ 
+diff --git a/Source/WebKit/UIProcess/API/Cocoa/WKWebViewTesting.mm b/Source/WebKit/UIProcess/API/Cocoa/WKWebViewTesting.mm
+index 5ffe7d27d6102..8b9e7c32248d9 100644
+--- a/Source/WebKit/UIProcess/API/Cocoa/WKWebViewTesting.mm
++++ b/Source/WebKit/UIProcess/API/Cocoa/WKWebViewTesting.mm
+@@ -985,6 +985,19 @@ - (NSData *)_drawPagesToPDFSynchronouslyForTesting:(_WKFrameHandle *)handle page
+     return result->autorelease();
+ }
+ 
++- (void)_printProcessIdentifierForTesting:(void(^)(pid_t))completionHandler
++{
++    auto lockdownMode = protect(_page->legacyMainFrameProcess())->lockdownMode();
++    protect(_page->configuration().processPool())->whenPrintProcessReady(lockdownMode, [completionHandler = makeBlockPtr(completionHandler)](WebKit::WebProcessProxy* process) {
++        completionHandler(process ? process->processID() : 0);
++    });
++}
++
++- (void)_setPrintProcessIdleTimeoutForTesting:(NSTimeInterval)timeout
++{
++    protect(_page->configuration().processPool())->setPrintProcessIdleTimeoutForTesting(Seconds { timeout });
++}
++
+ - (void)_endPrintingForTesting:(void(^)(void))completionHandler
+ {
+     _page->endPrinting([completionHandler = makeBlockPtr(completionHandler)] {
+diff --git a/Source/WebKit/UIProcess/ProcessThrottler.h b/Source/WebKit/UIProcess/ProcessThrottler.h
+index fca782b5775da..feb6bc3dc89a1 100644
+--- a/Source/WebKit/UIProcess/ProcessThrottler.h
++++ b/Source/WebKit/UIProcess/ProcessThrottler.h
+@@ -52,6 +52,9 @@ enum ProcessSuppressionDisabledCounterType { };
+ using ProcessSuppressionDisabledCounter = RefCounter<ProcessSuppressionDisabledCounterType>;
+ using ProcessSuppressionDisabledToken = ProcessSuppressionDisabledCounter::Token;
+ 
++enum PrintProcessUseCounterType { };
++using PrintProcessUseCounter = RefCounter<PrintProcessUseCounterType>;
++
+ enum class IsQuietActivity : bool { No, Yes };
+ enum class IsSuspensionImminent : bool { No, Yes };
+ enum class ProcessThrottleState : uint8_t { Suspended, Background, Foreground };
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
+index c51c679f58022..546335ad9af73 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.cpp
++++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
+@@ -2003,6 +2003,10 @@ void WebPageProxy::close()
+     // to release the wake locks.
+     internals().sleepDisablers.clear();
+ 
++#if PLATFORM(MAC)
++    internals().printProcessUseToken = nullptr;
++#endif
++
+     reportPageLoadResult(ResourceError { ResourceError::Type::Cancellation });
+ 
+     if (RefPtr activePopupMenu = m_activePopupMenu)
+@@ -17522,6 +17526,9 @@ void WebPageProxy::beginPrinting(WebFrameProxy* frame, const PrintInfo& printInf
+ 
+     auto frameID = frame->frameID();
+     m_printingFrameID = frameID;
++#if PLATFORM(COCOA)
++    launchPrintProcessIfNeeded(frame);
++#endif
+     if (m_isPerformingDOMPrintOperation)
+         sendToProcessContainingFrame(frameID, Messages::WebPage::BeginPrintingDuringDOMPrintOperation(frameID, printInfo), IPC::SendOption::DispatchMessageEvenWhenWaitingForUnboundedSyncReply);
+     else
+@@ -17530,6 +17537,10 @@ void WebPageProxy::beginPrinting(WebFrameProxy* frame, const PrintInfo& printInf
+ 
+ void WebPageProxy::endPrinting(CompletionHandler<void()>&& callback)
+ {
++#if PLATFORM(MAC)
++    internals().printProcessUseToken = nullptr;
++#endif
++
+     if (!m_printingFrameID) {
+         callback();
+         return;
+@@ -17545,6 +17556,10 @@ void WebPageProxy::endPrinting(CompletionHandler<void()>&& callback)
+ std::optional<IPC::Connection::AsyncReplyID> WebPageProxy::computePagesForPrinting(FrameIdentifier frameID, const PrintInfo& printInfo, CompletionHandler<void(const Vector<WebCore::IntRect>&, double, const WebCore::FloatBoxExtent&)>&& callback)
+ {
+     m_printingFrameID = frameID;
++#if PLATFORM(COCOA)
++    RefPtr frame = WebFrameProxy::webFrame(frameID);
++    launchPrintProcessIfNeeded(frame.get());
++#endif
+     if (m_isPerformingDOMPrintOperation)
+         return sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::ComputePagesForPrintingDuringDOMPrintOperation(frameID, printInfo), WTF::move(callback), IPC::SendOption::DispatchMessageEvenWhenWaitingForUnboundedSyncReply);
+     return sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::ComputePagesForPrinting(frameID, printInfo), WTF::move(callback));
+@@ -17569,6 +17584,38 @@ bool WebPageProxy::shouldUseRemoteSnapshotting(const WebFrameProxy* rootFrame)
+     return false;
+ }
+ 
++bool WebPageProxy::shouldLaunchPrintProcess(const WebFrameProxy* rootFrame)
++{
++    if (!protect(preferences())->remoteSnapshottingPrintProcessEnabled())
++        return false;
++
++    // FIXME: Launch the print process only when the UI process knows that the frames have PDF content.
++    return shouldUseRemoteSnapshotting(rootFrame);
++}
++
++void WebPageProxy::launchPrintProcessIfNeeded(const WebFrameProxy* rootFrame)
++{
++    if (!shouldLaunchPrintProcess(rootFrame))
++        return;
++
++    auto printProcessUseToken = protect(configuration().processPool())->ensurePrintProcess(protect(rootFrame->process())->lockdownMode());
++#if PLATFORM(MAC)
++    if (m_printingFrameID)
++        internals().printProcessUseToken = WTF::move(printProcessUseToken);
++#endif
++}
++
++CompletionHandler<void(RefPtr<SharedBuffer>&&)> WebPageProxy::launchPrintProcessForDrawingIfNeeded(const WebFrameProxy* rootFrame, CompletionHandler<void(RefPtr<SharedBuffer>&&)>&& completionHandler)
++{
++    if (!shouldLaunchPrintProcess(rootFrame))
++        return WTF::move(completionHandler);
++
++    auto printProcessUseToken = protect(configuration().processPool())->ensurePrintProcess(protect(rootFrame->process())->lockdownMode());
++    return [completionHandler = WTF::move(completionHandler), printProcessUseToken = WTF::move(printProcessUseToken)](RefPtr<SharedBuffer>&& data) mutable {
++        completionHandler(WTF::move(data));
++    };
++}
++
+ std::optional<IPC::Connection::AsyncReplyID> WebPageProxy::drawRectToImage(WebFrameProxy& frame, const PrintInfo& printInfo, const IntRect& rect, const WebCore::IntSize& imageSize, CompletionHandler<void(std::optional<WebCore::ShareableBitmap::Handle>&&)>&& callback)
+ {
+     auto frameID = frame.frameID();
+@@ -17611,7 +17658,7 @@ std::optional<IPC::Connection::AsyncReplyID> WebPageProxy::drawPagesToPDF(WebFra
+     auto snapshotIdentifier = generateRemoteSnapshotIdentifier();
+     Ref gpuProcess = GPUProcessProxy::getOrCreate();
+     Ref drawing = PendingSnapshotDrawing::create(snapshotIdentifier);
+-    auto sinkReplyID = gpuProcess->sinkCompletedSnapshotToPDF(snapshotIdentifier, frameID, drawing->completionHandler(toAPIDataSharedBufferCallback(WTF::move(callback))));
++    auto sinkReplyID = gpuProcess->sinkCompletedSnapshotToPDF(snapshotIdentifier, frameID, drawing->completionHandler(launchPrintProcessForDrawingIfNeeded(&frame, toAPIDataSharedBufferCallback(WTF::move(callback)))));
+     auto snapshotCallback = gpuProcess->releaseSnapshotIfRootFails(snapshotIdentifier);
+ 
+     std::optional<IPC::Connection::AsyncReplyID> replyID;
+@@ -17651,7 +17698,7 @@ void WebPageProxy::drawToPDF(const std::optional<FloatRect>& rect, bool allowTra
+ 
+     auto snapshotIdentifier = generateRemoteSnapshotIdentifier();
+     Ref gpuProcess = GPUProcessProxy::getOrCreate();
+-    gpuProcess->sinkCompletedSnapshotToPDF(snapshotIdentifier, m_mainFrame->frameID(), WTF::move(callback));
++    gpuProcess->sinkCompletedSnapshotToPDF(snapshotIdentifier, m_mainFrame->frameID(), launchPrintProcessForDrawingIfNeeded(protect(m_mainFrame).get(), WTF::move(callback)));
+     sendWithAsyncReply(Messages::WebPage::DrawToSnapshot(rect, allowTransparentBackground, snapshotIdentifier), gpuProcess->releaseSnapshotIfRootFails(snapshotIdentifier));
+ }
+ 
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.h b/Source/WebKit/UIProcess/WebPageProxy.h
+index 425c59d45d599..95084f4b4ed62 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.h
++++ b/Source/WebKit/UIProcess/WebPageProxy.h
+@@ -3324,6 +3324,9 @@ class WebPageProxy final : public API::ObjectImpl<API::Object::Type::Page>, publ
+ #if PLATFORM(COCOA)
+     void didGeneratePageLoadTiming(const WebPageLoadTiming&);
+     bool shouldUseRemoteSnapshotting(const WebFrameProxy* rootFrame);
++    bool shouldLaunchPrintProcess(const WebFrameProxy* rootFrame);
++    void launchPrintProcessIfNeeded(const WebFrameProxy* rootFrame);
++    CompletionHandler<void(RefPtr<WebCore::SharedBuffer>&&)> launchPrintProcessForDrawingIfNeeded(const WebFrameProxy* rootFrame, CompletionHandler<void(RefPtr<WebCore::SharedBuffer>&&)>&&);
+ #else
+     void didGeneratePageLoadTiming(const WebPageLoadTiming&) { }
+ #endif
+diff --git a/Source/WebKit/UIProcess/WebPageProxyInternals.h b/Source/WebKit/UIProcess/WebPageProxyInternals.h
+index d1f5f98b73244..a5eebe846b859 100644
+--- a/Source/WebKit/UIProcess/WebPageProxyInternals.h
++++ b/Source/WebKit/UIProcess/WebPageProxyInternals.h
+@@ -284,6 +284,9 @@ struct WebPageProxy::Internals final : WebPopupMenuProxy::Client
+     UserObservablePageCounter::Token pageIsUserObservableCount;
+     std::optional<MonotonicTime> pageLoadStart;
+     PageLoadState pageLoadState;
++#if PLATFORM(MAC)
++    PrintProcessUseCounter::Token printProcessUseToken;
++#endif
+ 
+     TextExtractionCache textExtractionCache;
+     OptionSet<WebCore::ActivityState> potentiallyChangedActivityStateFlags;
+diff --git a/Source/WebKit/UIProcess/WebProcessPool.cpp b/Source/WebKit/UIProcess/WebProcessPool.cpp
+index e985ae774252c..b9438d2d12320 100644
+--- a/Source/WebKit/UIProcess/WebProcessPool.cpp
++++ b/Source/WebKit/UIProcess/WebProcessPool.cpp
+@@ -264,6 +264,10 @@ WebProcessPool::WebProcessPool(API::ProcessPoolConfiguration& configuration)
+ #if ENABLE(GPU_PROCESS)
+     , m_resetGPUProcessCrashCountTimer(RunLoop::mainSingleton(), "WebProcessPool::ResetGPUProcessCrashCountTimer"_s, [this] { m_recentGPUProcessCrashCount = 0; })
+ #endif
++#if ENABLE(GPU_PROCESS) && PLATFORM(COCOA)
++    , m_printProcessState(*this, WebProcessProxy::LockdownMode::Disabled)
++    , m_lockdownPrintProcessState(*this, WebProcessProxy::LockdownMode::Enabled)
++#endif
+ #if ENABLE(MODEL_PROCESS)
+     , m_resetModelProcessCrashCountTimer(RunLoop::mainSingleton(), "WebProcessPool::ResetModelProcessCrashCountTimer"_s, [this] { m_recentModelProcessCrashCount = 0; })
+ #endif
+@@ -756,7 +760,7 @@ void WebProcessPool::establishRemoteWorkerContextConnectionToNetworkProcess(Remo
+ 
+     if (!remoteWorkerProcessProxy && !s_useSeparateServiceWorkerProcess) {
+         for (Ref process : processPool->m_processes) {
+-            if (process->isPrewarmed() || process->isDummyProcessProxy())
++            if (process->isPrewarmed() || process->isDummyProcessProxy() || process->isPrintProcess())
+                 continue;
+             if (process->websiteDataStore() != websiteDataStore)
+                 continue;
+@@ -1127,6 +1131,7 @@ void WebProcessPool::initializeNewWebProcess(WebProcessProxy& process, WebsiteDa
+     
+     if (websiteDataStore)
+         parameters.websiteDataStoreParameters = webProcessDataStoreParameters(process, *websiteDataStore);
++    parameters.isPrintProcess = process.isPrintProcess();
+ 
+     process.initializeWebProcess(WTF::move(parameters));
+ 
+@@ -1273,6 +1278,11 @@ void WebProcessPool::disconnectProcess(WebProcessProxy& process)
+         ASSERT_UNUSED(removedProcess, removedProcess == &process);
+     }
+ 
++#if ENABLE(GPU_PROCESS) && PLATFORM(COCOA)
++    if (process.isPrintProcess())
++        printProcessDidDisconnect(process);
++#endif
++
+     // FIXME (Multi-WebProcess): <rdar://problem/12239765> Some of the invalidation calls of the other supplements are still necessary in multi-process mode, but they should only affect data structures pertaining to the process being disconnected.
+     // Clearing everything causes assertion failures, so it's less trouble to skip that for now.
+     Ref protectedProcess { process };
+@@ -1397,7 +1407,7 @@ Ref<WebProcessProxy> WebProcessPool::processForSite(WebsiteDataStore& websiteDat
+ #endif
+ 
+         for (Ref process : m_processes) {
+-            if (process->isPrewarmed() || process->isDummyProcessProxy())
++            if (process->isPrewarmed() || process->isDummyProcessProxy() || process->isPrintProcess())
+                 continue;
+             if (process->isRunningServiceWorkers())
+                 continue;
+@@ -1415,6 +1425,117 @@ Ref<WebProcessProxy> WebProcessPool::processForSite(WebsiteDataStore& websiteDat
+     return process;
+ }
+ 
++#if ENABLE(GPU_PROCESS) && PLATFORM(COCOA)
++
++WebProcessPool::PrintProcessState::PrintProcessState(WebProcessPool& processPool, WebProcessProxy::LockdownMode lockdownMode)
++    : idleTimer(RunLoop::mainSingleton(), "WebProcessPool::PrintProcessIdleTimer"_s, [weakProcessPool = WeakPtr { processPool }, lockdownMode] {
++        if (RefPtr processPool = weakProcessPool)
++            processPool->shutDownPrintProcess(lockdownMode);
++    })
++    , useCounter([weakProcessPool = WeakPtr { processPool }, lockdownMode](RefCounterEvent) {
++        if (RefPtr processPool = weakProcessPool)
++            processPool->printProcessUseCountDidChange(lockdownMode);
++    })
++{
++}
++
++PrintProcessUseCounter::Token WebProcessPool::ensurePrintProcess(WebProcessProxy::LockdownMode lockdownMode)
++{
++    auto& state = printProcessState(lockdownMode);
++    if (state.process)
++        return state.useCounter.count();
++
++    if (!state.dataStore)
++        state.dataStore = WebsiteDataStore::createNonPersistent();
++    Ref dataStore = *state.dataStore;
++
++    Ref process = WebProcessProxy::create(*this, dataStore.ptr(), lockdownMode, EnhancedSecurity::EnabledPolicy, WebProcessProxy::IsPrewarmed::No);
++    process->setIsPrintProcess();
++    WEBPROCESSPOOL_RELEASE_LOG(Process, "ensurePrintProcess: Launching the print process (process=%p, lockdownMode=%d)", process.ptr(), lockdownMode == WebProcessProxy::LockdownMode::Enabled);
++    initializeNewWebProcess(process, dataStore.ptr(), WebProcessProxy::IsPrewarmed::No, WebProcessProxy::EnableWebAssemblyDebugger::No, WebKit::jscOptionsForWebProcess(protect(m_defaultPageGroup->preferences())->store(), lockdownMode == WebProcessProxy::LockdownMode::Enabled));
++    m_processes.append(process.copyRef());
++    state.process = process.copyRef();
++
++    // The print process has no pages, so nothing else keeps it from being terminated or suspended.
++    state.shutdownPreventingScope = process->shutdownPreventingScope();
++    state.activity = protect(process->throttler())->backgroundActivity("Print process"_s);
++
++    process->sendWithAsyncReply(Messages::WebProcess::PrepareForPrinting(), [weakThis = WeakPtr { *this }, weakProcess = WeakPtr { process.get() }, lockdownMode](bool success) {
++        RefPtr protectedThis = weakThis;
++        RefPtr process = weakProcess;
++        if (!protectedThis || !process)
++            return;
++
++        auto& state = protectedThis->printProcessState(lockdownMode);
++        if (state.process != process)
++            return;
++
++        if (!success) {
++            RELEASE_LOG_ERROR(Process, "%p - WebProcessPool::ensurePrintProcess: The print process could not prepare for printing (process=%p)", protectedThis.get(), process.get());
++            // The reply is also cancelled while shutting down the process invalidates the connection, so shutting down
++            // from here would reenter it.
++            RunLoop::mainSingleton().dispatch([weakThis, weakProcess, lockdownMode] {
++                RefPtr protectedThis = weakThis;
++                if (protectedThis && protectedThis->printProcessState(lockdownMode).process == weakProcess.get())
++                    protectedThis->shutDownPrintProcess(lockdownMode);
++            });
++            return;
++        }
++
++        state.isReady = true;
++        for (auto& callback : std::exchange(state.readyCallbacks, { }))
++            callback(process.get());
++    });
++
++    return state.useCounter.count();
++}
++
++void WebProcessPool::printProcessUseCountDidChange(WebProcessProxy::LockdownMode lockdownMode)
++{
++    auto& state = printProcessState(lockdownMode);
++    if (state.useCounter.value())
++        state.idleTimer.stop();
++    else if (state.process)
++        state.idleTimer.startOneShot(m_printProcessIdleTimeout);
++}
++
++void WebProcessPool::whenPrintProcessReady(WebProcessProxy::LockdownMode lockdownMode, CompletionHandler<void(WebProcessProxy*)>&& callback)
++{
++    auto& state = printProcessState(lockdownMode);
++    RefPtr process = state.process;
++    if (!process || state.isReady) {
++        callback(process.get());
++        return;
++    }
++    state.readyCallbacks.append(WTF::move(callback));
++}
++
++void WebProcessPool::shutDownPrintProcess(WebProcessProxy::LockdownMode lockdownMode)
++{
++    if (RefPtr process = printProcessState(lockdownMode).process) {
++        WEBPROCESSPOOL_RELEASE_LOG(Process, "shutDownPrintProcess: (process=%p, PID=%i)", process.get(), process->processID());
++        process->shutDown();
++    }
++}
++
++void WebProcessPool::printProcessDidDisconnect(WebProcessProxy& process)
++{
++    auto& state = printProcessState(process.lockdownMode());
++    if (state.process != &process)
++        return;
++
++    state.idleTimer.stop();
++    state.process = nullptr;
++    state.dataStore = nullptr;
++    state.activity = nullptr;
++    state.shutdownPreventingScope = nullptr;
++    state.isReady = false;
++    for (auto& callback : std::exchange(state.readyCallbacks, { }))
++        callback(nullptr);
++}
++
++#endif // ENABLE(GPU_PROCESS) && PLATFORM(COCOA)
++
+ Ref<WebUserContentControllerProxy> WebProcessPool::userContentControllerForRemoteWorkers()
+ {
+     if (!m_userContentControllerForRemoteWorkers)
+diff --git a/Source/WebKit/UIProcess/WebProcessPool.h b/Source/WebKit/UIProcess/WebProcessPool.h
+index 2492a6d2a510e..3b70065b3fb4c 100644
+--- a/Source/WebKit/UIProcess/WebProcessPool.h
++++ b/Source/WebKit/UIProcess/WebProcessPool.h
+@@ -392,6 +392,12 @@ class WebProcessPool final
+     GPUProcessProxy* gpuProcess() const { return m_gpuProcess.get(); }
+ #endif
+ 
++#if ENABLE(GPU_PROCESS) && PLATFORM(COCOA)
++    PrintProcessUseCounter::Token ensurePrintProcess(WebProcessProxy::LockdownMode);
++    void whenPrintProcessReady(WebProcessProxy::LockdownMode, CompletionHandler<void(WebProcessProxy*)>&&);
++    void setPrintProcessIdleTimeoutForTesting(Seconds timeout) { m_printProcessIdleTimeout = timeout; }
++#endif
++
+ #if ENABLE(MODEL_PROCESS)
+     void modelProcessDidFinishLaunching(ProcessID);
+     void modelProcessExited(ProcessID, ProcessTerminationReason);
+@@ -812,6 +818,25 @@ class WebProcessPool final
+ #if ENABLE(GPU_PROCESS)
+     RefPtr<GPUProcessProxy> m_gpuProcess;
+ #endif
++#if ENABLE(GPU_PROCESS) && PLATFORM(COCOA)
++    struct PrintProcessState {
++        PrintProcessState(WebProcessPool&, WebProcessProxy::LockdownMode);
++
++        RefPtr<WebProcessProxy> process;
++        RefPtr<WebsiteDataStore> dataStore;
++        RefPtr<ProcessThrottlerActivity> activity;
++        WebProcessProxy::ShutdownPreventingScopeCounter::Token shutdownPreventingScope;
++        bool isReady { false };
++        Vector<CompletionHandler<void(WebProcessProxy*)>> readyCallbacks;
++        RunLoop::Timer idleTimer;
++        PrintProcessUseCounter useCounter;
++    };
++
++    PrintProcessState& printProcessState(WebProcessProxy::LockdownMode lockdownMode) { return lockdownMode == WebProcessProxy::LockdownMode::Enabled ? m_lockdownPrintProcessState : m_printProcessState; }
++    void shutDownPrintProcess(WebProcessProxy::LockdownMode);
++    void printProcessDidDisconnect(WebProcessProxy&);
++    void printProcessUseCountDidChange(WebProcessProxy::LockdownMode);
++#endif
+ #if ENABLE(MODEL_PROCESS)
+     RefPtr<ModelProcessProxy> m_modelProcess;
+     WeakHashSet<WebProcessProxy> m_processesWithModelPlayers;
+@@ -916,6 +941,12 @@ class WebProcessPool final
+     unsigned m_recentGPUProcessCrashCount { 0 };
+ #endif
+ 
++#if ENABLE(GPU_PROCESS) && PLATFORM(COCOA)
++    Seconds m_printProcessIdleTimeout { 1_min };
++    PrintProcessState m_printProcessState;
++    PrintProcessState m_lockdownPrintProcessState;
++#endif
++
+ #if ENABLE(MODEL_PROCESS)
+     RunLoop::Timer m_resetModelProcessCrashCountTimer;
+     unsigned m_recentModelProcessCrashCount { 0 };
+diff --git a/Source/WebKit/UIProcess/WebProcessProxy.cpp b/Source/WebKit/UIProcess/WebProcessProxy.cpp
+index 78d16618b68a0..2dbcfedf0ddef 100644
+--- a/Source/WebKit/UIProcess/WebProcessProxy.cpp
++++ b/Source/WebKit/UIProcess/WebProcessProxy.cpp
+@@ -1556,6 +1556,8 @@ bool WebProcessProxy::shouldDisableJITCage() const
+ 
+ void WebProcessProxy::getNetworkProcessConnection(CompletionHandler<void(NetworkProcessConnectionInfo&&)>&& reply)
+ {
++    MESSAGE_CHECK_COMPLETION(!m_isPrintProcess, reply({ }));
++
+     RefPtr dataStore = websiteDataStore();
+     if (!dataStore) {
+         ASSERT_NOT_REACHED();
+@@ -2185,6 +2187,11 @@ void WebProcessProxy::didDestroyUserGestureToken(PageIdentifier pageID, UserGest
+ 
+ bool WebProcessProxy::canBeAddedToWebProcessCache() const
+ {
++    if (m_isPrintProcess) {
++        WEBPROCESSPROXY_RELEASE_LOG(Process, "canBeAddedToWebProcessCache: Not adding to process cache because the process is the print process");
++        return false;
++    }
++
+     if (isRunningServiceWorkers()) {
+         WEBPROCESSPROXY_RELEASE_LOG(Process, "canBeAddedToWebProcessCache: Not adding to process cache because the process is running workers");
+         return false;
+diff --git a/Source/WebKit/UIProcess/WebProcessProxy.h b/Source/WebKit/UIProcess/WebProcessProxy.h
+index 7ef44874ec1b5..2ef4fc6c2833f 100644
+--- a/Source/WebKit/UIProcess/WebProcessProxy.h
++++ b/Source/WebKit/UIProcess/WebProcessProxy.h
+@@ -340,6 +340,9 @@ class WebProcessProxy final : public AuxiliaryProcessProxy {
+ 
+     bool LEGACY_NODELETE isDummyProcessProxy() const;
+ 
++    bool isPrintProcess() const { return m_isPrintProcess; }
++    void setIsPrintProcess() { m_isPrintProcess = true; }
++
+     void didCreateWebPageInProcess(WebCore::PageIdentifier);
+ 
+     bool hasCommittedClientOrigin(const WebCore::ClientOrigin&) const;
+@@ -968,6 +971,7 @@ class WebProcessProxy final : public AuxiliaryProcessProxy {
+     bool m_hasCommittedAnyProvisionalLoads { false };
+     bool m_hasCommittedAnyMeaningfulProvisionalLoads { false }; // True if the process has committed a provisional load to a URL that was not about:*.
+     bool m_isPrewarmed;
++    bool m_isPrintProcess { false };
+     LockdownMode m_lockdownMode { LockdownMode::Disabled };
+     EnhancedSecurity m_enhancedSecurity { EnhancedSecurity::Disabled };
+     const ProcessCrossOriginIsolation m_crossOriginIsolation;
+diff --git a/Source/WebKit/UIProcess/ios/WebPageProxyIOS.mm b/Source/WebKit/UIProcess/ios/WebPageProxyIOS.mm
+index bc17964c6a7b2..f804d4daf69bd 100644
+--- a/Source/WebKit/UIProcess/ios/WebPageProxyIOS.mm
++++ b/Source/WebKit/UIProcess/ios/WebPageProxyIOS.mm
+@@ -1040,6 +1040,8 @@ static FloatSize fullscreenPreferencesScreenSize(CGFloat preferredWidth)
+     if (!hasRunningProcess())
+         return 0;
+ 
++    RefPtr frame = WebFrameProxy::webFrame(frameID);
++    launchPrintProcessIfNeeded(frame.get());
+     auto sendResult = sendSyncToProcessContainingFrame(frameID, Messages::WebPage::ComputePagesForPrintingiOS(frameID, printInfo), Seconds::infinity());
+     auto [pageCount] = sendResult.takeReplyOr(0);
+     return pageCount;
+@@ -1064,7 +1066,7 @@ static FloatSize fullscreenPreferencesScreenSize(CGFloat preferredWidth)
+     auto snapshotIdentifier = generateRemoteSnapshotIdentifier();
+     Ref gpuProcess = GPUProcessProxy::getOrCreate();
+     Ref drawing = PendingSnapshotDrawing::create(snapshotIdentifier);
+-    auto sinkReplyID = gpuProcess->sinkCompletedSnapshotToPDF(snapshotIdentifier, frameID, drawing->completionHandler(WTF::move(completionHandler)));
++    auto sinkReplyID = gpuProcess->sinkCompletedSnapshotToPDF(snapshotIdentifier, frameID, drawing->completionHandler(launchPrintProcessForDrawingIfNeeded(frame.get(), WTF::move(completionHandler))));
+     auto replyID = sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::DrawPrintingPagesToSnapshotiOS(snapshotIdentifier, frameID, printInfo, pageCount), gpuProcess->releaseSnapshotIfRootFails(snapshotIdentifier));
+     if (replyID)
+         drawing->setReply<Messages::GPUProcess::SinkCompletedSnapshotToPDF>(gpuProcess.get(), sinkReplyID, *replyID);
+diff --git a/Source/WebKit/WebProcess/WebProcess.cpp b/Source/WebKit/WebProcess/WebProcess.cpp
+index 7287593e400f4..47b382a67336c 100644
+--- a/Source/WebKit/WebProcess/WebProcess.cpp
++++ b/Source/WebKit/WebProcess/WebProcess.cpp
+@@ -511,6 +511,8 @@ void WebProcess::initializeWebProcess(WebProcessCreationParameters&& parameters,
+ 
+     ASSERT(m_pageMap.isEmpty());
+ 
++    m_isPrintProcess = parameters.isPrintProcess;
++
+     if (parameters.websiteDataStoreParameters)
+         setWebsiteDataStoreParameters(WTF::move(*parameters.websiteDataStoreParameters));
+ 
+@@ -853,8 +855,9 @@ void WebProcess::setWebsiteDataStoreParameters(WebProcessDataStoreParameters&& p
+         supplement->setWebsiteDataStore(parameters);
+ 
+     platformSetWebsiteDataStoreParameters(WTF::move(parameters));
+-    
+-    ensureNetworkProcessConnection();
++
++    if (!m_isPrintProcess)
++        ensureNetworkProcessConnection();
+ 
+ #if ENABLE(OPT_IN_PARTITIONED_COOKIES)
+     setOptInCookiePartitioningEnabled(parameters.isOptInCookiePartitioningEnabled);
+@@ -1833,6 +1836,14 @@ void WebProcess::bindAccessibilityFrameWithData(WebCore::FrameIdentifier, std::s
+ 
+ #if ENABLE(GPU_PROCESS)
+ 
++#if PLATFORM(COCOA)
++void WebProcess::prepareForPrinting(CompletionHandler<void(bool)>&& completionHandler)
++{
++    ASSERT(m_isPrintProcess);
++    completionHandler(protect(ensureGPUProcessConnection())->waitForDidInitialize());
++}
++#endif
++
+ // Received by the process rather than a page, because the frame's page may have gone here since the
+ // frame was painted, and a request that reached nothing would leave the snapshot waiting for it.
+ void WebProcess::drawFrameToSnapshot(WebCore::FrameIdentifier frameID, const WebCore::IntRect& rect, RemoteSnapshotIdentifier snapshotIdentifier, WebCore::RenderingMode renderingMode)
+diff --git a/Source/WebKit/WebProcess/WebProcess.h b/Source/WebKit/WebProcess/WebProcess.h
+index 7bf4b423e254c..a46aa4b621ca1 100644
+--- a/Source/WebKit/WebProcess/WebProcess.h
++++ b/Source/WebKit/WebProcess/WebProcess.h
+@@ -644,6 +644,9 @@ class WebProcess final : public AuxiliaryProcess {
+ #if ENABLE(GPU_PROCESS)
+     void drawFrameToSnapshot(WebCore::FrameIdentifier, const WebCore::IntRect&, RemoteSnapshotIdentifier, WebCore::RenderingMode);
+ #endif
++#if ENABLE(GPU_PROCESS) && PLATFORM(COCOA)
++    void prepareForPrinting(CompletionHandler<void(bool)>&&);
++#endif
+ 
+     void startMemorySampler(SandboxExtension::Handle&&, const String&, const double);
+     void stopMemorySampler();
+@@ -964,6 +967,8 @@ class WebProcess final : public AuxiliaryProcess {
+     // By the time the WebProcess gets a WebPage, it is guaranteed to have a sessionID.
+     std::optional<PAL::SessionID> m_sessionID;
+ 
++    bool m_isPrintProcess { false };
++
+     WebCore::ThirdPartyCookieBlockingMode m_thirdPartyCookieBlockingMode { WebCore::ThirdPartyCookieBlockingMode::All };
+ 
+     Vector<RefPtr<SandboxExtension>> m_assetServicesExtensions;
+diff --git a/Source/WebKit/WebProcess/WebProcess.messages.in b/Source/WebKit/WebProcess/WebProcess.messages.in
+index b388862ae5f2d..d645e4384afe0 100644
+--- a/Source/WebKit/WebProcess/WebProcess.messages.in
++++ b/Source/WebKit/WebProcess/WebProcess.messages.in
+@@ -85,6 +85,9 @@ messages -> WebProcess : AuxiliaryProcess WantsAsyncDispatchMessage {
+ #if ENABLE(GPU_PROCESS)
+     DrawFrameToSnapshot(WebCore::FrameIdentifier frameID, WebCore::IntRect rect, WebKit::RemoteSnapshotIdentifier snapshotIdentifier, WebCore::RenderingMode renderingMode) AllowedWhenWaitingForSyncReplyDuringUnboundedIPC
+ #endif
++#if ENABLE(GPU_PROCESS) && PLATFORM(COCOA)
++    PrepareForPrinting() -> (bool success)
++#endif
+ 
+     GarbageCollectJavaScriptObjects()
+     GetStorageAreaMapCountForTesting() -> (uint64_t storageAreaMapCount)
+diff --git a/Source/WebKit/WebProcess/cocoa/WebProcessCocoa.mm b/Source/WebKit/WebProcess/cocoa/WebProcessCocoa.mm
+index 9ed59f6a97f11..9de4b59a82d83 100644
+--- a/Source/WebKit/WebProcess/cocoa/WebProcessCocoa.mm
++++ b/Source/WebKit/WebProcess/cocoa/WebProcessCocoa.mm
+@@ -775,10 +775,10 @@ static void setVideoDecoderBehaviors(OptionSet<VideoDecoderBehavior> videoDecode
+ #if ENABLE(SET_WEBCONTENT_PROCESS_INFORMATION_IN_NETWORK_PROCESS)
+     // During WebProcess initialization, we are still able to talk to LaunchServices to set the process name so there is no need to go
+     // via the NetworkProcess. Prewarmed WebProcesses also do not have a network process connection until they are actually used by
+-    // a page.
++    // a page, and the print process never has one.
+ 
+     String displayName = applicationName.get();
+-    if (m_sessionID) {
++    if (m_sessionID && !m_isPrintProcess) {
+         auto auditToken = auditTokenForSelf();
+         if (!auditToken)
+             return;
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm
+index b28b14a5b67a4..a18f652c3cfe9 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm
+@@ -20287,6 +20287,224 @@ HTTPServer server({
+     }
+ }
+ 
++static pid_t printProcessIdentifier(WKWebView *webView)
++{
++    __block pid_t result = 0;
++    __block bool done = false;
++    [webView _printProcessIdentifierForTesting:^(pid_t identifier) {
++        result = identifier;
++        done = true;
++    }];
++    Util::run(&done);
++    return result;
++}
++
++static std::pair<RetainPtr<TestWKWebView>, RetainPtr<TestNavigationDelegate>> loadPageForPrintProcess(const HTTPServer& server, bool enablePrintProcess = true, bool enableLockdownMode = false, WKProcessPool *processPool = nil)
++{
++    RetainPtr configuration = server.httpsProxyConfiguration();
++    if (processPool)
++        [configuration setProcessPool:processPool];
++    setFeatureEnabled(configuration.get(), @"RemoteSnapshottingEnabled", true);
++    setFeatureEnabled(configuration.get(), @"RemoteSnapshottingPrintProcessEnabled", enablePrintProcess);
++    if (enableLockdownMode)
++        [configuration defaultWebpagePreferences].lockdownModeEnabled = YES;
++    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(configuration, CGRectMake(0, 0, 800, 600));
++    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://a.com/mainframe"]]];
++    [navigationDelegate waitForDidFinishNavigationAndLoadInSubframe];
++    return { webView, navigationDelegate };
++}
++
++static void computePagesForPrinting(TestWKWebView *webView)
++{
++    __block bool done = false;
++    [webView _computePagesForPrinting:[[webView mainFrame].info _handle] completionHandler:^{
++        done = true;
++    }];
++    Util::run(&done);
++}
++
++static void createPDF(WKWebView *webView)
++{
++    __block bool done = false;
++    [webView createPDFWithConfiguration:nil completionHandler:^(NSData *data, NSError *error) {
++        EXPECT_NULL(error);
++        EXPECT_NOT_NULL(data);
++        done = true;
++    }];
++    Util::run(&done);
++}
++
++TEST(SiteIsolation, PrintProcessIsDedicated)
++{
++    HTTPServer server({
++        { "/mainframe"_s, { "<body>Mainframe<iframe src='https://b.com/subframe'></iframe></body>"_s } },
++        { "/subframe"_s, { "<body>Subframe</body>"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++    auto [webView, navigationDelegate] = loadPageForPrintProcess(server);
++
++    EXPECT_EQ(printProcessIdentifier(webView.get()), 0);
++    computePagesForPrinting(webView.get());
++    auto printProcess = printProcessIdentifier(webView.get());
++    EXPECT_NE(printProcess, 0);
++    EXPECT_NE(printProcess, [webView mainFrame].info._processIdentifier);
++    EXPECT_NE(printProcess, [webView mainFrame].childFrames.firstObject.info._processIdentifier);
++
++    createPDF(webView.get());
++    EXPECT_EQ(printProcessIdentifier(webView.get()), printProcess);
++
++    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://c.com/mainframe"]]];
++    [navigationDelegate waitForDidFinishNavigationAndLoadInSubframe];
++    EXPECT_NE([webView mainFrame].info._processIdentifier, printProcess);
++    EXPECT_NE([webView mainFrame].childFrames.firstObject.info._processIdentifier, printProcess);
++}
++
++TEST(SiteIsolation, PrintProcessIsNotLaunchedWithoutCrossSiteFrames)
++{
++    HTTPServer server({
++        { "/mainframe"_s, { "<body>Mainframe<iframe src='https://a.com/subframe'></iframe></body>"_s } },
++        { "/subframe"_s, { "<body>Subframe</body>"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++    auto [webView, navigationDelegate] = loadPageForPrintProcess(server);
++
++    computePagesForPrinting(webView.get());
++    createPDF(webView.get());
++    EXPECT_EQ(printProcessIdentifier(webView.get()), 0);
++}
++
++TEST(SiteIsolation, PrintProcessIsNotLaunchedWithoutPreference)
++{
++    HTTPServer server({
++        { "/mainframe"_s, { "<body>Mainframe<iframe src='https://b.com/subframe'></iframe></body>"_s } },
++        { "/subframe"_s, { "<body>Subframe</body>"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++    auto [webView, navigationDelegate] = loadPageForPrintProcess(server, false);
++
++    computePagesForPrinting(webView.get());
++    createPDF(webView.get());
++    EXPECT_EQ(printProcessIdentifier(webView.get()), 0);
++}
++
++TEST(SiteIsolation, PrintProcessIsNotLaunchedForDisplaySnapshots)
++{
++    HTTPServer server({
++        { "/mainframe"_s, { "<body>Mainframe<iframe src='https://b.com/subframe'></iframe></body>"_s } },
++        { "/subframe"_s, { "<body>Subframe</body>"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++    auto [webView, navigationDelegate] = loadPageForPrintProcess(server);
++
++    __block bool done = false;
++    [webView takeSnapshotWithConfiguration:nil completionHandler:^(Util::PlatformImage *image, NSError *error) {
++        EXPECT_NULL(error);
++        EXPECT_NOT_NULL(image);
++        done = true;
++    }];
++    Util::run(&done);
++    EXPECT_EQ(printProcessIdentifier(webView.get()), 0);
++}
++
++TEST(SiteIsolation, PrintProcessExitsWhenIdle)
++{
++    HTTPServer server({
++        { "/mainframe"_s, { "<body>Mainframe<iframe src='https://b.com/subframe'></iframe></body>"_s } },
++        { "/subframe"_s, { "<body>Subframe</body>"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++    auto [webView, navigationDelegate] = loadPageForPrintProcess(server);
++
++    [webView _setPrintProcessIdleTimeoutForTesting:3];
++    createPDF(webView.get());
++    auto printProcess = printProcessIdentifier(webView.get());
++    EXPECT_NE(printProcess, 0);
++
++    EXPECT_TRUE(Util::waitFor([&] {
++        return !processStillRunning(printProcess);
++    }));
++    EXPECT_EQ(printProcessIdentifier(webView.get()), 0);
++
++    createPDF(webView.get());
++    auto newPrintProcess = printProcessIdentifier(webView.get());
++    EXPECT_NE(newPrintProcess, 0);
++    EXPECT_NE(newPrintProcess, printProcess);
++}
++
++#if PLATFORM(MAC)
++TEST(SiteIsolation, PrintProcessIsKeptUntilPrintingEnds)
++{
++    HTTPServer server({
++        { "/mainframe"_s, { "<body>Mainframe<iframe src='https://b.com/subframe'></iframe></body>"_s } },
++        { "/subframe"_s, { "<body>Subframe</body>"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++    auto [webView, navigationDelegate] = loadPageForPrintProcess(server);
++
++    [webView _setPrintProcessIdleTimeoutForTesting:1];
++    computePagesForPrinting(webView.get());
++    auto printProcess = printProcessIdentifier(webView.get());
++    EXPECT_NE(printProcess, 0);
++
++    Util::runFor(3_s);
++    EXPECT_TRUE(processStillRunning(printProcess));
++    EXPECT_EQ(printProcessIdentifier(webView.get()), printProcess);
++
++    __block bool endedPrinting = false;
++    [webView _endPrintingForTesting:^{
++        endedPrinting = true;
++    }];
++    Util::run(&endedPrinting);
++
++    EXPECT_TRUE(Util::waitFor([&] {
++        return !processStillRunning(printProcess);
++    }));
++    EXPECT_EQ(printProcessIdentifier(webView.get()), 0);
++}
++#endif
++
++TEST(SiteIsolation, PrintProcessFollowsLockdownMode)
++{
++    HTTPServer server({
++        { "/mainframe"_s, { "<body>Mainframe<iframe src='https://b.com/subframe'></iframe></body>"_s } },
++        { "/subframe"_s, { "<body>Subframe</body>"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [lockdownWebView, lockdownNavigationDelegate] = loadPageForPrintProcess(server, true, true);
++    computePagesForPrinting(lockdownWebView.get());
++    auto lockdownPrintProcess = printProcessIdentifier(lockdownWebView.get());
++    EXPECT_NE(lockdownPrintProcess, 0);
++
++    auto [webView, navigationDelegate] = loadPageForPrintProcess(server, true, false, [lockdownWebView configuration].processPool);
++    computePagesForPrinting(webView.get());
++    auto printProcess = printProcessIdentifier(webView.get());
++    EXPECT_NE(printProcess, 0);
++    EXPECT_NE(printProcess, lockdownPrintProcess);
++
++    computePagesForPrinting(lockdownWebView.get());
++    EXPECT_EQ(printProcessIdentifier(lockdownWebView.get()), lockdownPrintProcess);
++    EXPECT_EQ(printProcessIdentifier(webView.get()), printProcess);
++    EXPECT_TRUE(processStillRunning(lockdownPrintProcess));
++    EXPECT_TRUE(processStillRunning(printProcess));
++}
++
++TEST(SiteIsolation, PrintProcessIsRelaunchedAfterCrash)
++{
++    HTTPServer server({
++        { "/mainframe"_s, { "<body>Mainframe<iframe src='https://b.com/subframe'></iframe></body>"_s } },
++        { "/subframe"_s, { "<body>Subframe</body>"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++    auto [webView, navigationDelegate] = loadPageForPrintProcess(server);
++
++    createPDF(webView.get());
++    auto printProcess = printProcessIdentifier(webView.get());
++    EXPECT_NE(printProcess, 0);
++
++    kill(printProcess, 9);
++    EXPECT_TRUE(Util::waitFor([&] {
++        return !printProcessIdentifier(webView.get());
++    }));
++
++    createPDF(webView.get());
++    auto newPrintProcess = printProcessIdentifier(webView.get());
++    EXPECT_NE(newPrintProcess, 0);
++    EXPECT_NE(newPrintProcess, printProcess);
++}
++
+ #endif // HAVE(PDFKIT)
+ 
+ TEST(SiteIsolation, MultiProcessBFCacheIframeRendersAfterBackNavigation)
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/WKWebViewPrintFormatter.mm b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/WKWebViewPrintFormatter.mm
+index df97fff9b8462..d5dd2bf32e1eb 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/WKWebViewPrintFormatter.mm
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/WKWebViewPrintFormatter.mm
+@@ -29,12 +29,17 @@
+ 
+ #import "Helpers/PlatformUtilities.h"
+ #import "Helpers/Test.h"
++#import "Helpers/cocoa/HTTPServer.h"
++#import "Helpers/cocoa/SiteIsolationTestUtilities.h"
+ #import "Helpers/cocoa/TestCocoaImageAndCocoaColor.h"
+ #import "Helpers/cocoa/TestNavigationDelegate.h"
+ #import "Helpers/cocoa/TestPDFDocument.h"
+ #import "Helpers/cocoa/TestWKWebView.h"
++#import <WebKit/WKFrameInfoPrivate.h>
++#import <WebKit/WKWebViewPrivateForTesting.h>
+ #import <WebKit/WebKit.h>
+ #import <WebKit/WebKitPrivate.h>
++#import <WebKit/_WKFrameTreeNode.h>
+ #import <WebKit/_WKWebViewPrintFormatter.h>
+ #import <wtf/RetainPtr.h>
+ #import <wtf/darwin/DispatchExtras.h>
+@@ -316,4 +321,38 @@ - (void)_cleanPrintState;
+     EXPECT_NE([printPageRendererPDFData length], 0UL);
+ }
+ 
++TEST(WKWebView, PrintFormatterLaunchesPrintProcess)
++{
++    using namespace TestWebKitAPI;
++    HTTPServer server({
++        { "/mainframe"_s, { "<body>Mainframe<iframe src='https://b.com/subframe'></iframe></body>"_s } },
++        { "/subframe"_s, { "<body>Subframe</body>"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    RetainPtr configuration = server.httpsProxyConfiguration();
++    setFeatureEnabled(configuration.get(), @"RemoteSnapshottingEnabled", true);
++    setFeatureEnabled(configuration.get(), @"RemoteSnapshottingPrintProcessEnabled", true);
++    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(configuration, CGRectMake(0, 0, 400, 600));
++    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://a.com/mainframe"]]];
++    [navigationDelegate waitForDidFinishNavigationAndLoadInSubframe];
++
++    CGRect pageRect = CGRectMake(0, 0, 612, 792);
++    RetainPtr printPageRenderer = adoptNS([[UIPrintPageRenderer alloc] init]);
++    [printPageRenderer addPrintFormatter:[webView viewPrintFormatter] startingAtPageAtIndex:0];
++    [printPageRenderer setPaperRect:pageRect];
++    [printPageRenderer setPrintableRect:pageRect];
++    EXPECT_GE([printPageRenderer numberOfPages], 1);
++
++    __block pid_t printProcess = 0;
++    __block bool done = false;
++    [webView _printProcessIdentifierForTesting:^(pid_t identifier) {
++        printProcess = identifier;
++        done = true;
++    }];
++    Util::run(&done);
++    EXPECT_NE(printProcess, 0);
++    EXPECT_NE(printProcess, [webView mainFrame].info._processIdentifier);
++    EXPECT_NE(printProcess, [webView mainFrame].childFrames.firstObject.info._processIdentifier);
++}
++
+ #endif

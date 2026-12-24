@@ -1,0 +1,97 @@
+From a3d0ca424213ef7659b9ce74df52ee6546b90f87 Mon Sep 17 00:00:00 2001
+From: Timothy Hatcher <timothy@apple.com>
+Date: Mon, 26 Oct 2026 20:29:53 -0700
+Subject: [PATCH] Content-Security-Policy-Report-Only mistakenly blocks Safari
+ extension scripts. https://webkit.org/b/305807 rdar://problem/168472819
+
+Reviewed by Brian Weinstein.
+
+When any policy on a page includes 'strict-dynamic', even a Content-Security-Policy-Report-Only
+one, allowScriptFromSource() returns early and leaves script loads to allowScriptForStrictDynamic().
+That function, unlike allowScriptFromSource(), had no bypass for schemes registered to bypass CSP,
+so a script element pointing at a web extension URL was checked against every policy, including an
+enforced one without 'strict-dynamic', and was blocked.
+
+Skip the check in allowScriptForStrictDynamic() for a script URL whose scheme bypasses CSP, matching
+allowScriptFromSource() and the other allow*FromSource() functions.
+
+* Source/WebCore/page/csp/ContentSecurityPolicy.cpp:
+(WebCore::ContentSecurityPolicy::allowScriptForStrictDynamic const): Return early when the script
+URL's scheme bypasses CSP.
+* Tools/TestWebKitAPI/Tests/WebKit/WKWebView/WKWebExtensionAPIScripting.mm:
+(TEST(WKWebExtensionAPIScripting, InjectExtensionScriptElementWithStrictDynamicReportOnlyCSP)): Added.
+Injects a script element for a web accessible extension resource into a page with an enforced
+script-src 'self' policy and a report-only 'strict-dynamic' policy.
+
+Canonical link: https://commits.webkit.org/324793@main
+---
+ .../page/csp/ContentSecurityPolicy.cpp        |  3 ++
+ .../WKWebView/WKWebExtensionAPIScripting.mm   | 41 +++++++++++++++++++
+ 2 files changed, 44 insertions(+)
+
+diff --git a/Source/WebCore/page/csp/ContentSecurityPolicy.cpp b/Source/WebCore/page/csp/ContentSecurityPolicy.cpp
+index bd8e91c8eec57..964153e747151 100644
+--- a/Source/WebCore/page/csp/ContentSecurityPolicy.cpp
++++ b/Source/WebCore/page/csp/ContentSecurityPolicy.cpp
+@@ -509,6 +509,9 @@ bool ContentSecurityPolicy::allowScriptForStrictDynamic(const URL& sourceURL, co
+     if (!shouldPerformEarlyCSPCheck() || m_policies.isEmpty())
+         return true;
+ 
++    if (!sourceURL.isEmpty() && LegacySchemeRegistry::schemeShouldBypassContentSecurityPolicy(sourceURL.protocol()))
++        return true;
++
+     auto handleViolatedDirective = [checkedThis = CheckedRef { *this }, &sourceURL, &contextURL, &contextLine, &scriptContent] (const ContentSecurityPolicyDirective& violatedDirective) {
+         TextPosition sourcePosition(contextLine, OrdinalNumber());
+         const auto message = sourceURL.isEmpty() ? "Refused to execute a script"_s : "Refused to load"_s;
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/WKWebExtensionAPIScripting.mm b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/WKWebExtensionAPIScripting.mm
+index 3b7547575f054..b2ef86b04bd30 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/WKWebExtensionAPIScripting.mm
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/WKWebExtensionAPIScripting.mm
+@@ -2083,6 +2083,47 @@
+     [manager run];
+ }
+ 
++TEST(WKWebExtensionAPIScripting, InjectExtensionScriptElementWithStrictDynamicReportOnlyCSP)
++{
++    TestWebKitAPI::HTTPServer server({
++        { "/"_s, { { { "Content-Type"_s, "text/html"_s }, { "Content-Security-Policy"_s, "script-src 'self'"_s }, { "Content-Security-Policy-Report-Only"_s, "script-src 'nonce-r4nd0m' 'strict-dynamic'"_s } }, ""_s } },
++    }, TestWebKitAPI::HTTPServer::Protocol::Http);
++
++    auto *manifest = @{
++        @"manifest_version": @3,
++
++        @"name": @"Scripting Test",
++        @"description": @"Scripting Test",
++        @"version": @"1.0",
++
++        @"web_accessible_resources": @[ @{
++            @"resources": @[ @"page.js" ],
++            @"matches": @[ @"*://localhost/*" ]
++        } ],
++
++        @"content_scripts": @[ @{
++            @"matches": @[ @"*://localhost/*" ],
++            @"js": @[ @"content.js" ]
++        } ]
++    };
++
++    auto *contentScript = Util::constructScript(@[
++        @"const script = document.createElement('script')",
++        @"script.src = browser.runtime.getURL('page.js')",
++        @"script.onload = () => browser.test.notifyPass()",
++        @"script.onerror = () => browser.test.notifyFail('Extension script was blocked by CSP')",
++        @"document.head.appendChild(script)"
++    ]);
++
++    auto manager = Util::loadExtension(manifest, @{ @"content.js": contentScript, @"page.js": @"" });
++
++    auto *urlRequest = server.requestWithLocalhost();
++    [manager.get().context setPermissionStatus:WKWebExtensionContextPermissionStatusGrantedExplicitly forURL:urlRequest.URL];
++    [manager.get().defaultTab.webView loadRequest:urlRequest];
++
++    [manager run];
++}
++
+ TEST(WKWebExtensionAPIScripting, MigrateScriptDataToNewFormat)
+ {
+     auto *backgroundScript = Util::constructScript(@[

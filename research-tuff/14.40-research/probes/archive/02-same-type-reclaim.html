@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>14.40 same-type canvas reclaim (43720 regression)</title>
+<style>
+  body{background:#0e1014;color:#d6dae2;font:14px/1.5 ui-monospace,Consolas,monospace;margin:0;padding:24px}
+  h1{font-size:16px;color:#d9c07a}
+  p.sub{color:#6c7686;font-size:12px;max-width:76ch}
+  #out{white-space:pre-wrap;font-size:12px;border-top:1px solid #232833;padding-top:12px}
+  .bad{color:#d98a8a}.good{color:#7fd1ae}
+</style>
+</head>
+<body>
+<h1>same-type Canvas2D reclaim - 43720 regression on 14.40</h1>
+<p class="sub">
+  14.23 result: after bitmaprenderer frees the 2d context, a 200-context same-class
+  spray reclaims the slot and gives a full bidirectional float64 write (lineWidth /
+  globalAlpha / transform / lineDash all cross-write). This page reruns that exact
+  recipe on 14.40. Patch = no alias, no cross-write. A crash is data too.
+</p>
+<button id="run">run</button>
+<div id="out"></div>
+<script src="../lib/probe.js"></script>
+<script>
+(function () {
+  R.init("same-type");
+  var out = document.getElementById("out");
+  function log(s, cls) {
+    var d = document.createElement("div");
+    d.className = cls || "";
+    d.textContent = s;
+    out.appendChild(d);
+  }
+
+  function run() {
+    document.getElementById("run").disabled = true;
+    out.innerHTML = "";
+
+    var canvas = document.createElement("canvas");
+    canvas.width = 1;
+    canvas.height = 1;
+    document.body.appendChild(canvas);
+
+    var inner = null;
+    var settings = {};
+    Object.defineProperty(settings, "alpha", {
+      get: function () {
+        inner = canvas.getContext("2d");
+        if (inner) {
+          var s;
+          for (s = 0; s < 8; s++) inner.save();
+          inner.lineWidth = 1.25;
+        }
+        return true;
+      }
+    });
+    var outer = canvas.getContext("bitmaprenderer", settings);
+    R.event("uaf", {
+      inner: !!inner,
+      outer: !!outer,
+      same: inner && outer ? inner === outer : null
+    });
+    R.flushNow();
+    log("uaf same=" + (inner && outer ? inner === outer : null),
+        (inner && outer && inner !== outer) ? "bad" : "good");
+
+    var spray = [];
+    var i;
+    for (i = 0; i < 200; i++) {
+      var c = document.createElement("canvas");
+      c.width = 1;
+      c.height = 1;
+      document.body.appendChild(c);
+      var ctx = c.getContext("2d");
+      if (ctx) {
+        ctx.lineWidth = 2.5 + i * 0.01;
+        ctx.globalAlpha = 0.25;
+      }
+      spray.push(ctx);
+    }
+    R.event("spray", { n: spray.length });
+    R.flushNow();
+    log("spray " + spray.length + " 2d contexts");
+
+    if (!inner) {
+      R.event("done", { fw: R.firmware, reason: "no inner" });
+      return;
+    }
+
+    try {
+      var lw = inner.lineWidth;
+      var ga = inner.globalAlpha;
+      var hit = lw >= 2.5 && lw <= 2.5 + 199 * 0.01;
+      R.event("stale-read", { ok: true, lineWidth: lw, globalAlpha: ga, alias: hit });
+      log("stale lineWidth=" + lw + " globalAlpha=" + ga + " alias=" + hit,
+          hit ? "bad" : "good");
+    } catch (e) {
+      R.event("stale-read", { ok: false, err: String(e).slice(0, 160) });
+      log("stale-read threw " + String(e).slice(0, 80), "bad");
+    }
+    R.flushNow();
+
+    try {
+      inner.lineWidth = 9.75;
+      var after = inner.lineWidth;
+      var live = spray[0] ? spray[0].lineWidth : null;
+      R.event("stale-write", { after: after, spray0: live });
+      log("write 9.75 -> " + after + " spray0=" + live);
+    } catch (e) {
+      R.event("stale-write", { err: String(e).slice(0, 120) });
+    }
+    R.flushNow();
+
+    /* Transform cross-check: the 14.23 write was not lineWidth-only. */
+    try {
+      inner.setTransform(2, 3, 4, 5, 6, 7);
+      var live0 = spray[0] ? String(spray[0].getTransform()) : "none";
+      R.event("stale-transform", { live0: live0.slice(0, 120) });
+      log("transform live0=" + live0.slice(0, 80));
+    } catch (e) {
+      R.event("stale-transform", { err: String(e).slice(0, 120) });
+    }
+    R.flushNow();
+
+    R.event("done", { fw: R.firmware });
+    log("done");
+  }
+
+  document.getElementById("run").addEventListener("click", run);
+  if (!/[?&]manual=1/.test(location.search)) {
+    setTimeout(function () { document.getElementById("run").click(); }, 400);
+  }
+})();
+</script>
+</body>
+</html>

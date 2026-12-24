@@ -1,0 +1,146 @@
+<!--
+  p835: 14.40 WebKit readiness gate
+
+  Why this exists
+  ---------------
+  "How ready is the WebKit chain" has been answered in prose. This page makes
+  it measured: it runs the browser-testable gates of the chain ladder and emits
+  one GATE-STAGE line per stage, so the score is computed from beacons instead
+  of asserted.
+
+  Ladder and weights (tools/readiness.py uses the same table):
+    0  renderer entry primitive ............ 25   <- measured here (C, D)
+    1  JIT/OSR state established ........... 10   <- measured here (B)
+    2  JS-visible renderer read ............ 20   <- needs 0
+    3  info leak / module base ............. 15   <- needs 2
+    4  module/write aiming ................. 10   <- needs 2
+    5  kernel read ......................... 10   <- needs 4
+    6  kernel R/W + escape ................. 10   <- needs 5
+                                               ---
+                                               100
+
+  Honesty rules baked in:
+    - a stage whose precondition FAILED is BLOCKED, never PASS and never FAIL;
+    - a stage that cannot be observed from page JS is `unmeasured`, not zero;
+    - no stage is credited from a timing heuristic (B is a controlled ratio,
+      validated against a JIT-disabled engine);
+    - the total is the sum of PASSED weights only, and always printed with the
+      count of stages actually measured.
+
+  Stages measured here
+    A  engine/feature tier (WASM, SAB, OffscreenCanvas, BigInt, Proxy)
+    B  JIT oracle: optimizable loop vs identical direct-eval() (never optimized)
+       loop, workload grown until the slow sample is >=15 ms, so the ratio is
+       independent of the console timer.
+    C  CVE-2026-28905 sparse-source re-arm, compact: sparse map, own-property
+       check at skipped indices, type-change trigger on written indices.
+    D  CVE-2026-43720 canvas getContext() reentrancy entry check: does the
+       re-entrant inner context differ from the outer one (UAF) or not.
+
+  CRASH_CLASS: LOW. D can only reach the same wrapper comparison p593 already
+  ran on 14.40; no reclaim spray, no aliased writes, no forge.
+-->
+<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store">
+<title>p835</title></head>
+<body>p835: 14.40 readiness gate
+<pre id="log" style="color:#0f0;background:#000;font:12px monospace;padding:8px;white-space:pre-wrap"></pre>
+<script>
+(function(){
+'use strict';
+var L=document.getElementById('log'), bQ=[];
+function emit(t,m){var s=t+(m!==undefined?' '+m:''); L.textContent+=s+'\n'; bQ.push(s); flush();}
+function flush(){ while(bQ.length){ var s=bQ.shift();
+  try{var x=new XMLHttpRequest();x.open('GET','/beacon/P835-'+encodeURIComponent(s),false);x.send();}catch(e){} } }
+window.onerror=function(m){emit('ERR',String(m).slice(0,120));};
+function own(o,k){return Object.prototype.hasOwnProperty.call(o,k);}
+function now(){return (window.performance&&performance.now)?performance.now():Date.now();}
+
+var P={entry:false, jit:null, sparse:'UNKNOWN'};
+emit('START','v1 readiness-gate');
+
+// ---- A: engine / feature tier ----
+try{
+  emit('A-ENV','ua='+String(navigator.userAgent).slice(0,40)+',proof='+(typeof BigInt)+',proxy='+(typeof Proxy));
+  emit('A-FEAT','wasm='+(typeof WebAssembly)+',sab='+(typeof SharedArrayBuffer)+',oc='+(typeof OffscreenCanvas));
+}catch(e){emit('A-ERR',e.name+':'+e.message);}
+
+// ---- B: JIT oracle (optimizable vs never-optimized) ----
+try{
+  function jtick(){var m=1e9,p=now();for(var i=0;i<4000;i++){var q=now();if(q>p&&q-p<m)m=q-p;if(m<0.01)break;}return m;}
+  var tk=jtick();
+  var NORM=new Function('n','var s=0;for(var i=0;i<n;i++)s=(s+i*3)|0;return s;');
+  var HOST=new Function('n','var s=0;for(var i=0;i<n;i++)s=(s+i*3)|0;eval("");return s;');
+  var n=200000, t, best=1e9, k;
+  for(k=0;k<8;k++){t=now();HOST(n);t=now()-t;if(t<best)best=t;}
+  while(best<15 && n<268435456){n*=2;best=1e9;for(k=0;k<6;k++){t=now();HOST(n);t=now()-t;if(t<best)best=t;}}
+  for(k=0;k<300;k++)NORM(n);
+  var h=1e9, nm=1e9;
+  for(k=0;k<30;k++){t=now();HOST(n);t=now()-t;if(t<h)h=t;}
+  for(k=0;k<30;k++){t=now();NORM(n);t=now()-t;if(t<nm)nm=t;}
+  var ratio=nm>0?(h/nm):0;
+  emit('B-CLOCK','tick='+tk.toFixed(3)+'ms,n='+n+',hostileMin='+h.toFixed(2)+'ms,normMin='+nm.toFixed(2)+'ms');
+  emit('B-RATIO',ratio.toFixed(2));
+  var jit = ratio>=2.0 ? 'CONFIRMED' : (ratio>0 && ratio<=1.6 ? 'OFF' : 'UNKNOWN');
+  P.jit=jit;
+  emit('B-VERDICT','JIT-'+jit+(jit==='CONFIRMED'?' (interpreter '+ratio.toFixed(1)+'x slower than optimized code)':''));
+}catch(e){emit('B-ERR',e.name+':'+e.message); P.jit='UNKNOWN';}
+
+// ---- C: CVE-2026-28905 sparse-source re-arm (compact) ----
+try{
+  var H1=1, H2=4, LEN=8, TRIG=[2,3,5,6,7];
+  function run(trig,mode){
+    var a=new Array(LEN);
+    a[0]=1;a[2]=3;a[3]=4;a[5]=6;a[6]=7;a[7]=8;
+    var fired=0;
+    var r=a.map(function(v,i){
+      if(i===trig){ fired=1; return mode===1?{t:1}:a; }
+      return v*2;
+    });
+    return {r:r,fired:fired};
+  }
+  for(var w=0;w<4000;w++) run(-1,0);
+  var filled=0, trig=0;
+  for(var t2=0;t2<20;t2++){
+    var o=run(TRIG[t2%TRIG.length],1+(t2%2));
+    if(o.fired)trig++;
+    for(var j=0;j<o.r.length;j++) if(own(o.r,j) && (j===H1||j===H2)) filled++;
+  }
+  P.sparse = filled===0 ? 'CLEAN' : 'FILLED:'+filled;
+  emit('C-RESULT','trials=20,triggerFired='+trig+',holesFilled='+filled);
+  emit('C-VERDICT',filled===0?'SPARSE-CLEAN':'HOLE-FILLED-UNEXPECTED n='+filled);
+}catch(e){emit('C-ERR',e.name+':'+e.message); P.sparse='UNKNOWN';}
+
+// ---- D: CVE-2026-43720 canvas reentrancy entry check ----
+try{
+  var cv=document.createElement('canvas'); cv.width=64; cv.height=64;
+  var inner=null, re=0, st={};
+  Object.defineProperty(st,'desynchronized',{get:function(){ re++;
+    if(re===1){ inner=cv.getContext('2d'); } return false; },enumerable:true,configurable:true});
+  var outer=cv.getContext('2d',st);
+  var uaf = !!(inner && outer && inner!==outer);
+  emit('D-RESULT','re='+re+',inner='+(inner?'YES':'NO')+',outer='+(outer?'YES':'NO')+',same='+(inner&&outer?(inner===outer?'SAME':'DIFFERENT'):'n/a(no-inner)'));
+  emit('D-VERDICT',uaf?'CANVAS-UAF-PRESENT':'CANVAS-NO-UAF');
+  if(uaf) P.entry=true;
+}catch(e){emit('D-ERR',e.name+':'+e.message);}
+
+// ---- E: ladder summary ----
+try{
+  // stage 0 is the OR of the measured entry shapes. C clean is a FAIL for the
+  // 28905 shape only; the ladder stage passes if any entry shape is present.
+  var stage0 = P.entry ? 'PASS' : 'FAIL';
+  emit('GATE-STAGE','0 entry-primitive w=25 status='+stage0+' evidence=canvas:'+(P.entry?'UAF':'no-uaf')+',28905-sparse:'+P.sparse);
+  emit('GATE-STAGE','1 jit-osr w=10 status='+(P.jit==='CONFIRMED'?'PASS':(P.jit==='OFF'?'FAIL':'UNKNOWN'))+' evidence=ratio-oracle');
+  emit('GATE-STAGE','2 renderer-read w=20 status='+(stage0==='PASS'?'UNMEASURED':'BLOCKED')+' reason='+(stage0==='PASS'?'no read arm in this page':'no entry primitive'));
+  emit('GATE-STAGE','3 info-leak w=15 status=BLOCKED reason=needs stage 2');
+  emit('GATE-STAGE','4 module-write w=10 status=BLOCKED reason=needs stage 2');
+  emit('GATE-STAGE','5 kernel-read w=10 status=BLOCKED reason=needs stage 4');
+  emit('GATE-STAGE','6 kernel-rw-escape w=10 status=BLOCKED reason=needs stage 5');
+  var scored = (stage0==='PASS'?25:0) + (P.jit==='CONFIRMED'?10:0);
+  emit('GATE-TOTAL',scored+'/100 measured=2/7 (stages 0 and 1; 2-6 BLOCKED or UNMEASURED)');
+  emit('GATE-NOTE','a score below 100 is not a bug in the page: stages 2-6 need a live entry primitive, which is exactly what 14.40 does not have');
+}catch(e){emit('E-ERR',e.name+':'+e.message);}
+emit('DONE','p835-complete');
+})();
+</script>
+</body></html>

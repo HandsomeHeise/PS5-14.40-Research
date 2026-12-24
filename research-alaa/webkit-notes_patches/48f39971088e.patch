@@ -1,0 +1,299 @@
+From 48f39971088e801220a4023ed3ddf0504ad600bf Mon Sep 17 00:00:00 2001
+From: Ronan Turner <ronan_turner@apple.com>
+Date: Sat, 7 Nov 2026 05:51:30 -0800
+Subject: [PATCH] Enhanced Security has incorrect precedence over Lockdown Mode
+ https://bugs.webkit.org/show_bug.cgi?id=323214 rdar://183074961
+
+Reviewed by Chris Dumez and Abrar Rahman Protyasha.
+
+When deciding which WebContent process variant to use the decision
+ultimately ends up in ProcessLauncherCocoa.mm. This contains two
+independent fields - useCaptivePortal and useEnhancedSecurity. These are
+independent and based upon certain criteria, we can end up setting both
+of these to true.
+
+Prior to this change we incorrectly handle this case and would opt to
+use an Enhanced Security WebContent process instead of a Lockdown Mode
+process, thus obtaining a less restrictive WebContent when, e.g., system
+policy may have dictated to use Lockdown Mode. Now, we correctly check
+for Lockdown Mode first and then Enhanced Security after.
+
+We also need to ensure that suitable precedence is adhered to when API
+usage of setSecurityRestrictionMode occurs. When either None or
+MaximizeCompatibility are chosen, we should not explicitly set Lockdown
+Mode to false, otherwise this will prevent the system Lockdown Mode
+settings from being applied.
+
+Additional tests are added that ensure this correct precedence, with a
+new suites of tests, EnhancedSecurityPrecedence, that ensure good
+coverage of the various configurations available.
+
+Test: Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurity.mm
+
+* Source/WebKit/UIProcess/API/Cocoa/WKWebViewTesting.mm:
+(-[WKWebView _webContentProcessVariantForFrame:]):
+* Source/WebKit/UIProcess/API/Cocoa/WKWebpagePreferences.mm:
+(-[WKWebpagePreferences setSecurityRestrictionMode:]):
+* Source/WebKit/UIProcess/Launcher/cocoa/ProcessLauncherCocoa.mm:
+(WebKit::serviceNameAndIdentifier):
+* Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurity.mm:
+(TestWebKitAPI::TEST(EnhancedSecurity, SystemLockdownModeWithSecurityRestrictionModeNone)):
+(TestWebKitAPI::TEST(EnhancedSecurity, SystemLockdownModeWithMaximizeCompatibilitySet)):
+(TestWebKitAPI::loadSimplePageWithConfiguration):
+(TestWebKitAPI::processVariant):
+(TestWebKitAPI::TEST(EnhancedSecurityPrecedence, TestingHookEnablesSystemLockdownMode)):
+(TestWebKitAPI::TEST(EnhancedSecurityPrecedence, MaximizeCompatibilityReadsBackAsLockdownUnderSystemLockdownMode)):
+(TestWebKitAPI::TEST(EnhancedSecurityPrecedence, NoneReadsBackAsLockdownUnderSystemLockdownMode)):
+(TestWebKitAPI::TEST(EnhancedSecurityPrecedence, SystemLockdownModeWithNoRequest)):
+(TestWebKitAPI::TEST(EnhancedSecurityPrecedence, SystemLockdownModeWithLockdownOptOutFallsBackToEnhancedSecurity)):
+(TestWebKitAPI::TEST(EnhancedSecurityPrecedence, SystemLockdownModeWithLockdownOptOutAndRequestedNone)):
+(TestWebKitAPI::TEST(EnhancedSecurityPrecedence, SystemLockdownModeBeatsRequestedMaximizeCompatibility)):
+(TestWebKitAPI::TEST(EnhancedSecurityPrecedence, SystemLockdownModeBeatsRequestedNone)):
+(TestWebKitAPI::TEST(EnhancedSecurityPrecedence, SystemLockdownModeWithRequestedLockdown)):
+(TestWebKitAPI::TEST(EnhancedSecurityPrecedence, SystemLockdownModeBeatsForcedEnhancedSecurity)):
+(TestWebKitAPI::TEST(EnhancedSecurityPrecedence, RequestedMaximizeCompatibilityWithoutSystemLockdownMode)):
+(TestWebKitAPI::TEST(EnhancedSecurityPrecedence, RequestedNoneWithoutSystemLockdownMode)):
+(TestWebKitAPI::TEST(EnhancedSecurityPrecedence, RequestedLockdownWithoutSystemLockdownMode)):
+
+Originally-landed-as: 316606.643@safari-7625-branch (a8b5a5909b56). rdar://191052566
+Canonical link: https://commits.webkit.org/326039@main
+---
+ .../UIProcess/API/Cocoa/WKWebViewTesting.mm   |   4 +-
+ .../API/Cocoa/WKWebpagePreferences.mm         |   3 +-
+ .../Launcher/cocoa/ProcessLauncherCocoa.mm    |   6 +-
+ .../WebKit/WKWebView/EnhancedSecurity.mm      | 156 ++++++++++++++++++
+ 4 files changed, 162 insertions(+), 7 deletions(-)
+
+diff --git a/Source/WebKit/UIProcess/API/Cocoa/WKWebViewTesting.mm b/Source/WebKit/UIProcess/API/Cocoa/WKWebViewTesting.mm
+index e1d8ae5ca6688..c1e2ecaf090ca 100644
+--- a/Source/WebKit/UIProcess/API/Cocoa/WKWebViewTesting.mm
++++ b/Source/WebKit/UIProcess/API/Cocoa/WKWebViewTesting.mm
+@@ -1662,8 +1662,8 @@ - (NSString *)_webContentProcessVariantForFrame:(_WKFrameHandle *)frameHandle
+     Ref connection = process->connection();
+ 
+ #if HAVE(LIBPROC)
+-    // This approach should work on macOS outside of Apple Internal builds.
+-    if (auto pid = connection->remoteProcessID()) {
++    // The connection's peer pid is unavailable for ExtensionKit processes.
++    if (auto pid = process->processID()) {
+         char path[PROC_PIDPATHINFO_MAXSIZE] = "\0";
+         int length = proc_pidpath(pid, path, sizeof(path));
+         if (length > 0) {
+diff --git a/Source/WebKit/UIProcess/API/Cocoa/WKWebpagePreferences.mm b/Source/WebKit/UIProcess/API/Cocoa/WKWebpagePreferences.mm
+index 0ea4e09ecc3ad..d11d70115635f 100644
+--- a/Source/WebKit/UIProcess/API/Cocoa/WKWebpagePreferences.mm
++++ b/Source/WebKit/UIProcess/API/Cocoa/WKWebpagePreferences.mm
+@@ -887,13 +887,12 @@ - (void)setSecurityRestrictionMode:(WKSecurityRestrictionMode)mode
+         return;
+ 
+     switch (mode) {
++    // Leaving lockdownModeEnabled unset lets it fall through to lockdownModeEnabledBySystem().
+     case WKSecurityRestrictionModeNone:
+         _websitePolicies->setIsEnhancedSecurityEnabled(false);
+-        _websitePolicies->setLockdownModeEnabled(false);
+         break;
+     case WKSecurityRestrictionModeMaximizeCompatibility:
+         _websitePolicies->setIsEnhancedSecurityEnabled(true);
+-        _websitePolicies->setLockdownModeEnabled(false);
+         break;
+     case WKSecurityRestrictionModeLockdown:
+         _websitePolicies->setIsEnhancedSecurityEnabled(false);
+diff --git a/Source/WebKit/UIProcess/Launcher/cocoa/ProcessLauncherCocoa.mm b/Source/WebKit/UIProcess/Launcher/cocoa/ProcessLauncherCocoa.mm
+index 67f777c5b5ca1..3a807a898d027 100644
+--- a/Source/WebKit/UIProcess/Launcher/cocoa/ProcessLauncherCocoa.mm
++++ b/Source/WebKit/UIProcess/Launcher/cocoa/ProcessLauncherCocoa.mm
+@@ -82,10 +82,10 @@
+             if (!useCaptivePortal && !useEnhancedSecurity)
+                 return { "com.apple.WebKit.WebContent"_s, @"com.apple.WebKit.WebContent" };
+ 
+-            if (useEnhancedSecurity)
+-                return { "com.apple.WebKit.WebContent"_s, @"com.apple.WebKit.WebContent.EnhancedSecurity" };
++            if (useCaptivePortal)
++                return { "com.apple.WebKit.WebContent"_s, @"com.apple.WebKit.WebContent.CaptivePortal" };
+ 
+-            return { "com.apple.WebKit.WebContent"_s, @"com.apple.WebKit.WebContent.CaptivePortal" };
++            return { "com.apple.WebKit.WebContent"_s, @"com.apple.WebKit.WebContent.EnhancedSecurity" };
+         }
+         NSString *webContentAppex = nil;
+ 
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurity.mm b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurity.mm
+index e1f9a4954b724..d8d3bceace34a 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurity.mm
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurity.mm
+@@ -1148,6 +1148,30 @@ static void enableEnhancedSecurityTestFeature(WKWebViewConfiguration *configurat
+     [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
+ }
+ 
++static const char* processVariant(WKWebView *webView)
++{
++    EXPECT_NE([webView _webProcessIdentifier], 0);
++    return [webView _webContentProcessVariantForFrame:nil].UTF8String;
++}
++
++TEST(EnhancedSecurityPrecedence, TestingHookEnablesSystemLockdownMode)
++{
++    [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
++    EXPECT_TRUE([WKProcessPool _lockdownModeEnabledGloballyForTesting]);
++    [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
++}
++
++TEST(EnhancedSecurityPrecedence, MaximizeCompatibilityReadsBackAsLockdownUnderSystemLockdownMode)
++{
++    [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
++
++    RetainPtr preferences = adoptNS([WKWebpagePreferences new]);
++    preferences.get().securityRestrictionMode = WKSecurityRestrictionModeMaximizeCompatibility;
++    EXPECT_EQ(WKSecurityRestrictionModeLockdown, preferences.get().securityRestrictionMode);
++
++    [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
++}
++
+ TEST(EnhancedSecurity, ForceDisabledOverridesPlatformDefault)
+ {
+     RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+@@ -1261,6 +1285,17 @@ static void enableEnhancedSecurityTestFeature(WKWebViewConfiguration *configurat
+     [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
+ }
+ 
++TEST(EnhancedSecurityPrecedence, NoneReadsBackAsLockdownUnderSystemLockdownMode)
++{
++    [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
++
++    RetainPtr preferences = adoptNS([WKWebpagePreferences new]);
++    preferences.get().securityRestrictionMode = WKSecurityRestrictionModeNone;
++    EXPECT_EQ(WKSecurityRestrictionModeLockdown, preferences.get().securityRestrictionMode);
++
++    [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
++}
++
+ TEST(EnhancedSecurity, ForceDisabledOverridesSystemAppsDefault)
+ {
+     RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+@@ -1326,6 +1361,127 @@ static void enableEnhancedSecurityTestFeature(WKWebViewConfiguration *configurat
+     [[webViewConfiguration processPool] _clearHasEnhancedSecurityDefaultOptOutEntitlementForTesting];
+ }
+ 
++TEST(EnhancedSecurityPrecedence, SystemLockdownModeWithNoRequest)
++{
++    [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
++
++    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
++    RetainPtr webView = loadSimplePageForPlatformDefaultTest(configuration.get());
++    EXPECT_FALSE(isJITEnabled(webView.get()));
++    EXPECT_STREQ("lockdown", processVariant(webView.get()));
++
++    [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
++}
++
++TEST(EnhancedSecurityPrecedence, SystemLockdownModeWithLockdownOptOutFallsBackToEnhancedSecurity)
++{
++    [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
++
++    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
++    configuration.get().defaultWebpagePreferences.lockdownModeEnabled = NO;
++    RetainPtr webView = loadSimplePageForPlatformDefaultTest(configuration.get());
++    EXPECT_TRUE(isEnhancedSecurityEnabled(webView.get()));
++    EXPECT_STREQ("security", processVariant(webView.get()));
++
++    [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
++}
++
++TEST(EnhancedSecurityPrecedence, SystemLockdownModeWithLockdownOptOutAndRequestedNone)
++{
++    [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
++
++    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
++    configuration.get().defaultWebpagePreferences.securityRestrictionMode = WKSecurityRestrictionModeNone;
++    configuration.get().defaultWebpagePreferences.lockdownModeEnabled = NO;
++    RetainPtr webView = loadSimplePageForPlatformDefaultTest(configuration.get());
++    EXPECT_TRUE(isEnhancedSecurityEnabled(webView.get()));
++    EXPECT_STREQ("security", processVariant(webView.get()));
++
++    [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
++}
++
++TEST(EnhancedSecurityPrecedence, SystemLockdownModeBeatsRequestedMaximizeCompatibility)
++{
++    [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
++
++    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
++    configuration.get().defaultWebpagePreferences.securityRestrictionMode = WKSecurityRestrictionModeMaximizeCompatibility;
++    RetainPtr webView = loadSimplePageForPlatformDefaultTest(configuration.get());
++    EXPECT_FALSE(isEnhancedSecurityEnabled(webView.get()));
++    EXPECT_STREQ("lockdown", processVariant(webView.get()));
++
++    [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
++}
++
++TEST(EnhancedSecurityPrecedence, SystemLockdownModeBeatsRequestedNone)
++{
++    [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
++
++    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
++    configuration.get().defaultWebpagePreferences.securityRestrictionMode = WKSecurityRestrictionModeNone;
++    RetainPtr webView = loadSimplePageForPlatformDefaultTest(configuration.get());
++    EXPECT_STREQ("lockdown", processVariant(webView.get()));
++
++    [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
++}
++
++TEST(EnhancedSecurityPrecedence, SystemLockdownModeWithRequestedLockdown)
++{
++    [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
++
++    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
++    configuration.get().defaultWebpagePreferences.securityRestrictionMode = WKSecurityRestrictionModeLockdown;
++    RetainPtr webView = loadSimplePageForPlatformDefaultTest(configuration.get());
++    EXPECT_STREQ("lockdown", processVariant(webView.get()));
++
++    [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
++}
++
++TEST(EnhancedSecurityPrecedence, SystemLockdownModeBeatsForcedEnhancedSecurity)
++{
++    [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
++
++    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
++    for (_WKFeature *feature in [WKPreferences _features]) {
++        if ([feature.key isEqualToString:@"ForceEnhancedSecurity"])
++            [configuration.get().preferences _setEnabled:YES forFeature:feature];
++    }
++
++    RetainPtr webView = loadSimplePageForPlatformDefaultTest(configuration.get());
++    EXPECT_STREQ("lockdown", processVariant(webView.get()));
++
++    [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
++}
++
++TEST(EnhancedSecurityPrecedence, RequestedMaximizeCompatibilityWithoutSystemLockdownMode)
++{
++    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
++    configuration.get().defaultWebpagePreferences.securityRestrictionMode = WKSecurityRestrictionModeMaximizeCompatibility;
++    RetainPtr webView = loadSimplePageForPlatformDefaultTest(configuration.get());
++    EXPECT_TRUE(isEnhancedSecurityEnabled(webView.get()));
++    EXPECT_FALSE(isJITEnabled(webView.get()));
++    EXPECT_STREQ("security", processVariant(webView.get()));
++}
++
++TEST(EnhancedSecurityPrecedence, RequestedNoneWithoutSystemLockdownMode)
++{
++    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
++    configuration.get().defaultWebpagePreferences.securityRestrictionMode = WKSecurityRestrictionModeNone;
++    RetainPtr webView = loadSimplePageForPlatformDefaultTest(configuration.get());
++    EXPECT_FALSE(isEnhancedSecurityEnabled(webView.get()));
++    EXPECT_TRUE(isJITEnabled(webView.get()));
++    EXPECT_STREQ("standard", processVariant(webView.get()));
++}
++
++TEST(EnhancedSecurityPrecedence, RequestedLockdownWithoutSystemLockdownMode)
++{
++    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
++    configuration.get().defaultWebpagePreferences.securityRestrictionMode = WKSecurityRestrictionModeLockdown;
++    RetainPtr webView = loadSimplePageForPlatformDefaultTest(configuration.get());
++    EXPECT_FALSE(isJITEnabled(webView.get()));
++    EXPECT_STREQ("lockdown", processVariant(webView.get()));
++}
++
+ #endif
+ 
+ } // namespace TestWebKitAPI

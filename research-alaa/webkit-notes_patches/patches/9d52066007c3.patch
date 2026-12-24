@@ -1,0 +1,1645 @@
+From 9d52066007c337cc34fce33f8b4e70d409488e53 Mon Sep 17 00:00:00 2001
+From: Antti Koivisto <antti@apple.com>
+Date: Fri, 30 Oct 2026 08:03:56 -0700
+Subject: [PATCH] [layout box merge] Text renderers should own their style
+ https://bugs.webkit.org/show_bug.cgi?id=329404 rdar://problem/191288170
+
+Reviewed by Alan Baradlay.
+
+RenderText::style() returned the parent's style, while BoxTreeUpdater built a separate anonymous style for the text
+box along with copies of the text content and its characteristics.
+
+This patch makes RenderText::style() return the InlineTextBox style. Its inherited properties come from the parent and
+the rest have their initial values. BoxTreeUpdater updates the box's text content and the flags derived from it, such
+as whether simplified measuring can be used, when the RenderText content or style changes. In a live inline formatting
+context the content still changes only together with the inline items.
+
+RenderText shrinks from 208 to 192 bytes.
+
+Tests: fast/inline/text-combine-dynamic-change.html
+       fast/inline/text-measuring-after-white-space-and-first-line-change.html
+       fast/inline/text-security-font-change.html
+       fast/inline/text-style-on-attach.html
+
+text-measuring-after-white-space-and-first-line-change.html changes the inputs of simplified measuring after layout.
+text-security-font-change.html changes the font of secure text, once together with the content.
+text-combine-dynamic-change.html changes the content of combined text and turns combining on and off.
+text-style-on-attach.html attaches text under a parent that changes in the same update, moves text into an anonymous
+block and adds text under a first-line style.
+
+* LayoutTests/fast/inline/text-combine-dynamic-change-expected.html: Added.
+* LayoutTests/fast/inline/text-combine-dynamic-change.html: Added.
+* LayoutTests/fast/inline/text-measuring-after-white-space-and-first-line-change-expected.html: Added.
+* LayoutTests/fast/inline/text-measuring-after-white-space-and-first-line-change.html: Added.
+* LayoutTests/fast/inline/text-security-font-change-expected.html: Added.
+* LayoutTests/fast/inline/text-security-font-change.html: Added.
+* LayoutTests/fast/inline/text-style-on-attach-expected.html: Added.
+* LayoutTests/fast/inline/text-style-on-attach.html: Added.
+* Source/WebCore/accessibility/AccessibilityObject.cpp:
+(WebCore::styleForStyleRange):
+(WebCore::startOfStyleRange):
+(WebCore::endOfStyleRange):
+
+Text in the same parent stays in one style range, as when it used the parent style.
+
+* Source/WebCore/accessibility/AccessibilityRenderObject.cpp:
+(WebCore::AccessibilityRenderObject::hasSameStyle):
+
+Compare the parent style for text, it has the non-inherited properties.
+
+* Source/WebCore/accessibility/atspi/AccessibilityObjectComponentAtspi.cpp:
+(WebCore::AccessibilityObjectAtspi::opacity const):
+* Source/WebCore/accessibility/atspi/AccessibilityObjectTextAtspi.cpp:
+(WebCore::AccessibilityObjectAtspi::textAttributes const):
+
+Text reads the non-inherited properties from its parent.
+
+* Source/WebCore/layout/integration/LayoutIntegrationBoxTreeUpdater.cpp:
+(WebCore::LayoutIntegration::BoxTreeUpdater::tearDown):
+(WebCore::LayoutIntegration::BoxTreeUpdater::initializeLayoutBox):
+(WebCore::LayoutIntegration::BoxTreeUpdater::initializeInlineContent):
+(WebCore::LayoutIntegration::canUseSimplifiedMeasuring):
+(WebCore::LayoutIntegration::synthesizesGlyph):
+(WebCore::LayoutIntegration::BoxTreeUpdater::updateContent):
+(WebCore::LayoutIntegration::BoxTreeUpdater::updateSimplifiedMeasuring):
+
+The text content and the flags derived from it, computed from the RenderText instead of copied from it.
+
+(WebCore::LayoutIntegration::BoxTreeUpdater::updateStyle):
+(WebCore::LayoutIntegration::BoxTreeUpdater::insert):
+(WebCore::LayoutIntegration::BoxTreeUpdater::remove):
+
+Elements only. Text content that changed while the formatting context was live goes in once the inline items are
+gone.
+
+(WebCore::LayoutIntegration::updateContentCharacteristic): Deleted.
+* Source/WebCore/layout/integration/LayoutIntegrationBoxTreeUpdater.h:
+* Source/WebCore/layout/integration/inline/LayoutIntegrationLineLayout.cpp:
+(WebCore::LayoutIntegration::shouldInvalidateLineLayoutAfterChangeFor):
+
+Use the strong directionality the box has computed, unless the box content waits for the inline items to change.
+
+(WebCore::LayoutIntegration::LineLayout::updateStyle):
+(WebCore::LayoutIntegration::LineLayout::updateTextContent):
+
+The box still has the content the inline items were built from.
+
+* Source/WebCore/layout/integration/inline/LayoutIntegrationLineLayout.h:
+* Source/WebCore/layout/layouttree/LayoutBox.cpp:
+(WebCore::Layout::Box::clearFormattingContextData):
+
+The text content stays.
+
+(WebCore::Layout::Box::firstLineStyleForText const):
+
+Text uses the first-line style of its parent when the parent has one.
+
+(WebCore::Layout::Box::updateStyle): Deleted.
+* Source/WebCore/layout/layouttree/LayoutBox.h:
+(WebCore::Layout::Box::setMayHaveFirstLineStyle):
+
+Text only. Lets firstLineStyle() skip the parent when it can't have a first-line style, which is the common case.
+
+* Source/WebCore/layout/layouttree/LayoutInlineTextBox.h:
+(WebCore::Layout::InlineTextBox::setCanUseSimplifiedContentMeasuring):
+(WebCore::Layout::InlineTextBox::setContent):
+(WebCore::Layout::InlineTextBox::setContentCharacteristic): Deleted.
+* Source/WebCore/page/InteractionRegion.cpp:
+(WebCore::interactionRegionForRenderedRegion):
+
+Text reads the decorations and the other non-inherited properties from its parent.
+
+* Source/WebCore/rendering/CaretRectComputation.cpp:
+(WebCore::computeCaretRectForText):
+* Source/WebCore/rendering/RenderButton.cpp:
+(WebCore::RenderButton::setInnerRenderer):
+* Source/WebCore/rendering/RenderCombineText.cpp:
+(WebCore::RenderCombineText::styleDidChange):
+(WebCore::RenderCombineText::combineTextIfNeeded):
+
+Clear the combined state before restoring the text, so the box content follows it.
+
+* Source/WebCore/rendering/RenderElement.cpp:
+(WebCore::RenderElement::setStyle):
+(WebCore::RenderElement::attachRendererInternal):
+
+Text inherits from its new parent before styleDidChange, also on internal moves, and is notified after it.
+
+* Source/WebCore/rendering/RenderElement.h:
+(WebCore::RenderElement::mayHaveFirstLineStyle const):
+* Source/WebCore/rendering/RenderElementInlines.h:
+(WebCore::RenderObject::usedStyle const):
+(WebCore::RenderObject::firstLineUsedStyle const):
+
+Text has the used values of its own style, resolved for its parent.
+
+* Source/WebCore/rendering/RenderObjectInlines.h:
+(WebCore::RenderObject::firstLineStyle const):
+* Source/WebCore/rendering/RenderObjectStyle.h:
+(WebCore::RenderObject::style const):
+
+The box style, for text too.
+
+* Source/WebCore/rendering/RenderText.cpp:
+(WebCore::selectionRectForTextBox):
+(WebCore::RenderText::inheritStyleFromParent):
+(WebCore::RenderText::layoutBoxContentDidChange):
+(WebCore::RenderText::updateLayoutBoxContent):
+(WebCore::RenderText::styleDidChange):
+(WebCore::RenderText::setRenderedText):
+(WebCore::RenderText::initiateFontLoadingByAccessingGlyphDataAndComputeCanUseSimplifiedTextMeasuring): Deleted.
+
+BoxTreeUpdater::updateContent() computes the flags and accesses the same glyph data. styleDidChange() has BoxTreeUpdater
+recompute simplified measuring when the font or white-space collapsing changes, and inheritStyleFromParent() when the
+text may have a first-line style, which also covers moves to another parent.
+
+* Source/WebCore/rendering/RenderText.h:
+(WebCore::RenderText::canUseSimplifiedTextMeasuring const):
+(WebCore::RenderText::layoutBoxContentNeedsUpdate const):
+(WebCore::RenderText::updateLayoutBoxContentIfNeeded):
+(WebCore::RenderText::setCanUseSimplifiedTextMeasuring): Deleted.
+(WebCore::RenderText::setHasPositionDependentContentWidth): Deleted.
+(WebCore::RenderText::hasPositionDependentContentWidth const): Deleted.
+(WebCore::RenderText::setHasStrongDirectionalityContent): Deleted.
+(WebCore::RenderText::hasStrongDirectionalityContent const): Deleted.
+(WebCore::RenderText::style const): Deleted.
+(WebCore::RenderText::firstLineStyle const): Deleted.
+
+Both come from the box.
+
+* Source/WebCore/rendering/TextBoxPainter.cpp:
+(WebCore::TextBoxPainter::paintForegroundAndDecorations):
+(WebCore::TextBoxPainter::selectionRectForRange const):
+(WebCore::TextBoxPainter::paintForeground):
+(WebCore::calculateDocumentMarkerBounds):
+
+The box knows whether the text was measured with simplified measuring.
+
+* Source/WebCore/rendering/style/UsedStyle.h:
+
+RenderObject builds the used style of text.
+
+* Source/WebCore/rendering/svg/RenderSVGInlineText.cpp:
+(WebCore::RenderSVGInlineText::setRenderedText):
+(WebCore::RenderSVGInlineText::updateScaledFont):
+* Source/WebCore/rendering/svg/RenderSVGInlineText.h:
+* Source/WebCore/rendering/svg/SVGTextBoxPainter.cpp:
+(WebCore::selectionRectForTextFragment):
+* Source/WebCore/rendering/svg/SVGTextLayoutAlgorithm.cpp:
+(WebCore::ensureTextMetrics):
+
+SVG measures with the scaled font and caches its own result.
+
+Canonical link: https://commits.webkit.org/325250@main
+---
+ .../text-combine-dynamic-change-expected.html |   7 +
+ .../inline/text-combine-dynamic-change.html   |  14 ++
+ ...-space-and-first-line-change-expected.html |   9 +
+ ...ter-white-space-and-first-line-change.html |  16 ++
+ .../text-security-font-change-expected.html   |   5 +
+ .../inline/text-security-font-change.html     |  14 ++
+ .../inline/text-style-on-attach-expected.html |   8 +
+ .../fast/inline/text-style-on-attach.html     |  19 ++
+ .../accessibility/AccessibilityObject.cpp     |  16 +-
+ .../AccessibilityRenderObject.cpp             |  10 +-
+ .../AccessibilityObjectComponentAtspi.cpp     |   7 +-
+ .../atspi/AccessibilityObjectTextAtspi.cpp    |   4 +-
+ .../LayoutIntegrationBoxTreeUpdater.cpp       | 227 +++++++-----------
+ .../LayoutIntegrationBoxTreeUpdater.h         |  12 +-
+ .../inline/LayoutIntegrationLineLayout.cpp    |  17 +-
+ .../inline/LayoutIntegrationLineLayout.h      |   4 +-
+ .../WebCore/layout/layouttree/LayoutBox.cpp   |  18 +-
+ Source/WebCore/layout/layouttree/LayoutBox.h  |  13 +-
+ .../layout/layouttree/LayoutInlineTextBox.h   |  10 +-
+ Source/WebCore/page/InteractionRegion.cpp     |   7 +-
+ .../rendering/CaretRectComputation.cpp        |   2 +-
+ Source/WebCore/rendering/RenderButton.cpp     |   4 -
+ .../WebCore/rendering/RenderCombineText.cpp   |   9 +-
+ Source/WebCore/rendering/RenderElement.cpp    |  17 +-
+ Source/WebCore/rendering/RenderElement.h      |  12 +
+ .../WebCore/rendering/RenderElementInlines.h  |   5 +-
+ .../WebCore/rendering/RenderObjectInlines.h   |   2 +-
+ Source/WebCore/rendering/RenderObjectStyle.h  |   4 +-
+ Source/WebCore/rendering/RenderText.cpp       | 107 ++++-----
+ Source/WebCore/rendering/RenderText.h         |  45 ++--
+ Source/WebCore/rendering/TextBoxPainter.cpp   |   8 +-
+ Source/WebCore/rendering/style/UsedStyle.h    |   3 +-
+ .../rendering/svg/RenderSVGInlineText.cpp     |   8 +-
+ .../rendering/svg/RenderSVGInlineText.h       |   5 +
+ .../rendering/svg/SVGTextBoxPainter.cpp       |   2 +-
+ .../rendering/svg/SVGTextLayoutAlgorithm.cpp  |   4 +-
+ 36 files changed, 380 insertions(+), 294 deletions(-)
+ create mode 100644 LayoutTests/fast/inline/text-combine-dynamic-change-expected.html
+ create mode 100644 LayoutTests/fast/inline/text-combine-dynamic-change.html
+ create mode 100644 LayoutTests/fast/inline/text-measuring-after-white-space-and-first-line-change-expected.html
+ create mode 100644 LayoutTests/fast/inline/text-measuring-after-white-space-and-first-line-change.html
+ create mode 100644 LayoutTests/fast/inline/text-security-font-change-expected.html
+ create mode 100644 LayoutTests/fast/inline/text-security-font-change.html
+ create mode 100644 LayoutTests/fast/inline/text-style-on-attach-expected.html
+ create mode 100644 LayoutTests/fast/inline/text-style-on-attach.html
+
+diff --git a/LayoutTests/fast/inline/text-combine-dynamic-change-expected.html b/LayoutTests/fast/inline/text-combine-dynamic-change-expected.html
+new file mode 100644
+index 0000000000000..6c3c6abd83725
+--- /dev/null
++++ b/LayoutTests/fast/inline/text-combine-dynamic-change-expected.html
+@@ -0,0 +1,7 @@
++<style>
++div { font: 20px Times; writing-mode: vertical-rl; height: 300px; margin: 10px; }
++.combine { text-combine-upright: all; }
++</style>
++<div>a<span class="combine">34</span>b</div>
++<div>a<span class="combine">12</span>b</div>
++<div>a<span>12</span>b</div>
+diff --git a/LayoutTests/fast/inline/text-combine-dynamic-change.html b/LayoutTests/fast/inline/text-combine-dynamic-change.html
+new file mode 100644
+index 0000000000000..e187bf7f8175b
+--- /dev/null
++++ b/LayoutTests/fast/inline/text-combine-dynamic-change.html
+@@ -0,0 +1,14 @@
++<style>
++div { font: 20px Times; writing-mode: vertical-rl; height: 300px; margin: 10px; }
++.combine { text-combine-upright: all; }
++</style>
++<!-- Combined text keeps its original content in the layout box. Content and combining change here after the text was laid out. -->
++<div>a<span id="content" class="combine">12</span>b</div>
++<div>a<span id="on">12</span>b</div>
++<div>a<span id="off" class="combine">12</span>b</div>
++<script>
++document.body.offsetHeight;
++document.getElementById("content").firstChild.data = "34";
++document.getElementById("on").classList.add("combine");
++document.getElementById("off").classList.remove("combine");
++</script>
+diff --git a/LayoutTests/fast/inline/text-measuring-after-white-space-and-first-line-change-expected.html b/LayoutTests/fast/inline/text-measuring-after-white-space-and-first-line-change-expected.html
+new file mode 100644
+index 0000000000000..0ae54cfdcc9a5
+--- /dev/null
++++ b/LayoutTests/fast/inline/text-measuring-after-white-space-and-first-line-change-expected.html
+@@ -0,0 +1,9 @@
++<style>
++div { font: 20px/30px Times; margin: 10px; width: 600px; }
++#firstLine::first-line, #addedFirstLine::first-line { font-size: 40px; }
++#firstLine::first-line { font-family: Ahem; }
++</style>
++<div id="whiteSpace" style="white-space: pre">tab	tab	tab
++newline</div>
++<div id="firstLine">first line text that wraps to more lines than one, first line text that wraps to more lines than one</div>
++<div id="addedFirstLine">first line text that wraps to more lines than one, first line text that wraps to more lines than one</div>
+diff --git a/LayoutTests/fast/inline/text-measuring-after-white-space-and-first-line-change.html b/LayoutTests/fast/inline/text-measuring-after-white-space-and-first-line-change.html
+new file mode 100644
+index 0000000000000..70931b793c92e
+--- /dev/null
++++ b/LayoutTests/fast/inline/text-measuring-after-white-space-and-first-line-change.html
+@@ -0,0 +1,16 @@
++<style>
++div { font: 20px/30px Times; margin: 10px; width: 600px; }
++#firstLine::first-line, #addedFirstLine.withFirstLine::first-line { font-size: 40px; }
++#firstLine.changed::first-line { font-family: Ahem; }
++</style>
++<!-- Text measuring depends on white-space collapsing and on the first-line font. They change here after the text was laid out. -->
++<div id="whiteSpace">tab	tab	tab
++newline</div>
++<div id="firstLine">first line text that wraps to more lines than one, first line text that wraps to more lines than one</div>
++<div id="addedFirstLine">first line text that wraps to more lines than one, first line text that wraps to more lines than one</div>
++<script>
++document.body.offsetHeight;
++document.getElementById("whiteSpace").style.whiteSpace = "pre";
++document.getElementById("firstLine").classList.add("changed");
++document.getElementById("addedFirstLine").classList.add("withFirstLine");
++</script>
+diff --git a/LayoutTests/fast/inline/text-security-font-change-expected.html b/LayoutTests/fast/inline/text-security-font-change-expected.html
+new file mode 100644
+index 0000000000000..0c128cff993f8
+--- /dev/null
++++ b/LayoutTests/fast/inline/text-security-font-change-expected.html
+@@ -0,0 +1,5 @@
++<style>
++div { font: 40px Ahem; margin: 10px; -webkit-text-security: disc; }
++</style>
++<div>password</div>
++<div>password1234</div>
+diff --git a/LayoutTests/fast/inline/text-security-font-change.html b/LayoutTests/fast/inline/text-security-font-change.html
+new file mode 100644
+index 0000000000000..7dcaf126fcd6e
+--- /dev/null
++++ b/LayoutTests/fast/inline/text-security-font-change.html
+@@ -0,0 +1,14 @@
++<style>
++div { font: 20px Times; margin: 10px; -webkit-text-security: disc; }
++.changed { font: 40px Ahem; }
++</style>
++<!-- The secure text discs are measured with the font. The font changes here after the text was laid out, once together with the content. -->
++<div id="font">password</div>
++<div id="fontAndContent">password</div>
++<script>
++document.body.offsetHeight;
++document.getElementById("font").classList.add("changed");
++let element = document.getElementById("fontAndContent");
++element.classList.add("changed");
++element.firstChild.appendData("1234");
++</script>
+diff --git a/LayoutTests/fast/inline/text-style-on-attach-expected.html b/LayoutTests/fast/inline/text-style-on-attach-expected.html
+new file mode 100644
+index 0000000000000..0740107606a5c
+--- /dev/null
++++ b/LayoutTests/fast/inline/text-style-on-attach-expected.html
+@@ -0,0 +1,8 @@
++<style>
++div { font: 20px Times; margin: 10px; width: 600px; }
++.big { font-size: 40px; }
++#firstLine::first-line { font-family: Ahem; }
++</style>
++<div class="big">old new</div>
++<div class="big">text that moves into an anonymous block<div>block</div></div>
++<div id="firstLine"><span>first line text</span></div>
+diff --git a/LayoutTests/fast/inline/text-style-on-attach.html b/LayoutTests/fast/inline/text-style-on-attach.html
+new file mode 100644
+index 0000000000000..6f3cbbbf0471d
+--- /dev/null
++++ b/LayoutTests/fast/inline/text-style-on-attach.html
+@@ -0,0 +1,19 @@
++<style>
++div { font: 20px Times; margin: 10px; width: 600px; }
++.big { font-size: 40px; }
++#firstLine::first-line { font-family: Ahem; }
++</style>
++<!-- Text takes its style from its parent when it is attached, also when the parent changes in the same update and when the text moves into an anonymous block. -->
++<div id="sameUpdate">old</div>
++<div id="moved">text that moves into an anonymous block</div>
++<div id="firstLine"><span id="inlineBox">first</span></div>
++<script>
++document.body.offsetHeight;
++let sameUpdate = document.getElementById("sameUpdate");
++sameUpdate.classList.add("big");
++sameUpdate.appendChild(document.createTextNode(" new"));
++let moved = document.getElementById("moved");
++moved.classList.add("big");
++moved.appendChild(document.createElement("div")).textContent = "block";
++document.getElementById("inlineBox").appendChild(document.createTextNode(" line text"));
++</script>
+diff --git a/Source/WebCore/accessibility/AccessibilityObject.cpp b/Source/WebCore/accessibility/AccessibilityObject.cpp
+index d60ecc613a15d..d77c04f5fdca1 100644
+--- a/Source/WebCore/accessibility/AccessibilityObject.cpp
++++ b/Source/WebCore/accessibility/AccessibilityObject.cpp
+@@ -2013,11 +2013,19 @@ VisiblePositionRange AccessibilityObject::rightLineVisiblePositionRange(const Vi
+     return { startPosition, endPosition };
+ }
+ 
++// Text has the style of its parent here, so text in the same parent stays in one style range.
++static const Style::ComputedStyle& styleForStyleRange(const RenderObject& renderer)
++{
++    if (is<RenderText>(renderer) && renderer.parent())
++        return renderer.parent()->style();
++    return renderer.style();
++}
++
+ static VisiblePosition startOfStyleRange(const VisiblePosition& visiblePos)
+ {
+     CheckedPtr renderer = visiblePos.deepEquivalent().deprecatedNode()->renderer();
+     CheckedPtr startRenderer = renderer;
+-    CheckedPtr style = &renderer->style();
++    CheckedPtr style = &styleForStyleRange(*renderer);
+ 
+     // traverse backward by renderer to look for style change
+     for (CheckedPtr r = renderer->previousInPreOrder(); r; r = r->previousInPreOrder()) {
+@@ -2026,7 +2034,7 @@ static VisiblePosition startOfStyleRange(const VisiblePosition& visiblePos)
+             continue;
+ 
+         // stop at style change
+-        if (&r->style() != style.get())
++        if (&styleForStyleRange(*r) != style.get())
+             break;
+ 
+         // remember match
+@@ -2040,7 +2048,7 @@ static VisiblePosition endOfStyleRange(const VisiblePosition& visiblePos)
+ {
+     CheckedPtr renderer = visiblePos.deepEquivalent().deprecatedNode()->renderer();
+     CheckedPtr endRenderer = renderer;
+-    const CheckedRef style = renderer->style();
++    const CheckedRef style = styleForStyleRange(*renderer);
+ 
+     // traverse forward by renderer to look for style change
+     for (CheckedPtr r = renderer->nextInPreOrder(); r; r = r->nextInPreOrder()) {
+@@ -2049,7 +2057,7 @@ static VisiblePosition endOfStyleRange(const VisiblePosition& visiblePos)
+             continue;
+ 
+         // stop at style change
+-        if (&r->style() != style.ptr())
++        if (&styleForStyleRange(*r) != style.ptr())
+             break;
+ 
+         // remember match
+diff --git a/Source/WebCore/accessibility/AccessibilityRenderObject.cpp b/Source/WebCore/accessibility/AccessibilityRenderObject.cpp
+index 1fe78ac3bfd32..b5f619474d82d 100644
+--- a/Source/WebCore/accessibility/AccessibilityRenderObject.cpp
++++ b/Source/WebCore/accessibility/AccessibilityRenderObject.cpp
+@@ -3212,7 +3212,15 @@ bool AccessibilityRenderObject::hasSameStyle(AXCoreObject& object)
+     if (!m_renderer || !renderer)
+         return false;
+ 
+-    return m_renderer->style() == renderer->style();
++    // Non-inherited properties like the background color come from the parent of text.
++    auto styleForComparison = [](const RenderObject& renderer) -> const Style::ComputedStyle* {
++        if (is<RenderText>(renderer))
++            return renderer.parent() ? &renderer.parent()->style() : nullptr;
++        return &renderer.style();
++    };
++    CheckedPtr style = styleForComparison(*m_renderer);
++    CheckedPtr otherStyle = styleForComparison(*renderer);
++    return style && otherStyle && *style == *otherStyle;
+ }
+ 
+ bool AccessibilityRenderObject::hasUnderline() const
+diff --git a/Source/WebCore/accessibility/atspi/AccessibilityObjectComponentAtspi.cpp b/Source/WebCore/accessibility/atspi/AccessibilityObjectComponentAtspi.cpp
+index fc3448f582ffa..a04b631daa85b 100644
+--- a/Source/WebCore/accessibility/atspi/AccessibilityObjectComponentAtspi.cpp
++++ b/Source/WebCore/accessibility/atspi/AccessibilityObjectComponentAtspi.cpp
+@@ -160,8 +160,11 @@ float AccessibilityObjectAtspi::opacity() const
+     if (!m_coreObject)
+         return 1;
+ 
+-    if (auto* renderer = m_coreObject->renderer())
+-        return Style::evaluate<float>(renderer->style().opacity());
++    if (auto* renderer = m_coreObject->renderer()) {
++        // Opacity isn't inherited. Text reads it from its parent.
++        auto& style = is<RenderText>(*renderer) && renderer->parent() ? renderer->parent()->style() : renderer->style();
++        return Style::evaluate<float>(style.opacity());
++    }
+ 
+     return 1;
+ }
+diff --git a/Source/WebCore/accessibility/atspi/AccessibilityObjectTextAtspi.cpp b/Source/WebCore/accessibility/atspi/AccessibilityObjectTextAtspi.cpp
+index 715951c09f8ac..6f0c89f578fbd 100644
+--- a/Source/WebCore/accessibility/atspi/AccessibilityObjectTextAtspi.cpp
++++ b/Source/WebCore/accessibility/atspi/AccessibilityObjectTextAtspi.cpp
+@@ -737,7 +737,9 @@ AccessibilityObjectAtspi::TextAttributes AccessibilityObjectAtspi::textAttribute
+ 
+     auto accessibilityTextAttributes = [this](AXCoreObject& axObject, const HashMap<String, String>& defaultAttributes) -> HashMap<String, String> {
+         HashMap<String, String> attributes;
+-        auto& style = axObject.renderer()->style();
++        // Non-inherited properties like the background color come from the parent of text.
++        CheckedRef renderer = *axObject.renderer();
++        auto& style = is<RenderText>(renderer) && renderer->parent() ? renderer->parent()->style() : renderer->style();
+ 
+         auto addAttributeIfNeeded = [&](const String& name, const String& value) {
+             if (defaultAttributes.isEmpty() || defaultAttributes.get(name) != value)
+diff --git a/Source/WebCore/layout/integration/LayoutIntegrationBoxTreeUpdater.cpp b/Source/WebCore/layout/integration/LayoutIntegrationBoxTreeUpdater.cpp
+index 84085aee747a7..e7e7133ba510f 100644
+--- a/Source/WebCore/layout/integration/LayoutIntegrationBoxTreeUpdater.cpp
++++ b/Source/WebCore/layout/integration/LayoutIntegrationBoxTreeUpdater.cpp
+@@ -29,7 +29,6 @@
+ #include "FormattingContextBoxIterator.h"
+ #include "InlineWalker.h"
+ #include "LayoutElementBox.h"
+-#include "LayoutInlineTextBox.h"
+ #include "RenderBlock.h"
+ #include "RenderBlockFlow.h"
+ #include "RenderBlockFlowInlines.h"
+@@ -49,6 +48,7 @@
+ #include "RenderSVGInline.h"
+ #include "RenderSlider.h"
+ #include "RenderTable.h"
++#include "RenderText.h"
+ #include "RenderTextControl.h"
+ #include "StyleComputedStyle+GettersInlines.h"
+ #include "StyleComputedStyle+InitialInlines.h"
+@@ -142,6 +142,9 @@ void BoxTreeUpdater::tearDown()
+         if (layoutBox->isIntegrationRoot())
+             continue;
+         const_cast<Layout::Box&>(layoutBox.get()).clearFormattingContextData();
++        // The inline items are gone, so content changes that waited for them can go in.
++        if (CheckedPtr textRenderer = dynamicDowncast<RenderText>(layoutBox->rendererForIntegration()))
++            textRenderer->updateLayoutBoxContentIfNeeded();
+     }
+ 
+     if (!isInLiveFormattingContext(m_rootRenderer))
+@@ -154,91 +157,28 @@ static Layout::ElementBox::IsListMarkerImage isListMarkerImage(const RenderListO
+     return listMarkerRenderer.isImage() ? Layout::ElementBox::IsListMarkerImage::Yes : Layout::ElementBox::IsListMarkerImage::No;
+ }
+ 
+-static bool synthesizesGlyph(const RenderText& textRenderer)
+-{
+-    if (is<RenderGlyph>(textRenderer))
+-        return true;
+-
+-    // The marker is this text's parent when it is an inline box, and its grandparent when a marker box holds the text in a content container of its own.
+-    for (CheckedPtr marker = textRenderer.parent(); marker; marker = marker->parent()) {
+-        if (marker->style().isListMarkerStyle())
+-            return listMarkerSynthesizesGlyph(marker->style(), protect(marker->document()));
+-        if (!marker->isAnonymous())
+-            return false;
+-    }
+-    return false;
+-}
+-
+-void BoxTreeUpdater::initializeLayoutBox(RenderObject& renderer)
++void BoxTreeUpdater::initializeLayoutBox(RenderElement& renderer)
+ {
+-    std::unique_ptr<Style::ComputedStyle> firstLineStyle = firstLineStyleFor(renderer);
+-
+-    if (auto* textRenderer = dynamicDowncast<RenderText>(renderer)) {
+-        auto style = Style::ComputedStyle::createAnonymousStyleWithDisplay(textRenderer->style(), Style::DisplayType::InlineFlow);
+-        auto isCombinedText = [&] {
+-            auto* combineTextRenderer = dynamicDowncast<RenderCombineText>(*textRenderer);
+-            return combineTextRenderer && combineTextRenderer->isCombined();
+-        }();
+-        auto text = style.textSecurity() == TextSecurity::None
+-            ? (isCombinedText ? textRenderer->originalText() : textRenderer->text())
+-            : RenderBlock::updateSecurityDiscCharacters(style, isCombinedText ? textRenderer->originalText() : String { textRenderer->text() });
+-
+-        auto canUseSimpleFontCodePath = textRenderer->canUseSimpleFontCodePath();
+-        auto canUseSimplifiedTextMeasuring = textRenderer->canUseSimplifiedTextMeasuring();
+-        if (!canUseSimplifiedTextMeasuring) {
+-            canUseSimplifiedTextMeasuring = canUseSimpleFontCodePath && Layout::TextUtil::canUseSimplifiedTextMeasuring(text, style.fontCascade(), style.collapseWhiteSpace(), firstLineStyle.get());
+-            textRenderer->setCanUseSimplifiedTextMeasuring(*canUseSimplifiedTextMeasuring);
+-        }
+-
+-        auto hasPositionDependentContentWidth = textRenderer->hasPositionDependentContentWidth();
+-        if (!hasPositionDependentContentWidth) {
+-            hasPositionDependentContentWidth = Layout::TextUtil::hasPositionDependentContentWidth(text);
+-            textRenderer->setHasPositionDependentContentWidth(*hasPositionDependentContentWidth);
+-        }
+-
+-        auto hasStrongDirectionalityContent = textRenderer->hasStrongDirectionalityContent();
+-        if (!hasStrongDirectionalityContent) {
+-            hasStrongDirectionalityContent = Layout::TextUtil::containsStrongDirectionalityText(text);
+-            textRenderer->setHasStrongDirectionalityContent(*hasStrongDirectionalityContent);
+-        }
+-
+-        auto contentCharacteristic = EnumSet<Layout::InlineTextBox::ContentCharacteristic> { };
+-        if (canUseSimpleFontCodePath)
+-            contentCharacteristic.add(Layout::InlineTextBox::ContentCharacteristic::CanUseSimpleFontCodepath);
+-        if (textRenderer->shouldUseSimpleGlyphOverflowCodePath())
+-            contentCharacteristic.add(Layout::InlineTextBox::ContentCharacteristic::ShouldUseSimpleGlyphOverflowCodePath);
+-        if (*canUseSimplifiedTextMeasuring)
+-            contentCharacteristic.add(Layout::InlineTextBox::ContentCharacteristic::CanUseSimplifiedContentMeasuring);
+-        if (*hasPositionDependentContentWidth)
+-            contentCharacteristic.add(Layout::InlineTextBox::ContentCharacteristic::HasPositionDependentContentWidth);
+-        if (*hasStrongDirectionalityContent)
+-            contentCharacteristic.add(Layout::InlineTextBox::ContentCharacteristic::HasStrongDirectionalityContent);
+-        if (synthesizesGlyph(*textRenderer))
+-            contentCharacteristic.add(Layout::InlineTextBox::ContentCharacteristic::HasSynthesizedGlyph);
+-
+-        CheckedRef inlineTextBox = textRenderer->layoutBox();
+-        inlineTextBox->setContent(text, contentCharacteristic);
+-        inlineTextBox->setIsCombined(isCombinedText);
+-        inlineTextBox->updateStyle(WTF::move(style), WTF::move(firstLineStyle));
+-        return;
+-    }
+-
+     // The element box shares the renderer's style.
+-    auto& renderElement = downcast<RenderElement>(renderer);
+-    CheckedRef elementBox = renderElement.layoutBox();
+-    elementBox->setElementAttributes(elementAttributes(renderElement));
+-    elementBox->setFirstLineStyle(WTF::move(firstLineStyle));
+-    if (CheckedPtr listMarkerRenderer = dynamicDowncast<RenderListOutsideMarker>(renderElement))
++    CheckedRef elementBox = renderer.layoutBox();
++    elementBox->setElementAttributes(elementAttributes(renderer));
++    elementBox->setFirstLineStyle(firstLineStyleFor(renderer));
++    if (CheckedPtr listMarkerRenderer = dynamicDowncast<RenderListOutsideMarker>(renderer))
+         elementBox->setIsListMarkerImage(isListMarkerImage(*listMarkerRenderer));
+ }
+ 
+ void BoxTreeUpdater::initializeInlineContent(const RenderElement& container)
+ {
+     for (auto walker = InlineWalker(container); !walker.atEnd(); walker.advance()) {
+-        CheckedRef childRenderer = *walker.current();
+-        if (Layout::isExcludedFromLayoutBoxNavigation(childRenderer) || childRenderer->layoutBox().isIntegrationRoot())
++        // Text keeps its box current itself.
++        CheckedPtr childRenderer = dynamicDowncast<RenderElement>(*walker.current());
++        if (!childRenderer) {
++            ASSERT(!downcast<RenderText>(*walker.current()).layoutBoxContentNeedsUpdate());
++            continue;
++        }
++        if (Layout::isExcludedFromLayoutBoxNavigation(*childRenderer) || childRenderer->layoutBox().isIntegrationRoot())
+             continue;
+-        initializeLayoutBox(childRenderer);
++        initializeLayoutBox(*childRenderer);
+     }
+ }
+ 
+@@ -251,90 +191,86 @@ void BoxTreeUpdater::initializeGridContent()
+     }
+ }
+ 
+-static void updateContentCharacteristic(const RenderText& rendererText, Layout::InlineTextBox& inlineTextBox)
+-{
+-    CheckedRef rendererStyle = rendererText.style();
+-    auto shouldUpdateContentCharacteristic = !rendererStyle->fontCascadeEqual(inlineTextBox.style());
+-    if (!shouldUpdateContentCharacteristic)
+-        return;
+ 
+-    auto contentCharacteristic = EnumSet<Layout::InlineTextBox::ContentCharacteristic> { };
+-    // These may only change when content changes.
+-    if (inlineTextBox.canUseSimpleFontCodePath())
+-        contentCharacteristic.add(Layout::InlineTextBox::ContentCharacteristic::CanUseSimpleFontCodepath);
+-    if (inlineTextBox.shouldUseSimpleGlyphOverflowCodePath())
+-        contentCharacteristic.add(Layout::InlineTextBox::ContentCharacteristic::ShouldUseSimpleGlyphOverflowCodePath);
+-    if (inlineTextBox.hasPositionDependentContentWidth())
+-        contentCharacteristic.add(Layout::InlineTextBox::ContentCharacteristic::HasPositionDependentContentWidth);
+-    if (inlineTextBox.hasStrongDirectionalityContent())
+-        contentCharacteristic.add(Layout::InlineTextBox::ContentCharacteristic::HasStrongDirectionalityContent);
+-    if (inlineTextBox.hasSynthesizedGlyph())
+-        contentCharacteristic.add(Layout::InlineTextBox::ContentCharacteristic::HasSynthesizedGlyph);
+-
+-    if (inlineTextBox.canUseSimpleFontCodePath() && Layout::TextUtil::canUseSimplifiedTextMeasuring(inlineTextBox.content(), rendererStyle->fontCascade(), rendererStyle->collapseWhiteSpace(), &rendererText.firstLineStyle()))
+-        contentCharacteristic.add(Layout::InlineTextBox::ContentCharacteristic::CanUseSimplifiedContentMeasuring);
+-
+-    inlineTextBox.setContentCharacteristic(contentCharacteristic);
++static bool canUseSimplifiedMeasuring(const RenderText& renderer, StringView content)
++{
++    CheckedRef style = renderer.style();
++    return Layout::TextUtil::canUseSimplifiedTextMeasuring(content, style->fontCascade(), style->collapseWhiteSpace(), &renderer.firstLineStyle());
+ }
+ 
+-void BoxTreeUpdater::updateStyle(const RenderObject& renderer)
++static bool synthesizesGlyph(const RenderText& textRenderer)
+ {
+-    if (auto* renderText = dynamicDowncast<RenderText>(renderer)) {
+-        CheckedRef inlineTextBox = const_cast<Layout::InlineTextBox&>(renderText->layoutBox());
+-        updateContentCharacteristic(*renderText, inlineTextBox);
+-        inlineTextBox->updateStyle(Style::ComputedStyle::createAnonymousStyleWithDisplay(renderText->style(), Style::DisplayType::InlineFlow), firstLineStyleFor(*renderText));
+-        return;
+-    }
++    if (is<RenderGlyph>(textRenderer))
++        return true;
+ 
+-    // The element box shares the renderer's style.
+-    CheckedRef elementBox = const_cast<Layout::ElementBox&>(downcast<RenderElement>(renderer).layoutBox());
+-    elementBox->setFirstLineStyle(firstLineStyleFor(renderer));
+-    if (auto* listMarkerRenderer = dynamicDowncast<RenderListOutsideMarker>(renderer))
+-        elementBox->setIsListMarkerImage(isListMarkerImage(*listMarkerRenderer));
++    // The marker is this text's parent when it is an inline box, and its grandparent when a marker box holds the text in a content container of its own.
++    for (CheckedPtr marker = textRenderer.parent(); marker; marker = marker->parent()) {
++        if (marker->style().isListMarkerStyle())
++            return listMarkerSynthesizesGlyph(marker->style(), protect(marker->document()));
++        if (!marker->isAnonymous())
++            return false;
++    }
++    return false;
+ }
+ 
+-void BoxTreeUpdater::updateContent(const RenderText& textRenderer)
++void BoxTreeUpdater::updateContent(RenderText& textRenderer)
+ {
+-    CheckedRef inlineTextBox = const_cast<Layout::InlineTextBox&>(textRenderer.layoutBox());
+-    CheckedRef style = inlineTextBox->style();
+-    auto isCombinedText = [&] {
+-        auto* combineTextRenderer = dynamicDowncast<RenderCombineText>(textRenderer);
+-        return combineTextRenderer && combineTextRenderer->isCombined();
++    ASSERT(textRenderer.parent());
++    auto isCombined = [&] {
++        auto* combineText = dynamicDowncast<RenderCombineText>(textRenderer);
++        return combineText && combineText->isCombined();
+     }();
+-    auto text = style->textSecurity() == TextSecurity::None ? (isCombinedText ? textRenderer.originalText() : String { textRenderer.text() }) : RenderBlock::updateSecurityDiscCharacters(style.get(), isCombinedText ? textRenderer.originalText() : String { textRenderer.text() });
+-    auto contentCharacteristic = EnumSet<Layout::InlineTextBox::ContentCharacteristic> { };
+-    if (textRenderer.canUseSimpleFontCodePath())
+-        contentCharacteristic.add(Layout::InlineTextBox::ContentCharacteristic::CanUseSimpleFontCodepath);
+-    if (textRenderer.canUseSimpleFontCodePath() && Layout::TextUtil::canUseSimplifiedTextMeasuring(text, style->fontCascade(), style->collapseWhiteSpace(), &inlineTextBox->firstLineStyle()))
+-        contentCharacteristic.add(Layout::InlineTextBox::ContentCharacteristic::CanUseSimplifiedContentMeasuring);
+-    if (textRenderer.shouldUseSimpleGlyphOverflowCodePath())
+-        contentCharacteristic.add(Layout::InlineTextBox::ContentCharacteristic::ShouldUseSimpleGlyphOverflowCodePath);
+-    auto hasPositionDependentContentWidth = textRenderer.hasPositionDependentContentWidth();
+-    if (!hasPositionDependentContentWidth) {
+-        hasPositionDependentContentWidth = Layout::TextUtil::hasPositionDependentContentWidth(text);
+-        const_cast<RenderText&>(textRenderer).setHasPositionDependentContentWidth(*hasPositionDependentContentWidth);
++    CheckedRef style = textRenderer.style();
++    auto content = isCombined ? textRenderer.originalText() : textRenderer.text();
++    if (style->textSecurity() != TextSecurity::None)
++        content = RenderBlock::updateSecurityDiscCharacters(style, WTF::move(content));
++
++    using ContentCharacteristic = Layout::InlineTextBox::ContentCharacteristic;
++    auto contentCharacteristics = EnumSet<ContentCharacteristic> { };
++    if (textRenderer.canUseSimpleFontCodePath()) {
++        contentCharacteristics.add(ContentCharacteristic::CanUseSimpleFontCodepath);
++        if (canUseSimplifiedMeasuring(textRenderer, content))
++            contentCharacteristics.add(ContentCharacteristic::CanUseSimplifiedContentMeasuring);
+     }
+-    if (*hasPositionDependentContentWidth)
+-        contentCharacteristic.add(Layout::InlineTextBox::ContentCharacteristic::HasPositionDependentContentWidth);
+-    auto hasStrongDirectionalityContent = textRenderer.hasStrongDirectionalityContent();
+-    if (!hasStrongDirectionalityContent) {
+-        hasStrongDirectionalityContent = Layout::TextUtil::containsStrongDirectionalityText(text);
+-        const_cast<RenderText&>(textRenderer).setHasStrongDirectionalityContent(*hasStrongDirectionalityContent);
+-    }
+-    if (*hasStrongDirectionalityContent)
+-        contentCharacteristic.add(Layout::InlineTextBox::ContentCharacteristic::HasStrongDirectionalityContent);
++    if (textRenderer.shouldUseSimpleGlyphOverflowCodePath())
++        contentCharacteristics.add(ContentCharacteristic::ShouldUseSimpleGlyphOverflowCodePath);
++    if (Layout::TextUtil::hasPositionDependentContentWidth(content))
++        contentCharacteristics.add(ContentCharacteristic::HasPositionDependentContentWidth);
++    if (Layout::TextUtil::containsStrongDirectionalityText(content))
++        contentCharacteristics.add(ContentCharacteristic::HasStrongDirectionalityContent);
+     if (synthesizesGlyph(textRenderer))
+-        contentCharacteristic.add(Layout::InlineTextBox::ContentCharacteristic::HasSynthesizedGlyph);
++        contentCharacteristics.add(ContentCharacteristic::HasSynthesizedGlyph);
+ 
+-    inlineTextBox->setContent(text, contentCharacteristic);
++    CheckedRef inlineTextBox = textRenderer.layoutBox();
++    inlineTextBox->setContent(WTF::move(content), contentCharacteristics);
++    inlineTextBox->setIsCombined(isCombined);
++}
++
++void BoxTreeUpdater::updateSimplifiedMeasuring(RenderText& textRenderer)
++{
++    CheckedRef inlineTextBox = textRenderer.layoutBox();
++    inlineTextBox->setCanUseSimplifiedContentMeasuring(inlineTextBox->canUseSimpleFontCodePath() && canUseSimplifiedMeasuring(textRenderer, inlineTextBox->content()));
++}
++
++void BoxTreeUpdater::updateStyle(const RenderElement& renderer)
++{
++    // The element box shares the renderer's style.
++    CheckedRef elementBox = const_cast<Layout::ElementBox&>(renderer.layoutBox());
++    elementBox->setFirstLineStyle(firstLineStyleFor(renderer));
++    if (auto* listMarkerRenderer = dynamicDowncast<RenderListOutsideMarker>(renderer))
++        elementBox->setIsListMarkerImage(isListMarkerImage(*listMarkerRenderer));
+ }
+ 
+ void BoxTreeUpdater::insert(RenderObject& child)
+ {
+-    initializeLayoutBox(child);
++    // Text keeps its box current itself.
++    CheckedPtr element = dynamicDowncast<RenderElement>(child);
++    if (!element)
++        return;
++    initializeLayoutBox(*element);
+     // An inserted inline box may come with content.
+-    if (CheckedPtr inlineBox = dynamicDowncast<RenderElement>(child); inlineBox && inlineBox->isInlineBox())
+-        initializeInlineContent(*inlineBox);
++    if (element->isInlineBox())
++        initializeInlineContent(*element);
+ }
+ 
+ void BoxTreeUpdater::remove(RenderObject& child)
+@@ -342,6 +278,9 @@ void BoxTreeUpdater::remove(RenderObject& child)
+     // Only text and line breaks are removed without invalidating the whole formatting context.
+     ASSERT(!is<RenderElement>(child) || !downcast<RenderElement>(child).firstChild());
+     child.layoutBox().clearFormattingContextData();
++    // The inline items are gone, so content changes that waited for them can go in.
++    if (CheckedPtr textRenderer = dynamicDowncast<RenderText>(child))
++        textRenderer->updateLayoutBoxContentIfNeeded();
+ }
+ 
+ #if ENABLE(TREE_DEBUGGING)
+diff --git a/Source/WebCore/layout/integration/LayoutIntegrationBoxTreeUpdater.h b/Source/WebCore/layout/integration/LayoutIntegrationBoxTreeUpdater.h
+index 5315f7405f6af..168e2ab01867e 100644
+--- a/Source/WebCore/layout/integration/LayoutIntegrationBoxTreeUpdater.h
++++ b/Source/WebCore/layout/integration/LayoutIntegrationBoxTreeUpdater.h
+@@ -47,11 +47,10 @@ class BoxTreeUpdater {
+ 
+     // Initializes the boxes of the formatting context content. The root box too, unless it is content of another live formatting context.
+     void build();
+-    // Clears what the formatting context stored on its boxes.
++    // Clears what the formatting context stored on its boxes. Text content that waited for the inline items goes in.
+     void tearDown();
+ 
+-    static void updateStyle(const RenderObject&);
+-    static void updateContent(const RenderText&);
++    static void updateStyle(const RenderElement&);
+ 
+     // Partial invalidation in an inline formatting context.
+     void insert(RenderObject& child);
+@@ -63,10 +62,15 @@ class BoxTreeUpdater {
+     // The same, or the renderer is such a root.
+     static bool isLaidOutByIntegration(const RenderObject&);
+ 
++    // The text content of the box and the flags derived from it.
++    static void updateContent(RenderText&);
++    // Simplified measuring also depends on the style.
++    static void updateSimplifiedMeasuring(RenderText&);
++
+ private:
+     Layout::ElementBox& rootLayoutBox();
+ 
+-    static void initializeLayoutBox(RenderObject&);
++    static void initializeLayoutBox(RenderElement&);
+     void initializeInlineContent(const RenderElement&);
+     void initializeGridContent();
+ 
+diff --git a/Source/WebCore/layout/integration/inline/LayoutIntegrationLineLayout.cpp b/Source/WebCore/layout/integration/inline/LayoutIntegrationLineLayout.cpp
+index bc8690a2493c4..aa7a56d93ce9f 100644
+--- a/Source/WebCore/layout/integration/inline/LayoutIntegrationLineLayout.cpp
++++ b/Source/WebCore/layout/integration/inline/LayoutIntegrationLineLayout.cpp
+@@ -120,12 +120,11 @@ static bool shouldInvalidateLineLayoutAfterChangeFor(const RenderBlockFlow& root
+         if (lineLayout.contentNeedsVisualReordering())
+             return true;
+         if (auto* textRenderer = dynamicDowncast<RenderText>(renderer)) {
+-            auto hasStrongDirectionalityContent = textRenderer->hasStrongDirectionalityContent();
+-            if (!hasStrongDirectionalityContent) {
+-                hasStrongDirectionalityContent = Layout::TextUtil::containsStrongDirectionalityText(textRenderer->text());
+-                const_cast<RenderText*>(textRenderer)->setHasStrongDirectionalityContent(*hasStrongDirectionalityContent);
+-            }
+-            return *hasStrongDirectionalityContent;
++            // After a content change in a live formatting context the box still has the content the inline items were
++            // built from.
++            if (textRenderer->layoutBoxContentNeedsUpdate())
++                return Layout::TextUtil::containsStrongDirectionalityText(textRenderer->text());
++            return textRenderer->layoutBox().hasStrongDirectionalityContent();
+         }
+         if (renderer.isInlineBox()) {
+             auto& style = renderer.style();
+@@ -355,7 +354,7 @@ void LineLayout::updateFormattingContextGeometries(LayoutUnit availableLogicalWi
+     m_boxGeometryUpdater.setFormattingContextContentGeometry(m_inlineContentConstraints->horizontal().logicalWidth, { });
+ }
+ 
+-void LineLayout::updateStyle(const RenderObject& renderer)
++void LineLayout::updateStyle(const RenderElement& renderer)
+ {
+     BoxTreeUpdater::updateStyle(renderer);
+ }
+@@ -1780,7 +1779,7 @@ void LineLayout::releaseContentRebuiltFromDamage()
+         m_inlineContent->releaseCaches();
+ }
+ 
+-bool LineLayout::updateTextContent(const RenderText& textRenderer, std::optional<size_t> offset, size_t oldLength)
++bool LineLayout::updateTextContent(RenderText& textRenderer, std::optional<size_t> offset, size_t oldLength)
+ {
+     if (flow().style().isSkippedRootOrSkippedContent())
+         return false;
+@@ -1792,7 +1791,7 @@ bool LineLayout::updateTextContent(const RenderText& textRenderer, std::optional
+         return false;
+     }
+ 
+-    BoxTreeUpdater::updateContent(textRenderer);
++    textRenderer.updateLayoutBoxContent();
+ 
+     if (flow().isRenderSVGText()) {
+         // SVG text is always fully laid out.
+diff --git a/Source/WebCore/layout/integration/inline/LayoutIntegrationLineLayout.h b/Source/WebCore/layout/integration/inline/LayoutIntegrationLineLayout.h
+index ae70ee8a9da6d..256b012a67d2e 100644
+--- a/Source/WebCore/layout/integration/inline/LayoutIntegrationLineLayout.h
++++ b/Source/WebCore/layout/integration/inline/LayoutIntegrationLineLayout.h
+@@ -81,12 +81,12 @@ class LineLayout final : public CanMakeCheckedPtr<LineLayout> {
+ 
+     std::optional<LayoutRect> updateOverflow();
+ 
+-    static void updateStyle(const RenderObject&);
++    static void updateStyle(const RenderElement&);
+ 
+     // Partial invalidation.
+     bool insertedIntoTree(RenderObject& child);
+     bool removedFromTree(RenderObject& child);
+-    bool updateTextContent(const RenderText&, std::optional<size_t> offset, size_t oldLength);
++    bool updateTextContent(RenderText&, std::optional<size_t> offset, size_t oldLength);
+     bool rootStyleWillChange(const RenderBlockFlow&, const Style::ComputedStyle& newStyle);
+     bool styleWillChange(const RenderElement&, const Style::ComputedStyle& newStyle, Style::Difference);
+     bool boxContentWillChange(const RenderBox&);
+diff --git a/Source/WebCore/layout/layouttree/LayoutBox.cpp b/Source/WebCore/layout/layouttree/LayoutBox.cpp
+index 8a53f019da8a0..ffd0e5af04aad 100644
+--- a/Source/WebCore/layout/layouttree/LayoutBox.cpp
++++ b/Source/WebCore/layout/layouttree/LayoutBox.cpp
+@@ -69,8 +69,7 @@ void Box::clearFormattingContextData()
+     if (auto* elementBox = dynamicDowncast<ElementBox>(*this)) {
+         elementBox->m_replacedData = nullptr;
+         elementBox->m_baselineForIntegration = { };
+-    } else if (auto* inlineTextBox = dynamicDowncast<InlineTextBox>(*this))
+-        inlineTextBox->m_content = { };
++    }
+ 
+     if (hasBoxRareData())
+         removeBoxRareData();
+@@ -81,12 +80,6 @@ void Box::clearFormattingContextData()
+     m_cachedGeometryForPrimaryLayoutState = nullptr;
+ }
+ 
+-void Box::updateStyle(Style::ComputedStyle&& newStyle, std::unique_ptr<Style::ComputedStyle>&& newFirstLineStyle)
+-{
+-    m_style = WTF::move(newStyle);
+-    setFirstLineStyle(WTF::move(newFirstLineStyle));
+-}
+-
+ void Box::setFirstLineStyle(std::unique_ptr<Style::ComputedStyle>&& newFirstLineStyle)
+ {
+     if (newFirstLineStyle)
+@@ -627,6 +620,15 @@ const ElementBox& containingBlock(const Box& layoutBox)
+     return layoutBox.parent();
+ }
+ 
++const Style::ComputedStyle& Box::firstLineStyleForText() const
++{
++    ASSERT(isInlineTextBox());
++    SUPPRESS_UNCHECKED_LOCAL auto* parent = RenderObject::fromLayoutBox(*this).parent();
++    ASSERT(parent);
++    auto& parentFirstLineStyle = parent->firstLineStyle();
++    return &parentFirstLineStyle == &parent->style() ? m_style : parentFirstLineStyle;
++}
++
+ UsedStyle Box::usedStyle() const
+ {
+     return rendererForIntegration()->usedStyle();
+diff --git a/Source/WebCore/layout/layouttree/LayoutBox.h b/Source/WebCore/layout/layouttree/LayoutBox.h
+index d5baa7e7d78ea..351df812bedca 100644
+--- a/Source/WebCore/layout/layouttree/LayoutBox.h
++++ b/Source/WebCore/layout/layouttree/LayoutBox.h
+@@ -191,16 +191,22 @@ class Box {
+     bool LEGACY_NODELETE isPaddingApplicable() const;
+     bool LEGACY_NODELETE isOverflowVisible() const;
+ 
+-    void updateStyle(Style::ComputedStyle&& newStyle, std::unique_ptr<Style::ComputedStyle>&& newFirstLineStyle);
+     void setFirstLineStyle(std::unique_ptr<Style::ComputedStyle>&&);
+     // Always inlined so that RenderElement::style() costs the same in debug builds.
+     ALWAYS_INLINE const Style::ComputedStyle& style() const LIFETIME_BOUND { return m_style; }
+-    const Style::ComputedStyle& LEGACY_NODELETE firstLineStyle() const LIFETIME_BOUND { return hasBoxRareData() && boxRareData().firstLineStyle ? *boxRareData().firstLineStyle : m_style; }
++    // Text uses the first-line style of its parent when the parent has one.
++    const Style::ComputedStyle& LEGACY_NODELETE firstLineStyle() const LIFETIME_BOUND
++    {
++        if (m_mayHaveFirstLineStyle) [[unlikely]]
++            return firstLineStyleForText();
++        return hasBoxRareData() && boxRareData().firstLineStyle ? *boxRareData().firstLineStyle : m_style;
++    }
+     WritingMode writingMode() const { return style().writingMode(); }
+ 
+     void setIsInlineIntegrationRoot(bool value) { m_isInlineIntegrationRoot = value; }
+     void setIsGridIntegrationRoot(bool value) { m_isGridIntegrationRoot = value; }
+     void setIsAnonymousTextIndentCandidateForIntegration(bool value) { m_isAnonymousTextIndentCandidateForIntegration = value; }
++    void setMayHaveFirstLineStyle(bool value) { m_mayHaveFirstLineStyle = value; }
+ 
+     const LayoutShape* LEGACY_NODELETE shape() const;
+     void setShape(RefPtr<const LayoutShape>);
+@@ -244,6 +250,7 @@ class Box {
+     bool hasBoxRareData() const { return m_hasRareData; }
+     void setHasRareData(bool hasRareData) { m_hasRareData = hasRareData; }
+     const BoxRareData& LEGACY_NODELETE boxRareData() const;
++    const Style::ComputedStyle& LEGACY_NODELETE firstLineStyleForText() const LIFETIME_BOUND;
+     Box::BoxRareData& boxRareData();
+     BoxRareData& ensureBoxRareData();
+     void removeBoxRareData();
+@@ -264,6 +271,8 @@ class Box {
+     bool m_isInlineIntegrationRoot : 1 { false };
+     bool m_isGridIntegrationRoot : 1 { false };
+     bool m_isAnonymousTextIndentCandidateForIntegration : 1 { false }; // Either first anonymous block box child or simple anonymous block container (e.g flex item).
++    // Text only. Set when the parent may have a first-line style. Use of first-line styles is rare.
++    bool m_mayHaveFirstLineStyle : 1 { false };
+ 
+     Style::ComputedStyle m_style;
+ 
+diff --git a/Source/WebCore/layout/layouttree/LayoutInlineTextBox.h b/Source/WebCore/layout/layouttree/LayoutInlineTextBox.h
+index 762355ae854d0..97775ca5f28d7 100644
+--- a/Source/WebCore/layout/layouttree/LayoutInlineTextBox.h
++++ b/Source/WebCore/layout/layouttree/LayoutInlineTextBox.h
+@@ -40,7 +40,8 @@ class InlineTextBox : public Box {
+         ShouldUseSimpleGlyphOverflowCodePath,
+         HasPositionDependentContentWidth,
+         HasStrongDirectionalityContent,
+-        HasSynthesizedGlyph // A list marker's disc, circle or square: the text is the character the counter style produced.
++        HasSynthesizedGlyph, // A list marker's disc, circle or square: the text is the character the counter style produced.
++        HighestEnumValue = HasSynthesizedGlyph
+     };
+     const String& content() const LIFETIME_BOUND { return m_content; }
+     bool isCombined() const { return m_isCombined; }
+@@ -52,8 +53,9 @@ class InlineTextBox : public Box {
+     bool hasStrongDirectionalityContent() const { return m_contentCharacteristicSet.contains(ContentCharacteristic::HasStrongDirectionalityContent); }
+     bool hasSynthesizedGlyph() const { return m_contentCharacteristicSet.contains(ContentCharacteristic::HasSynthesizedGlyph); }
+ 
++    // BoxTreeUpdater sets these from the renderer.
+     void setContent(String newContent, EnumSet<ContentCharacteristic>);
+-    void setContentCharacteristic(EnumSet<ContentCharacteristic> contentCharacteristicSet) { m_contentCharacteristicSet = contentCharacteristicSet; }
++    void setCanUseSimplifiedContentMeasuring(bool value) { m_contentCharacteristicSet.set(ContentCharacteristic::CanUseSimplifiedContentMeasuring, value); }
+     void setIsCombined(bool isCombined) { m_isCombined = isCombined; }
+ 
+ protected:
+@@ -61,8 +63,6 @@ class InlineTextBox : public Box {
+     ~InlineTextBox() = default;
+ 
+ private:
+-    friend class Box;
+-
+     String m_content;
+     bool m_isCombined { false };
+     EnumSet<ContentCharacteristic> m_contentCharacteristicSet;
+@@ -70,7 +70,7 @@ class InlineTextBox : public Box {
+ 
+ inline void InlineTextBox::setContent(String newContent, EnumSet<ContentCharacteristic> contentCharacteristicSet)
+ {
+-    m_content = newContent;
++    m_content = WTF::move(newContent);
+     m_contentCharacteristicSet = contentCharacteristicSet;
+ }
+ 
+diff --git a/Source/WebCore/page/InteractionRegion.cpp b/Source/WebCore/page/InteractionRegion.cpp
+index 0e82c933eff9b..33545de5e4022 100644
+--- a/Source/WebCore/page/InteractionRegion.cpp
++++ b/Source/WebCore/page/InteractionRegion.cpp
+@@ -511,6 +511,9 @@ std::optional<RenderedInteractionRegion> interactionRegionForRenderedRegion(cons
+     if (!regionRenderer.node())
+         return std::nullopt;
+ 
++    // The decorations and the other properties read below aren't inherited. Text reads them from its parent.
++    CheckedRef<const RenderObject> styleRenderer = regionRenderer.isRenderText() ? *regionRenderer.parent() : regionRenderer;
++
+     RefPtr originalElement = dynamicDowncast<Element>(regionRenderer.node());
+     if (originalElement && originalElement->isPseudoElement())
+         return std::nullopt;
+@@ -629,7 +632,7 @@ std::optional<RenderedInteractionRegion> interactionRegionForRenderedRegion(cons
+ 
+                 return cachedImageIsPhoto(protect(*renderImage->cachedImage()));
+             }();
+-        } else if (auto& backgroundLayers = regionRenderer.style().backgroundLayers(); Style::hasImageInAnyLayer(backgroundLayers)) {
++        } else if (auto& backgroundLayers = styleRenderer->style().backgroundLayers(); Style::hasImageInAnyLayer(backgroundLayers)) {
+             isPhoto = [&]() -> bool {
+                 RefPtr backgroundImage = backgroundLayers.usedFirst().image().tryStyleImage();
+                 if (!backgroundImage || !backgroundImage->cachedImage())
+@@ -678,7 +681,7 @@ std::optional<RenderedInteractionRegion> interactionRegionForRenderedRegion(cons
+     bool shapeIsInset = false;
+ 
+     CheckedPtr<const RenderBox> backgroundBox = isOriginalMatch ? siblingBackground.get() : nullptr;
+-    CheckedRef style = regionRenderer.style();
++    CheckedRef style = styleRenderer->style();
+     CheckedPtr<const RenderBox> regionRendererBox;
+ 
+     if (auto basicShapePath = style->clipPath().tryBasicShape(); !hasRotationOrShear && originalElement && basicShapePath) {
+diff --git a/Source/WebCore/rendering/CaretRectComputation.cpp b/Source/WebCore/rendering/CaretRectComputation.cpp
+index 60246d5a5bff0..e05cdff5c8534 100644
+--- a/Source/WebCore/rendering/CaretRectComputation.cpp
++++ b/Source/WebCore/rendering/CaretRectComputation.cpp
+@@ -209,7 +209,7 @@ static LayoutRect computeCaretRectForText(const InlineBoxAndOffset& boxAndOffset
+         LayoutRect selectionRect;
+         // Get logical x coordinate relative to text run.
+         auto textRun = textBox->textRun(InlineIterator::TextRunMode::Editing);
+-        textBox->fontCascade().adjustSelectionRectForText(textBox->renderer().canUseSimplifiedTextMeasuring().value_or(false), textRun, selectionRect, startOffset, endOffset);
++        textBox->fontCascade().adjustSelectionRectForText(textBox->renderer().canUseSimplifiedTextMeasuring(), textRun, selectionRect, startOffset, endOffset);
+         selectionRect.shiftXEdgeTo(selectionRect.maxX());
+ 
+         // Convert to box coordinates.
+diff --git a/Source/WebCore/rendering/RenderButton.cpp b/Source/WebCore/rendering/RenderButton.cpp
+index 5374355c83550..fa4e3980668b9 100644
+--- a/Source/WebCore/rendering/RenderButton.cpp
++++ b/Source/WebCore/rendering/RenderButton.cpp
+@@ -79,10 +79,6 @@ void RenderButton::setInnerRenderer(RenderBlock& innerRenderer)
+         if (auto* lineLayout = LayoutIntegration::LineLayout::containing(*m_inner))
+             lineLayout->styleWillChange(*m_inner, m_inner->style(), Style::DifferenceResult::Layout);
+         LayoutIntegration::LineLayout::updateStyle(*m_inner);
+-        for (auto& child : childrenOfType<RenderText>(*m_inner)) {
+-            if (LayoutIntegration::BoxTreeUpdater::isInLiveFormattingContext(child))
+-                LayoutIntegration::LineLayout::updateStyle(child);
+-        }
+     }
+ }
+ 
+diff --git a/Source/WebCore/rendering/RenderCombineText.cpp b/Source/WebCore/rendering/RenderCombineText.cpp
+index 76b62e0f82e17..7032fb1fb0f7a 100644
+--- a/Source/WebCore/rendering/RenderCombineText.cpp
++++ b/Source/WebCore/rendering/RenderCombineText.cpp
+@@ -62,8 +62,9 @@ void RenderCombineText::styleDidChange(Style::Difference diff, const Style::Comp
+ 
+     if (m_isCombined && selfNeedsLayout()) {
+         // Layouts cause the text to be recombined; therefore, only only un-combine when the style diff causes a layout.
+-        RenderText::setRenderedText(originalText()); // This RenderCombineText has been combined once. Restore the original text for the next combineText().
++        // The layout box content follows the combined state.
+         m_isCombined = false;
++        RenderText::setRenderedText(originalText()); // This RenderCombineText has been combined once. Restore the original text for the next combineText().
+     }
+ 
+     m_needsFontUpdate = true;
+@@ -108,10 +109,12 @@ void RenderCombineText::combineTextIfNeeded()
+         return;
+ 
+     // An ancestor element may trigger us to lay out again, even when we're already combined.
+-    if (m_isCombined)
++    // The layout box content follows the combined state.
++    if (m_isCombined) {
++        m_isCombined = false;
+         RenderText::setRenderedText(originalText());
++    }
+ 
+-    m_isCombined = false;
+     m_needsFontUpdate = false;
+ 
+     // text-combine-upright works only in vertical typographic mode.
+diff --git a/Source/WebCore/rendering/RenderElement.cpp b/Source/WebCore/rendering/RenderElement.cpp
+index 07a8687cabc3a..ac8362d3bc595 100644
+--- a/Source/WebCore/rendering/RenderElement.cpp
++++ b/Source/WebCore/rendering/RenderElement.cpp
+@@ -632,13 +632,22 @@ void RenderElement::setStyle(Style::ComputedStyle&& style, Style::DifferenceResu
+     auto oldStyle = mutableStyle().replace(WTF::move(style));
+     bool detachedFromParent = !parent();
+ 
++    // Text renderers inherit from their parent.
++    bool hasTextChildren = false;
++    for (CheckedRef child : childrenOfType<RenderText>(*this)) {
++        child->inheritStyleFromParent();
++        hasTextChildren = true;
++    }
++
+     adjustFragmentedFlowStateOnContainingBlockChangeIfNeeded(oldStyle, this->style());
+ 
+     styleDidChange(diff, &oldStyle);
+ 
+-    // Text renderers use their parent style. Notify them about the change.
+-    for (CheckedRef child : childrenOfType<RenderText>(*this))
+-        child->styleDidChange(diff, &oldStyle);
++    if (hasTextChildren) {
++        // The old style has the old inherited values of the text.
++        for (CheckedRef child : childrenOfType<RenderText>(*this))
++            child->styleDidChange(diff, &oldStyle);
++    }
+ 
+     // FIXME: |this| might be destroyed here. This can currently happen for a RenderTextFragment when
+     // its first-letter block gets an update in RenderTextFragment::styleDidChange. For RenderTextFragment(s),
+@@ -685,6 +694,8 @@ RenderObject* RenderElement::attachRendererInternal(RenderPtr<RenderObject> chil
+ {
+     document().incRenderTreeVersion();
+     child->setParent(this);
++    if (CheckedPtr textChild = dynamicDowncast<RenderText>(*child))
++        textChild->inheritStyleFromParent();
+ 
+     if (m_firstChild == beforeChild)
+         m_firstChild = child.get();
+diff --git a/Source/WebCore/rendering/RenderElement.h b/Source/WebCore/rendering/RenderElement.h
+index f8e195d97cbd7..b5e83b20957a8 100644
+--- a/Source/WebCore/rendering/RenderElement.h
++++ b/Source/WebCore/rendering/RenderElement.h
+@@ -108,6 +108,8 @@ class RenderElement : public RenderObject, private Layout::ElementBox {
+     inline UsedStyle firstLineUsedStyle() const LIFETIME_BOUND;
+     const Style::ComputedStyle* parentStyle() const LIFETIME_BOUND { return !RenderObject::m_parent ? nullptr : &RenderObject::m_parent->style(); }
+     const Style::ComputedStyle& LEGACY_NODELETE firstLineStyle() const LIFETIME_BOUND;
++    // False when firstLineStyle() is style().
++    inline bool mayHaveFirstLineStyle() const;
+ 
+     // FIXME: Style shouldn't be mutated.
+     Style::ComputedStyle& mutableStyle() LIFETIME_BOUND { return Layout::ElementBox::mutableStyle(); }
+@@ -578,6 +580,16 @@ inline RenderElement* RenderObject::parent() const
+     return m_parent.get();
+ }
+ 
++inline bool RenderElement::mayHaveFirstLineStyle() const
++{
++    // As firstLineStyle() finds it. Anonymous blocks use the parent's, if they are its first in-flow child.
++    if (isAnonymousBlock()) {
++        SUPPRESS_UNCHECKED_LOCAL auto* parentRenderer = parent();
++        return parentRenderer && parentRenderer->style().pseudoElementStyle({ PseudoElementType::FirstLine });
++    }
++    return style().pseudoElementStyle({ PseudoElementType::FirstLine });
++}
++
+ } // namespace WebCore
+ 
+ SPECIALIZE_TYPE_TRAITS_RENDER_OBJECT(RenderElement, isRenderElement())
+diff --git a/Source/WebCore/rendering/RenderElementInlines.h b/Source/WebCore/rendering/RenderElementInlines.h
+index 96b9799dfc5ca..8969a62a16f39 100644
+--- a/Source/WebCore/rendering/RenderElementInlines.h
++++ b/Source/WebCore/rendering/RenderElementInlines.h
+@@ -30,17 +30,18 @@
+ 
+ namespace WebCore {
+ 
++// Text has the used values of its own style, with its parent as the renderer they are resolved for.
+ inline UsedStyle RenderObject::usedStyle() const
+ {
+     if (isRenderText())
+-        return m_parent->usedStyle();
++        return UsedStyle { *m_parent, uncheckedDowncast<RenderText>(*this).style() };
+     return downcast<RenderElement>(*this).usedStyle();
+ }
+ 
+ inline UsedStyle RenderObject::firstLineUsedStyle() const
+ {
+     if (isRenderText())
+-        return m_parent->firstLineUsedStyle();
++        return UsedStyle { *m_parent, uncheckedDowncast<RenderText>(*this).firstLineStyle() };
+     return downcast<RenderElement>(*this).firstLineUsedStyle();
+ }
+ 
+diff --git a/Source/WebCore/rendering/RenderObjectInlines.h b/Source/WebCore/rendering/RenderObjectInlines.h
+index 41474b6270810..b955dd7fc0503 100644
+--- a/Source/WebCore/rendering/RenderObjectInlines.h
++++ b/Source/WebCore/rendering/RenderObjectInlines.h
+@@ -69,7 +69,7 @@ inline TreeScope& RenderObject::treeScopeForSVGReferences() const
+ inline CheckedRef<const Style::ComputedStyle> RenderObject::firstLineStyle() const
+ {
+     if (isRenderText())
+-        return parent()->firstLineStyle();
++        return layoutBox().firstLineStyle();
+     return downcast<RenderElement>(*this).firstLineStyle();
+ }
+ 
+diff --git a/Source/WebCore/rendering/RenderObjectStyle.h b/Source/WebCore/rendering/RenderObjectStyle.h
+index e7e4cf3653c83..f65bb4f771db9 100644
+--- a/Source/WebCore/rendering/RenderObjectStyle.h
++++ b/Source/WebCore/rendering/RenderObjectStyle.h
+@@ -34,9 +34,7 @@ inline WritingMode RenderObject::writingMode() const { return style().writingMod
+ 
+ inline const Style::ComputedStyle& RenderObject::style() const
+ {
+-    if (isRenderText())
+-        return m_parent->style();
+-    return downcast<RenderElement>(*this).style();
++    return layoutBox().style();
+ }
+ 
+ } // namespace WebCore
+diff --git a/Source/WebCore/rendering/RenderText.cpp b/Source/WebCore/rendering/RenderText.cpp
+index db1c2e5522d94..d8e6d71a35ed8 100644
+--- a/Source/WebCore/rendering/RenderText.cpp
++++ b/Source/WebCore/rendering/RenderText.cpp
+@@ -100,10 +100,7 @@ struct SameSizeAsRenderText : public RenderObject, private Layout::InlineTextBox
+     float candidateTextSize;
+     float widths[4];
+     String text;
+-    std::optional<bool> canUseSimplifiedTextMeasuring;
+-    std::optional<bool> hasPositionDependentContentWidth;
+-    std::optional<bool> m_hasStrongDirectionalityContent;
+-    uint32_t bitfields : 14;
++    uint32_t bitfields : 15;
+ };
+ 
+ static_assert(sizeof(RenderText) == sizeof(SameSizeAsRenderText), "RenderText should stay small");
+@@ -406,7 +403,7 @@ static LayoutRect selectionRectForTextBox(const InlineIterator::TextBox& textBox
+ 
+     auto textRun = textBox.textRun();
+     if (clampedStart || clampedEnd != textRun.length())
+-        textBox.fontCascade().adjustSelectionRectForText(textBox.renderer().canUseSimplifiedTextMeasuring().value_or(false), textRun, selectionRect, clampedStart, clampedEnd);
++        textBox.fontCascade().adjustSelectionRectForText(textBox.renderer().canUseSimplifiedTextMeasuring(), textRun, selectionRect, clampedStart, clampedEnd);
+ 
+     if (!textBox.writingMode().isLogicalLeftLineLeft())
+         selectionRect.setX(textBox.logicalWidth() - selectionRect.maxX());
+@@ -439,6 +436,7 @@ static FontCascade::CodePath computeFontCodePath(const String& text, bool contai
+ 
+ inline RenderText::RenderText(Type type, Node& node, const String& text)
+     : RenderObject(type, node, TypeFlag::IsText, { })
++    // The initial values of an anonymous inline box. The inherited ones come on attach, see inheritStyleFromParent().
+     , Layout::InlineTextBox(Style::ComputedStyle::create())
+     , m_text(text)
+     , m_containsOnlyASCII(text.impl()->containsOnlyASCII())
+@@ -488,47 +486,36 @@ bool RenderText::computeUseBackslashAsYenSymbol() const
+     return false;
+ }
+ 
+-void RenderText::initiateFontLoadingByAccessingGlyphDataAndComputeCanUseSimplifiedTextMeasuring(const String& textContent)
++void RenderText::inheritStyleFromParent()
+ {
+-    auto& style = this->style();
+-    auto& fontCascade = style.fontCascade();
+-    // See webkit.org/b/252668
+-    auto fontVariant = FontVariant::Auto;
+-    m_canUseSimplifiedTextMeasuring = canUseSimpleFontCodePath();
+-#if USE(FONT_VARIANT_VIA_FEATURES)
+-    auto fontVariantCaps = fontCascade.fontDescription().variantCaps();
+-    if (fontVariantCaps == FontVariantCaps::Small || fontVariantCaps == FontVariantCaps::AllSmall || fontVariantCaps ==  FontVariantCaps::Petite || fontVariantCaps == FontVariantCaps::AllPetite) {
+-        // This matches the behavior of ComplexTextController::collectComplexTextRuns(): that function doesn't perform font fallback
+-        // on the capitalized characters when small caps is enabled, so we shouldn't here either.
+-        fontVariant = FontVariant::Normal;
+-        m_canUseSimplifiedTextMeasuring = false;
+-    }
+-#endif
+-    auto whitespaceIsCollapsed = style.collapseWhiteSpace();
+-    Ref primaryFont = fontCascade.primaryFont();
+-    m_canUseSimplifiedTextMeasuring = *m_canUseSimplifiedTextMeasuring && !fontCascade.wordSpacing() && !fontCascade.letterSpacing() && (&firstLineStyle() == &style || &fontCascade == &firstLineStyle().fontCascade());
+-
+-    if (*m_canUseSimplifiedTextMeasuring) {
+-        // Additional check on the font codepath.
+-        auto run = TextRun { textContent };
+-        run.setCharacterScanForCodePath(false);
+-        m_canUseSimplifiedTextMeasuring = fontCascade.codePath(run) == FontCascade::CodePath::Simple;
+-    }
++    CheckedPtr parentRenderer = parent();
++    CheckedRef parentStyle = parentRenderer->style();
++    auto& style = mutableStyle();
++    style.inheritFrom(parentStyle);
++    style.inheritUnicodeBidiFrom(parentStyle);
++    auto mayHaveFirstLineStyle = parentRenderer->mayHaveFirstLineStyle();
++    setMayHaveFirstLineStyle(mayHaveFirstLineStyle);
++    // Measuring depends on the first-line font. It can change with the parent style or with a move to another parent,
++    // which doesn't send styleDidChange.
++    if (mayHaveFirstLineStyle)
++        LayoutIntegration::BoxTreeUpdater::updateSimplifiedMeasuring(*this);
++}
+ 
+-    m_hasPositionDependentContentWidth = false;
+-    m_hasStrongDirectionalityContent = false;
+-    auto mayHaveStrongDirectionalityContent = !textContent.is8Bit();
+-    // FIXME: Pre-warm glyph loading in FontCascade with the most common range.
+-    WTF::BitSet<256> hasSeen;
+-    for (char32_t character : StringView(textContent).codePoints()) {
+-        if (character < 256) {
+-            if (hasSeen.testAndSet(character))
+-                continue;
+-        }
+-        m_canUseSimplifiedTextMeasuring = *m_canUseSimplifiedTextMeasuring && fontCascade.canUseSimplifiedTextMeasuring(character, fontVariant, whitespaceIsCollapsed, primaryFont);
+-        m_hasPositionDependentContentWidth = *m_hasPositionDependentContentWidth || character == tabCharacter;
+-        m_hasStrongDirectionalityContent = *m_hasStrongDirectionalityContent || (mayHaveStrongDirectionalityContent && Layout::TextUtil::isStrongDirectionalityCharacter(character));
++void RenderText::layoutBoxContentDidChange()
++{
++    // Content in a live inline formatting context changes only together with its inline items. LineLayout::updateTextContent
++    // updates it, or the line layout goes away and its teardown does.
++    if (!parent() || LayoutIntegration::BoxTreeUpdater::isInLiveFormattingContext(*this)) {
++        m_layoutBoxContentNeedsUpdate = true;
++        return;
+     }
++    updateLayoutBoxContent();
++}
++
++void RenderText::updateLayoutBoxContent()
++{
++    m_layoutBoxContentNeedsUpdate = false;
++    LayoutIntegration::BoxTreeUpdater::updateContent(*this);
+ }
+ 
+ void RenderText::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
+@@ -543,14 +530,8 @@ void RenderText::styleDidChange(Style::Difference diff, const Style::ComputedSty
+     }
+ 
+     const Style::ComputedStyle& newStyle = style();
+-    if (!oldStyle) {
+-        initiateFontLoadingByAccessingGlyphDataAndComputeCanUseSimplifiedTextMeasuring(m_text);
++    if (!oldStyle || oldStyle->fontCascade().useBackslashAsYenSymbol() != newStyle.fontCascade().useBackslashAsYenSymbol())
+         m_useBackslashAsYenSymbol = computeUseBackslashAsYenSymbol();
+-    } else if (oldStyle->fontCascade().useBackslashAsYenSymbol() != newStyle.fontCascade().useBackslashAsYenSymbol())
+-        m_useBackslashAsYenSymbol = computeUseBackslashAsYenSymbol();
+-
+-    if (oldStyle && !oldStyle->fontCascadeEqual(newStyle))
+-        m_canUseSimplifiedTextMeasuring = { };
+ 
+     auto needsRenderedTextUpdateOnly = [&] {
+         if (!oldStyle)
+@@ -565,14 +546,23 @@ void RenderText::styleDidChange(Style::Difference diff, const Style::ComputedSty
+     };
+     if (needsRenderedTextUpdateOnly())
+         updateRenderedText();
++    else if (!oldStyle) {
++        // The box is new, so no inline items refer to its content yet.
++        updateLayoutBoxContent();
++    } else {
++        auto fontChanged = !oldStyle->fontCascadeEqual(newStyle);
++        // Measuring depends on the font and white-space collapsing, and on the first-line font, see inheritStyleFromParent(). It
++        // follows them even while live content waits for its inline items to change.
++        if (fontChanged || oldStyle->collapseWhiteSpace() != newStyle.collapseWhiteSpace())
++            LayoutIntegration::BoxTreeUpdater::updateSimplifiedMeasuring(*this);
++        // The secure text disc depends on the font.
++        if (fontChanged && newStyle.textSecurity() != TextSecurity::None)
++            layoutBoxContentDidChange();
++    }
+ 
+-    // FIXME: First line change on the block comes in as equal on text.
+-    auto needsLayoutBoxStyleUpdate = LayoutIntegration::BoxTreeUpdater::isInLiveFormattingContext(*this) && (diff >= Style::DifferenceResult::RecompositeLayer || (&style() != &firstLineStyle()));
+-    if (needsLayoutBoxStyleUpdate)
+-        LayoutIntegration::LineLayout::updateStyle(*this);
+-
++    // Accessibility reads the non-inherited properties of text from the parent.
+     if (CheckedPtr cache = document().existingAXObjectCache())
+-        cache->onStyleChange(*this, diff, oldStyle, newStyle);
++        cache->onStyleChange(*this, diff, oldStyle, parent()->style());
+ 
+     setHorizontalWritingMode(newStyle.writingMode().isHorizontal());
+ }
+@@ -1849,9 +1839,6 @@ void RenderText::setRenderedText(const String& newText)
+ 
+     m_containsOnlyASCII = text().containsOnlyASCII();
+     m_fontCodePath = computeFontCodePath(text(), m_containsOnlyASCII);
+-    m_canUseSimplifiedTextMeasuring = { };
+-    m_hasPositionDependentContentWidth = { };
+-    m_hasStrongDirectionalityContent = { };
+ 
+     if (m_text != originalText) {
+         originalTextMap().set(*this, originalText);
+@@ -1860,6 +1847,8 @@ void RenderText::setRenderedText(const String& newText)
+         originalTextMap().remove(*this);
+         m_originalTextDiffersFromRendered = false;
+     }
++
++    layoutBoxContentDidChange();
+ }
+ 
+ void RenderText::secureText(char16_t maskingCharacter)
+diff --git a/Source/WebCore/rendering/RenderText.h b/Source/WebCore/rendering/RenderText.h
+index c8cd72704da54..19b0db2bab3f8 100644
+--- a/Source/WebCore/rendering/RenderText.h
++++ b/Source/WebCore/rendering/RenderText.h
+@@ -93,9 +93,12 @@ class RenderText : public RenderObject, private Layout::InlineTextBox {
+ 
+     WEBCORE_EXPORT Text* LEGACY_NODELETE textNode() const;
+ 
+-    const Style::ComputedStyle& style() const LIFETIME_BOUND;
+-
+-    const Style::ComputedStyle& firstLineStyle() const LIFETIME_BOUND;
++    // The style of an anonymous inline box around the text. The inherited properties come from the parent, the other properties
++    // have their initial values.
++    ALWAYS_INLINE const Style::ComputedStyle& style() const LIFETIME_BOUND { return Layout::InlineTextBox::style(); }
++    ALWAYS_INLINE const Style::ComputedStyle& firstLineStyle() const LIFETIME_BOUND { return Layout::InlineTextBox::firstLineStyle(); }
++    // On attach and parent style change.
++    void inheritStyleFromParent();
+     const Style::ComputedStyle* lazyPseudoElementStyle(const Style::PseudoElementIdentifier&, const Style::ComputedStyle* parentStyle = nullptr) const LIFETIME_BOUND;
+ 
+     Color selectionBackgroundColor() const;
+@@ -211,12 +214,17 @@ class RenderText : public RenderObject, private Layout::InlineTextBox {
+ 
+     void resetMinMaxWidth();
+ 
+-    void setCanUseSimplifiedTextMeasuring(bool canUseSimplifiedTextMeasuring) { m_canUseSimplifiedTextMeasuring = canUseSimplifiedTextMeasuring; }
+-    std::optional<bool> canUseSimplifiedTextMeasuring() const { return m_canUseSimplifiedTextMeasuring; }
+-    void setHasPositionDependentContentWidth(bool hasPositionDependentContentWidth) { m_hasPositionDependentContentWidth = hasPositionDependentContentWidth; }
+-    std::optional<bool> hasPositionDependentContentWidth() const { return m_hasPositionDependentContentWidth; }
+-    void setHasStrongDirectionalityContent(bool hasStrongDirectionalityContent) { m_hasStrongDirectionalityContent = hasStrongDirectionalityContent; }
+-    std::optional<bool> hasStrongDirectionalityContent() const { return m_hasStrongDirectionalityContent; }
++    bool canUseSimplifiedTextMeasuring() const { return layoutBox().canUseSimplifiedContentMeasuring(); }
++
++    // The layout box content is the rendered text, or the original text when combined, with the secure text disc swapped
++    // on Cocoa platforms. In a live inline formatting context it changes only together with the inline items.
++    void updateLayoutBoxContent();
++    bool layoutBoxContentNeedsUpdate() const { return m_layoutBoxContentNeedsUpdate; }
++    void updateLayoutBoxContentIfNeeded()
++    {
++        if (m_layoutBoxContentNeedsUpdate)
++            updateLayoutBoxContent();
++    }
+ 
+ protected:
+     virtual void computeMinMaxIntrinsicLogicalWidths(float leadingWidth, bool forcedMinMaxWidthComputation = false);
+@@ -227,6 +235,8 @@ class RenderText : public RenderObject, private Layout::InlineTextBox {
+ 
+     virtual void setTextInternal(const String&, bool force);
+ 
++    void layoutBoxContentDidChange();
++
+ private:
+     void updateRenderedText();
+     void updateRenderedText(const String&);
+@@ -260,7 +270,6 @@ class RenderText : public RenderObject, private Layout::InlineTextBox {
+ 
+     float maxWordFragmentWidth(const Style::ComputedStyle&, const FontCascade&, StringView word, unsigned minimumPrefixLength, unsigned minimumSuffixLength, unsigned minimumWordLength, bool currentCharacterIsSpace, unsigned characterIndex, float xPos, float entireWordWidth, WordTrailingSpace&, SingleThreadWeakHashSet<const Font>& fallbackFonts, GlyphOverflow&);
+     float widthFromCacheConsideringPossibleTrailingSpace(const Style::ComputedStyle&, const FontCascade&, unsigned startIndex, unsigned wordLen, float xPos, bool currentCharacterIsSpace, WordTrailingSpace&, SingleThreadWeakHashSet<const Font>& fallbackFonts, GlyphOverflow&) const;
+-    void initiateFontLoadingByAccessingGlyphDataAndComputeCanUseSimplifiedTextMeasuring(const String&);
+ 
+     // FIXME: This should probably be part of the text sizing structures in Document instead. That would save some memory.
+     float m_candidateComputedTextSize { 0 };
+@@ -271,11 +280,6 @@ class RenderText : public RenderObject, private Layout::InlineTextBox {
+ 
+     String m_text;
+ 
+-protected:
+-    std::optional<bool> m_canUseSimplifiedTextMeasuring;
+-private:
+-    std::optional<bool> m_hasPositionDependentContentWidth;
+-    std::optional<bool> m_hasStrongDirectionalityContent;
+     unsigned m_hasBreakableChar : 1 { false }; // Whether or not we can be broken into multiple lines.
+     unsigned m_hasBreak : 1 { false }; // Whether or not we have a hard break (e.g., <pre> with '\n').
+     unsigned m_hasTab : 1 { false }; // Whether or not we have a variable width tab character (e.g., <pre> with '\t').
+@@ -287,6 +291,7 @@ class RenderText : public RenderObject, private Layout::InlineTextBox {
+     unsigned m_useBackslashAsYenSymbol : 1 { false };
+     unsigned m_originalTextDiffersFromRendered : 1 { false };
+     unsigned m_hasInlineWrapperForDisplayContents : 1 { false };
++    unsigned m_layoutBoxContentNeedsUpdate : 1 { false };
+     unsigned m_hasSecureTextTimer : 1 { false };
+     FontCascade::CodePath m_fontCodePath : 2;
+ };
+@@ -304,16 +309,6 @@ inline char16_t RenderText::characterAt(unsigned i) const
+     return i >= length() ? 0 : text()[i];
+ }
+ 
+-inline const Style::ComputedStyle& RenderText::style() const
+-{
+-    return parent()->style();
+-}
+-
+-inline const Style::ComputedStyle& RenderText::firstLineStyle() const
+-{
+-    return parent()->firstLineStyle();
+-}
+-
+ inline const Style::ComputedStyle* RenderText::lazyPseudoElementStyle(const Style::PseudoElementIdentifier& pseudoElementIdentifier, const Style::ComputedStyle* parentStyle) const
+ {
+     // Pseudostyle is associated with an element, so ascend the tree until we find a non-anonymous ancestor.
+diff --git a/Source/WebCore/rendering/TextBoxPainter.cpp b/Source/WebCore/rendering/TextBoxPainter.cpp
+index 77c8f1ba9a99e..4fcf93836191c 100644
+--- a/Source/WebCore/rendering/TextBoxPainter.cpp
++++ b/Source/WebCore/rendering/TextBoxPainter.cpp
+@@ -533,7 +533,7 @@ void TextBoxPainter::paintForegroundAndDecorations()
+                 auto snappedPaintRect = snapRectToDevicePixelsWithWritingDirection(LayoutRect { m_paintRect }, m_document->deviceScaleFactor(), m_paintTextRun.ltr());
+                 if (startOffset || endOffset != m_paintTextRun.length()) {
+                     LayoutRect selectionRect = { m_paintRect.x(), m_paintRect.y(), m_paintRect.width(), m_paintRect.height() };
+-                    fontCascade().adjustSelectionRectForText(m_renderer->canUseSimplifiedTextMeasuring().value_or(false), m_paintTextRun, selectionRect, startOffset, endOffset);
++                    fontCascade().adjustSelectionRectForText(m_renderer->canUseSimplifiedTextMeasuring(), m_paintTextRun, selectionRect, startOffset, endOffset);
+                     snappedPaintRect = snapRectToDevicePixelsWithWritingDirection(selectionRect, m_document->deviceScaleFactor(), m_paintTextRun.ltr());
+                 }
+                 auto decorationPaintRect = writingMode().isHorizontal() ? FloatRect { snappedPaintRect.x(), m_paintRect.y(), snappedPaintRect.width(), snappedPaintRect.height() } : snappedPaintRect;
+@@ -640,7 +640,7 @@ LayoutRect TextBoxPainter::backgroundRectForRange(unsigned startOffset, unsigned
+         return rect;
+     }
+ 
+-    fontCascade().adjustSelectionRectForText(m_renderer->canUseSimplifiedTextMeasuring().value_or(false), m_paintTextRun, rect, startOffset, endOffset);
++    fontCascade().adjustSelectionRectForText(m_renderer->canUseSimplifiedTextMeasuring(), m_paintTextRun, rect, startOffset, endOffset);
+     return rect;
+ }
+ 
+@@ -793,7 +793,7 @@ void TextBoxPainter::paintForeground(const StyledMarkedText& markedText)
+     GraphicsContextStateSaver clipStateSaver(context, false);
+     if (markedText.style.textStyles.strokeWidth > 0 && markedText.endOffset < m_paintTextRun.length()) {
+         LayoutRect segmentRect { m_paintRect };
+-        fontCascade().adjustSelectionRectForText(m_renderer->canUseSimplifiedTextMeasuring().value_or(false), m_paintTextRun, segmentRect, markedText.startOffset, markedText.endOffset);
++        fontCascade().adjustSelectionRectForText(m_renderer->canUseSimplifiedTextMeasuring(), m_paintTextRun, segmentRect, markedText.startOffset, markedText.endOffset);
+         auto snapped = snapRectToDevicePixelsWithWritingDirection(segmentRect, m_document->deviceScaleFactor(), m_paintTextRun.ltr());
+         static constexpr float overflowSlack = 4096;
+         bool ltr = m_paintTextRun.ltr();
+@@ -1739,7 +1739,7 @@ FloatRect calculateDocumentMarkerBounds(const InlineIterator::TextBoxIterator& t
+     if (markedText.startOffset || markedText.endOffset != textBox->selectableRange().clamp(textBox->end())) {
+         auto run = textBox->textRun();
+         auto selectionRect = LayoutRect { 0_lu, y, 0_lu, height };
+-        font.adjustSelectionRectForText(textBox->renderer().canUseSimplifiedTextMeasuring().value_or(false), run, selectionRect, markedText.startOffset, markedText.endOffset);
++        font.adjustSelectionRectForText(textBox->renderer().canUseSimplifiedTextMeasuring(), run, selectionRect, markedText.startOffset, markedText.endOffset);
+         return selectionRect;
+     }
+ 
+diff --git a/Source/WebCore/rendering/style/UsedStyle.h b/Source/WebCore/rendering/style/UsedStyle.h
+index d570f94b6dae7..dc96f34e90580 100644
+--- a/Source/WebCore/rendering/style/UsedStyle.h
++++ b/Source/WebCore/rendering/style/UsedStyle.h
+@@ -76,11 +76,12 @@ class UsedStyle final : public UsedStyleProperties {
+ 
+ private:
+     friend class RenderElement;
++    friend class RenderObject;
+ 
+     float deviceScaleFactor() const { return computedStyle().deviceScaleFactor(); }
+     template<typename T, typename Value> T evaluateZoomed(const Value& value) const { return Style::evaluate<T>(value, computedStyle().usedZoomForLength(), deviceScaleFactor()); }
+ 
+-    // The style must belong to the renderer, as returned by RenderElement::firstLineStyle().
++    // The renderer's first-line style, or the style of one of its text children.
+     UsedStyle(const RenderElement& renderer LIFETIME_BOUND, const Style::ComputedStyle& pseudoElementStyle LIFETIME_BOUND)
+         : UsedStyleProperties(renderer, pseudoElementStyle)
+     {
+diff --git a/Source/WebCore/rendering/svg/RenderSVGInlineText.cpp b/Source/WebCore/rendering/svg/RenderSVGInlineText.cpp
+index f5773d1314b2c..9aaabf48f8ff3 100644
+--- a/Source/WebCore/rendering/svg/RenderSVGInlineText.cpp
++++ b/Source/WebCore/rendering/svg/RenderSVGInlineText.cpp
+@@ -100,6 +100,12 @@ void RenderSVGInlineText::setTextInternal(const String& newText, bool force)
+         textAncestor->setNeedsLayout();
+ }
+ 
++void RenderSVGInlineText::setRenderedText(const String& text)
++{
++    RenderText::setRenderedText(text);
++    m_canUseSimplifiedTextMeasuringWithScaledFont = { };
++}
++
+ void RenderSVGInlineText::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
+ {
+     RenderText::styleDidChange(diff, oldStyle);
+@@ -214,7 +220,7 @@ void RenderSVGInlineText::updateScaledFont()
+     float scalingFactor = 1;
+     FontCascade scaledFont;
+     if (computeNewScaledFontForStyle(*this, style(), scalingFactor, scaledFont))
+-        m_canUseSimplifiedTextMeasuring = { };
++        m_canUseSimplifiedTextMeasuringWithScaledFont = { };
+     if (scalingFactor != m_scalingFactor || scaledFont != m_scaledFont)
+         m_hasValidTextMetrics = false;
+     m_scalingFactor = scalingFactor;
+diff --git a/Source/WebCore/rendering/svg/RenderSVGInlineText.h b/Source/WebCore/rendering/svg/RenderSVGInlineText.h
+index 7c7f7c93a106a..10f9e247bfde2 100644
+--- a/Source/WebCore/rendering/svg/RenderSVGInlineText.h
++++ b/Source/WebCore/rendering/svg/RenderSVGInlineText.h
+@@ -52,6 +52,9 @@ class RenderSVGInlineText final : public RenderText {
+     float scalingFactor() const { return m_scalingFactor; }
+     const FontCascade& scaledFont() const { return m_scaledFont; }
+     void updateScaledFont();
++    // Unknown until the text is measured with the scaled font.
++    std::optional<bool> canUseSimplifiedTextMeasuringWithScaledFont() const { return m_canUseSimplifiedTextMeasuringWithScaledFont; }
++    void setCanUseSimplifiedTextMeasuringWithScaledFont(bool value) { m_canUseSimplifiedTextMeasuringWithScaledFont = value; }
+     static bool computeNewScaledFontForStyle(const RenderObject&, const Style::ComputedStyle&, float& scalingFactor, FontCascade& scaledFont);
+ 
+     // Preserves floating point precision for the use in DRT. It knows how to round and does a better job than enclosingIntRect.
+@@ -69,11 +72,13 @@ class RenderSVGInlineText final : public RenderText {
+     IntRect linesBoundingBox() const override;
+ 
+     void setTextInternal(const String&, bool force) final;
++    void setRenderedText(const String&) final;
+ 
+     float m_scalingFactor;
+     FontCascade m_scaledFont;
+     Vector<SVGTextMetrics> m_textMetrics;
+     bool m_hasValidTextMetrics { false };
++    std::optional<bool> m_canUseSimplifiedTextMeasuringWithScaledFont;
+ };
+ 
+ } // namespace WebCore
+diff --git a/Source/WebCore/rendering/svg/SVGTextBoxPainter.cpp b/Source/WebCore/rendering/svg/SVGTextBoxPainter.cpp
+index b1395bb7f465e..b7f1eef8f3d45 100644
+--- a/Source/WebCore/rendering/svg/SVGTextBoxPainter.cpp
++++ b/Source/WebCore/rendering/svg/SVGTextBoxPainter.cpp
+@@ -79,7 +79,7 @@ FloatRect selectionRectForTextFragment(const RenderSVGInlineText& renderer, Text
+ 
+     LayoutRect selectionRect { textOrigin, LayoutSize(0, LayoutUnit(fragment.height * scalingFactor)) };
+     TextRun run = constructTextRun(renderer.text(), direction, style, fragment);
+-    scaledFont.adjustSelectionRectForText(renderer.canUseSimplifiedTextMeasuring().value_or(false), run, selectionRect, startPosition, endPosition);
++    scaledFont.adjustSelectionRectForText(renderer.canUseSimplifiedTextMeasuringWithScaledFont().value_or(false), run, selectionRect, startPosition, endPosition);
+     FloatRect snappedSelectionRect = snapRectToDevicePixelsWithWritingDirection(selectionRect, renderer.document().deviceScaleFactor(), run.ltr());
+     if (scalingFactor == 1)
+         return snappedSelectionRect;
+diff --git a/Source/WebCore/rendering/svg/SVGTextLayoutAlgorithm.cpp b/Source/WebCore/rendering/svg/SVGTextLayoutAlgorithm.cpp
+index 75ef26ade0985..b7a7727d8f33c 100644
+--- a/Source/WebCore/rendering/svg/SVGTextLayoutAlgorithm.cpp
++++ b/Source/WebCore/rendering/svg/SVGTextLayoutAlgorithm.cpp
+@@ -170,10 +170,10 @@ static void ensureTextMetrics(RenderSVGInlineText& text)
+     auto canUseSimplifiedTextMeasuring = [&] {
+         if (run.direction() != TextDirection::LTR)
+             return false;
+-        if (auto cachedValue = text.canUseSimplifiedTextMeasuring())
++        if (auto cachedValue = text.canUseSimplifiedTextMeasuringWithScaledFont())
+             return *cachedValue;
+         auto value = Layout::TextUtil::canUseSimplifiedTextMeasuring(run.text(), scaledFont, text.style().collapseWhiteSpace(), nullptr);
+-        text.setCanUseSimplifiedTextMeasuring(value);
++        text.setCanUseSimplifiedTextMeasuringWithScaledFont(value);
+         return value;
+     }();
+ 

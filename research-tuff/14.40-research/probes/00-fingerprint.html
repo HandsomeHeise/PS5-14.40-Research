@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>14.40 fingerprint</title>
+<style>
+  body{background:#0e1014;color:#d6dae2;font:14px/1.55 ui-monospace,Consolas,monospace;margin:0;padding:24px}
+  h1{font-size:16px;color:#7fd1ae;margin:0 0 4px}
+  p.sub{color:#6c7686;margin:0 0 18px;font-size:12px}
+  #log{white-space:pre-wrap;font-size:12px;color:#9aa4b2;border-top:1px solid #232833;padding-top:10px;margin-top:16px}
+  .row{display:flex;justify-content:space-between;border-bottom:1px solid #1b2029;padding:3px 0}
+  .v{color:#d9c07a}
+</style>
+</head>
+<body>
+<h1>firmware fingerprint</h1>
+<p class="sub">read-only capability sweep. results post to the host automatically.</p>
+<div id="rows"></div>
+<div id="log"></div>
+
+<script src="lib/probe.js"></script>
+<script>
+(function () {
+  R.init("fingerprint");
+
+  var rows = document.getElementById("rows");
+
+  function row(k, v) {
+    var d = document.createElement("div");
+    d.className = "row";
+    var a = document.createElement("span");
+    a.textContent = k;
+    var b = document.createElement("span");
+    b.className = "v";
+    b.textContent = String(v);
+    d.appendChild(a);
+    d.appendChild(b);
+    rows.appendChild(d);
+  }
+
+  function has(path) {
+    try {
+      var cur = window, parts = path.split(".");
+      for (var i = 0; i < parts.length; i++) {
+        if (cur == null) return false;
+        cur = cur[parts[i]];
+      }
+      return cur !== undefined;
+    } catch (e) { return false; }
+  }
+
+  row("firmware", R.firmware);
+  row("userAgent", R.ua);
+  row("webkit", (R.ua.match(/AppleWebKit\/([\d.]+)/) || [])[1] || "n/a");
+  row("secureContext", window.isSecureContext);
+  row("origin", location.host);
+  row("screen", screen.width + "x" + screen.height);
+
+  var api = [
+    "WebAssembly", "SharedArrayBuffer", "BigInt", "WeakRef", "FinalizationRegistry",
+    "structuredClone", "MessageChannel", "Proxy", "Reflect", "Worker",
+    "ReadableStream", "WritableStream", "TransformStream", "TextEncoder",
+    "TextDecoder", "Blob", "FileReader", "URLSearchParams", "DOMParser",
+    "XMLSerializer", "MutationObserver", "ResizeObserver", "IntersectionObserver",
+    "customElements", "OffscreenCanvas", "createImageBitmap", "ImageData",
+    "AudioContext", "WebGLRenderingContext", "WebGL2RenderingContext",
+    "indexedDB", "caches", "serviceWorker", "Notification", "geolocation",
+    "RTCPeerConnection", "navigator.clipboard", "CSS.supports", "FontFace",
+    "PresentationRequest", "AbortController", "Intl", "trustedTypes",
+    "WebTransport", "WebCodecs", "VideoFrame", "AudioData", "FileSystemHandle"
+  ];
+
+  var avail = {};
+  api.forEach(function (k) {
+    var v = has(k);
+    avail[k] = v;
+    row(k, v ? "yes" : "no");
+  });
+  R.event("api-map", avail);
+
+  row("2d context", R.t("ctx-2d", function () {
+    return !!document.createElement("canvas").getContext("2d");
+  }));
+  row("bitmaprenderer", R.t("ctx-bmr", function () {
+    return !!document.createElement("canvas").getContext("bitmaprenderer");
+  }));
+  row("canvas webgl", R.t("ctx-webgl", function () {
+    return !!document.createElement("canvas").getContext("webgl");
+  }));
+  row("offscreen ctor", R.t("offscreen-ctor", function () {
+    return new OffscreenCanvas(64, 64).width;
+  }));
+  row("rab constructor", R.t("rab", function () {
+    var ab = new ArrayBuffer(64, { maxByteLength: 128 });
+    return ab.maxByteLength;
+  }));
+  row("worker blob", R.t("worker-blob", function () {
+    var w = new Worker(URL.createObjectURL(new Blob(["self.postMessage(1)"], { type: "text/javascript" })));
+    w.terminate();
+    return true;
+  }));
+  row("font load", R.t("font-face", function () {
+    return typeof new FontFace("x", "url(data:font/woff2;base64,)");
+  }));
+
+  /* Engine quirks that map to WebKit build features. */
+  R.t("jsc-symbol-escaping", function () {
+    var re = /(?<a>.)\k<a>/;
+    return re.test("aa");
+  });
+  R.t("jsc-rab-transfer", function () {
+    var ab = new ArrayBuffer(16, { maxByteLength: 32 });
+    var moved = ab.transfer();
+    return moved.byteLength + "/" + ab.byteLength;
+  });
+
+  R.event("done", {
+    fw: R.firmware,
+    webkit: (R.ua.match(/AppleWebKit\/([\d.]+)/) || [])[1] || "n/a"
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,245 @@
+From 0234ea9857fdf248287ecf0bfc5521566a5282e4 Mon Sep 17 00:00:00 2001
+From: Roberto Rodriguez <roberto_rodriguez2@apple.com>
+Date: Thu, 1 Oct 2026 22:02:00 -0700
+Subject: [PATCH] CSP keyword source expressions must match the whole token
+ https://bugs.webkit.org/show_bug.cgi?id=319577 rdar://183020796
+
+Reviewed by Anne van Kesteren.
+
+ContentSecurityPolicySourceList::parseSource() checks a keyword source
+expression such as 'self' or 'unsafe-inline' by testing only that the
+token starts with the keyword. A token with extra characters after a
+valid keyword like 'unsafe-inline'X is treated as a normal keyword
+instead of being rejected.
+
+Fix by comparing each keyword, including 'none', against the whole token
+with equalIgnoringASCIICase() instead of matching a prefix. A token that
+does not match a keyword exactly now falls through to host source
+parsing, which rejects it. This follows the CSP Level 3 grammar.
+https://w3c.github.io/webappsec-csp/#grammardef-keyword-source
+
+Adds a new test and updates two existing tests to account for this
+change.
+
+Test: imported/w3c/web-platform-tests/content-security-policy/parsing/keyword-source-with-trailing-characters.html
+
+* LayoutTests/http/tests/security/contentSecurityPolicy/extensions/manifest-v3/default-src/manifest-v3-default-src-block-non-https-scheme.html:
+* LayoutTests/http/tests/security/contentSecurityPolicy/extensions/manifest-v3/script-src/manifest-v3-script-src-block-non-https-scheme.html:
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/parsing/keyword-source-with-trailing-characters-expected.txt: Added.
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/parsing/keyword-source-with-trailing-characters.html: Added.
+* Source/WebCore/page/csp/ContentSecurityPolicySourceList.cpp:
+(WebCore::ContentSecurityPolicySourceList::parseSource):
+
+Canonical link: https://commits.webkit.org/322470@main
+---
+ ...v3-default-src-block-non-https-scheme.html |  2 +-
+ ...-v3-script-src-block-non-https-scheme.html |  2 +-
+ ...urce-with-trailing-characters-expected.txt |  8 +++
+ ...yword-source-with-trailing-characters.html | 68 +++++++++++++++++++
+ .../csp/ContentSecurityPolicySourceList.cpp   | 26 +++----
+ 5 files changed, 92 insertions(+), 14 deletions(-)
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/content-security-policy/parsing/keyword-source-with-trailing-characters-expected.txt
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/content-security-policy/parsing/keyword-source-with-trailing-characters.html
+
+diff --git a/LayoutTests/http/tests/security/contentSecurityPolicy/extensions/manifest-v3/default-src/manifest-v3-default-src-block-non-https-scheme.html b/LayoutTests/http/tests/security/contentSecurityPolicy/extensions/manifest-v3/default-src/manifest-v3-default-src-block-non-https-scheme.html
+index e507e8d7e8b67..9e03d950f864c 100644
+--- a/LayoutTests/http/tests/security/contentSecurityPolicy/extensions/manifest-v3/default-src/manifest-v3-default-src-block-non-https-scheme.html
++++ b/LayoutTests/http/tests/security/contentSecurityPolicy/extensions/manifest-v3/default-src/manifest-v3-default-src-block-non-https-scheme.html
+@@ -1,7 +1,7 @@
+ <!DOCTYPE html><!-- webkit-test-runner [ contentSecurityPolicyExtensionMode=v3 ] -->
+ <html>
+ <head>
+-    <meta http-equiv="Content-Security-Policy" content="script-src blob: 'self'';">
++    <meta http-equiv="Content-Security-Policy" content="script-src blob: 'self';">
+     <script src="../../../resources/dump-as-text.js"></script>
+     <script src="../../../resources/wait-until-done.js"></script>
+     <p><br>Tests CSP for manifest v3 extensions does not permit non https schemes</p>
+diff --git a/LayoutTests/http/tests/security/contentSecurityPolicy/extensions/manifest-v3/script-src/manifest-v3-script-src-block-non-https-scheme.html b/LayoutTests/http/tests/security/contentSecurityPolicy/extensions/manifest-v3/script-src/manifest-v3-script-src-block-non-https-scheme.html
+index 3191fa6807965..32e2773211fe7 100644
+--- a/LayoutTests/http/tests/security/contentSecurityPolicy/extensions/manifest-v3/script-src/manifest-v3-script-src-block-non-https-scheme.html
++++ b/LayoutTests/http/tests/security/contentSecurityPolicy/extensions/manifest-v3/script-src/manifest-v3-script-src-block-non-https-scheme.html
+@@ -1,7 +1,7 @@
+ <!DOCTYPE html><!-- webkit-test-runner [ contentSecurityPolicyExtensionMode=v3 ] -->
+ <html>
+ <head>
+-    <meta http-equiv="Content-Security-Policy" content="script-src blob: 'self'';">
++    <meta http-equiv="Content-Security-Policy" content="script-src blob: 'self';">
+     <script src="../../../resources/dump-as-text.js"></script>
+     <script src="../../../resources/wait-until-done.js"></script>
+     <p><br>Tests CSP for manifest v3 extensions does not permit non https schemes</p>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/parsing/keyword-source-with-trailing-characters-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/parsing/keyword-source-with-trailing-characters-expected.txt
+new file mode 100644
+index 0000000000000..9cc4a953773b5
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/parsing/keyword-source-with-trailing-characters-expected.txt
+@@ -0,0 +1,8 @@
++
++PASS script-src 'unsafe-inline'X ignores the invalid token, so inline script is blocked.
++PASS script-src 'self''unsafe-inline' ignores the invalid token, so inline script is blocked.
++PASS script-src 'unsafe-inline' 'unsafe-eval'X ignores the invalid token, so eval() is blocked.
++PASS script-src 'self'/foo/ ignores the invalid token, so a same-origin script is blocked.
++PASS script-src 'nonce-abc' 'strict-dynamic'X ignores the invalid token, so a dynamically inserted script is blocked.
++PASS style-src 'strict-dynamic''unsafe-inline' ignores the invalid token, so inline style is blocked.
++
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/parsing/keyword-source-with-trailing-characters.html b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/parsing/keyword-source-with-trailing-characters.html
+new file mode 100644
+index 0000000000000..4403c280e3fcf
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/parsing/keyword-source-with-trailing-characters.html
+@@ -0,0 +1,68 @@
++<!DOCTYPE html>
++<title>Parsing: a keyword source expression must match the source expression in its entirety</title>
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<body>
++<script>
++// Each sub-test loads its own policy in a srcdoc iframe via <meta>. 'self' there resolves to this page's origin.
++
++function loadIframe(policy, body) {
++    return new Promise(resolve => {
++        const iframe = document.createElement("iframe");
++        iframe.srcdoc = `<meta http-equiv="Content-Security-Policy" content="${policy}">` + body;
++        iframe.onload = () => resolve(iframe);
++        document.body.appendChild(iframe);
++    });
++}
++
++promise_test(async t => {
++    const iframe = await loadIframe("script-src 'unsafe-inline'X", "<script>window.ran = true;</scr" + "ipt>");
++    t.add_cleanup(() => iframe.remove());
++    assert_equals(iframe.contentWindow.ran, undefined, "'unsafe-inline'X must not be treated as 'unsafe-inline'.");
++}, "script-src 'unsafe-inline'X ignores the invalid token, so inline script is blocked.");
++
++promise_test(async t => {
++    const iframe = await loadIframe("script-src 'self''unsafe-inline'", "<script>window.ran = true;</scr" + "ipt>");
++    t.add_cleanup(() => iframe.remove());
++    assert_equals(iframe.contentWindow.ran, undefined, "'self''unsafe-inline' must not be treated as 'self' or 'unsafe-inline'.");
++}, "script-src 'self''unsafe-inline' ignores the invalid token, so inline script is blocked.");
++
++promise_test(async t => {
++    const iframe = await loadIframe("script-src 'unsafe-inline' 'unsafe-eval'X", "<script>window.evalThrew = false; try { eval('1'); } catch (e) { window.evalThrew = true; }</scr" + "ipt>");
++    t.add_cleanup(() => iframe.remove());
++    assert_true(iframe.contentWindow.evalThrew, "'unsafe-eval'X must not be treated as 'unsafe-eval'.");
++}, "script-src 'unsafe-inline' 'unsafe-eval'X ignores the invalid token, so eval() is blocked.");
++
++promise_test(async t => {
++    const iframe = await loadIframe("script-src 'self'/foo/", "<script src=\"/content-security-policy/support/var-a.js\"></scr" + "ipt>");
++    t.add_cleanup(() => iframe.remove());
++    assert_equals(iframe.contentWindow.a, undefined, "'self'/foo/ must not be treated as 'self'.");
++}, "script-src 'self'/foo/ ignores the invalid token, so a same-origin script is blocked.");
++
++promise_test(t => {
++    return new Promise(resolve => {
++        window.addEventListener("message", function handler(e) {
++            window.removeEventListener("message", handler);
++            resolve(e.data);
++        });
++        const body = `<body><script nonce="abc">
++            var s = document.createElement("script");
++            s.src = "/content-security-policy/support/var-a.js";
++            s.onload = () => parent.postMessage("load", "*");
++            s.onerror = () => parent.postMessage("error", "*");
++            document.body.appendChild(s);
++        </scr` + `ipt>`;
++        const iframe = document.createElement("iframe");
++        iframe.srcdoc = `<meta http-equiv="Content-Security-Policy" content="script-src 'nonce-abc' 'strict-dynamic'X">` + body;
++        t.add_cleanup(() => iframe.remove());
++        document.body.appendChild(iframe);
++    }).then(result => assert_equals(result, "error", "'strict-dynamic'X must not be treated as 'strict-dynamic'."));
++}, "script-src 'nonce-abc' 'strict-dynamic'X ignores the invalid token, so a dynamically inserted script is blocked.");
++
++promise_test(async t => {
++    const iframe = await loadIframe("style-src 'strict-dynamic''unsafe-inline'", "<div id=\"target\">target</div><style>#target { background-color: rgb(0, 128, 0); }</style>");
++    t.add_cleanup(() => iframe.remove());
++    const color = iframe.contentWindow.getComputedStyle(iframe.contentDocument.getElementById("target")).backgroundColor;
++    assert_not_equals(color, "rgb(0, 128, 0)", "'strict-dynamic''unsafe-inline' must not be split into two keywords.");
++}, "style-src 'strict-dynamic''unsafe-inline' ignores the invalid token, so inline style is blocked.");
++</script>
+diff --git a/Source/WebCore/page/csp/ContentSecurityPolicySourceList.cpp b/Source/WebCore/page/csp/ContentSecurityPolicySourceList.cpp
+index a0b98150abaa2..86f204b7e7935 100644
+--- a/Source/WebCore/page/csp/ContentSecurityPolicySourceList.cpp
++++ b/Source/WebCore/page/csp/ContentSecurityPolicySourceList.cpp
+@@ -280,7 +280,9 @@ template<typename CharacterType> std::optional<ContentSecurityPolicySourceList::
+     if (buffer.atEnd())
+         return std::nullopt;
+ 
+-    if (skipExactlyIgnoringASCIICase(buffer, "'none'"_s))
++    auto token = buffer.stringViewOfCharactersRemaining();
++
++    if (equalIgnoringASCIICase(token, "'none'"_s))
+         return std::nullopt;
+ 
+     Source source;
+@@ -290,7 +292,7 @@ template<typename CharacterType> std::optional<ContentSecurityPolicySourceList::
+         return source;
+     }
+ 
+-    if (skipExactlyIgnoringASCIICase(buffer, "'strict-dynamic'"_s)
++    if (equalIgnoringASCIICase(token, "'strict-dynamic'"_s)
+         && extensionModeAllowsKeywordsForDirective(m_contentSecurityPolicyModeForExtension, m_directiveName)
+         && (m_directiveName == ContentSecurityPolicyDirectiveNames::scriptSrc
+             || m_directiveName == ContentSecurityPolicyDirectiveNames::scriptSrcElem || m_directiveName == ContentSecurityPolicyDirectiveNames::defaultSrc)) {
+@@ -300,53 +302,53 @@ template<typename CharacterType> std::optional<ContentSecurityPolicySourceList::
+         return source;
+     }
+ 
+-    if (skipExactlyIgnoringASCIICase(buffer, "'self'"_s)) {
++    if (equalIgnoringASCIICase(token, "'self'"_s)) {
+         m_allowSelf = !m_allowNonParserInsertedScripts;
+         return source;
+     }
+ 
+-    if (skipExactlyIgnoringASCIICase(buffer, "'unsafe-inline'"_s) && !isRestrictedDirectiveForMode(m_directiveName, m_contentSecurityPolicyModeForExtension)) {
++    if (equalIgnoringASCIICase(token, "'unsafe-inline'"_s) && !isRestrictedDirectiveForMode(m_directiveName, m_contentSecurityPolicyModeForExtension)) {
+         m_allowInline = !m_allowNonParserInsertedScripts;
+         return source;
+     }
+ 
+-    if (skipExactlyIgnoringASCIICase(buffer, "'unsafe-eval'"_s) && extensionModeAllowsKeywordsForDirective(m_contentSecurityPolicyModeForExtension, m_directiveName)) {
++    if (equalIgnoringASCIICase(token, "'unsafe-eval'"_s) && extensionModeAllowsKeywordsForDirective(m_contentSecurityPolicyModeForExtension, m_directiveName)) {
+         m_allowEval = true;
+         m_allowWasmEval = true;
+         return source;
+     }
+ 
+-    if (skipExactlyIgnoringASCIICase(buffer, "'trusted-types-eval'"_s) && extensionModeAllowsKeywordsForDirective(m_contentSecurityPolicyModeForExtension, m_directiveName)) {
++    if (equalIgnoringASCIICase(token, "'trusted-types-eval'"_s) && extensionModeAllowsKeywordsForDirective(m_contentSecurityPolicyModeForExtension, m_directiveName)) {
+         m_allowTrustedEval = true;
+         return source;
+     }
+ 
+-    if (skipExactlyIgnoringASCIICase(buffer, "'wasm-unsafe-eval'"_s)) {
++    if (equalIgnoringASCIICase(token, "'wasm-unsafe-eval'"_s)) {
+         m_allowWasmEval = true;
+         return source;
+     }
+ 
+-    if (skipExactlyIgnoringASCIICase(buffer, "'unsafe-hashes'"_s) && extensionModeAllowsKeywordsForDirective(m_contentSecurityPolicyModeForExtension, m_directiveName)) {
++    if (equalIgnoringASCIICase(token, "'unsafe-hashes'"_s) && extensionModeAllowsKeywordsForDirective(m_contentSecurityPolicyModeForExtension, m_directiveName)) {
+         m_allowUnsafeHashes = true;
+         return source;
+     }
+ 
+-    if (skipExactlyIgnoringASCIICase(buffer, "'report-sample'"_s) && extensionModeAllowsKeywordsForDirective(m_contentSecurityPolicyModeForExtension, m_directiveName)) {
++    if (equalIgnoringASCIICase(token, "'report-sample'"_s) && extensionModeAllowsKeywordsForDirective(m_contentSecurityPolicyModeForExtension, m_directiveName)) {
+         m_reportSample = true;
+         return source;
+     }
+ 
+-    if (skipExactlyIgnoringASCIICase(buffer, "'report-sha256'"_s) && extensionModeAllowsKeywordsForDirective(m_contentSecurityPolicyModeForExtension, m_directiveName)) {
++    if (equalIgnoringASCIICase(token, "'report-sha256'"_s) && extensionModeAllowsKeywordsForDirective(m_contentSecurityPolicyModeForExtension, m_directiveName)) {
+         m_reportHash |= static_cast<HashAlgorithmSet>(ResourceCryptographicDigest::Algorithm::SHA256);
+         return source;
+     }
+ 
+-    if (skipExactlyIgnoringASCIICase(buffer, "'report-sha384'"_s) && extensionModeAllowsKeywordsForDirective(m_contentSecurityPolicyModeForExtension, m_directiveName)) {
++    if (equalIgnoringASCIICase(token, "'report-sha384'"_s) && extensionModeAllowsKeywordsForDirective(m_contentSecurityPolicyModeForExtension, m_directiveName)) {
+         m_reportHash |= static_cast<HashAlgorithmSet>(ResourceCryptographicDigest::Algorithm::SHA384);
+         return source;
+     }
+ 
+-    if (skipExactlyIgnoringASCIICase(buffer, "'report-sha512'"_s) && extensionModeAllowsKeywordsForDirective(m_contentSecurityPolicyModeForExtension, m_directiveName)) {
++    if (equalIgnoringASCIICase(token, "'report-sha512'"_s) && extensionModeAllowsKeywordsForDirective(m_contentSecurityPolicyModeForExtension, m_directiveName)) {
+         m_reportHash |= static_cast<HashAlgorithmSet>(ResourceCryptographicDigest::Algorithm::SHA512);
+         return source;
+     }

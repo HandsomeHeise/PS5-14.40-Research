@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>14.40 XSLT partially-loaded import chain</title>
+<style>
+  body{background:#0e1014;color:#d6dae2;font:14px/1.55 ui-monospace,Consolas,monospace;margin:0;padding:24px;max-width:960px}
+  h1{font-size:16px;color:#7fd1ae;margin:0 0 4px}
+  p.sub{color:#6c7686;margin:0 0 14px;font-size:12px}
+  button{background:#1a2230;color:#cfe4dc;border:1px solid #2c3a4c;padding:8px 14px;border-radius:4px;font:inherit;cursor:pointer;margin-right:8px}
+  #out{white-space:pre-wrap;font-size:12px;color:#9aa4b2;border-top:1px solid #232833;padding-top:12px;margin-top:16px}
+  .bad{color:#d98a8a}.good{color:#7fd1ae}.warn{color:#d9c07a}
+</style>
+</head>
+<body>
+<h1>XSLT import chain still loading at transform time</h1>
+<p class="sub">
+  627 skips compiling a stylesheet whose import chain is still fetching, because libxslt
+  frees imported documents that WebKit still references. The fork has no such check, so the
+  transform timer compiles a half-built tree. Each cycle loads three documents from the same
+  origin: a no-import control, an <code>xsl:import</code> against an endpoint that stalls 4 s,
+  and an <code>xsl:include</code> against the same stall. Output text, readyState and time to
+  transform are recorded per document. A wrong result means the compile ran on the partial
+  tree; a death means the freed doc was touched.
+</p>
+<button id="run">run</button>
+<button id="stop">stop</button>
+<div id="out"></div>
+
+<script src="../lib/probe.js"></script>
+<script>
+(function () {
+  R.init("xslt-import-uaf");
+  var out = document.getElementById("out");
+  var running = false, cycle = 0, hb = 0, hbTimer = null;
+
+  function log(k, v, cls) {
+    var d = document.createElement("div");
+    d.className = cls || "";
+    d.textContent = k + "  " + v;
+    out.appendChild(d);
+  }
+
+  var VARIANT = [
+    { kind: "control", src: "../xslt/host-control.xml" },
+    { kind: "import", src: "../xslt/host.xml" },
+    { kind: "include", src: "../xslt/host-include.xml" }
+  ];
+
+  function sleep(ms) {
+    return new Promise(function (r) { setTimeout(r, ms); });
+  }
+
+  function makeFrame(v, nonce) {
+    var f = document.createElement("iframe");
+    f.style.cssText = "width:180px;height:28px;opacity:.01;position:absolute;left:-9999px";
+    f.setAttribute("data-kind", v.kind);
+    f.src = v.src + "?n=" + nonce;
+    document.body.appendChild(f);
+    return f;
+  }
+
+  function readFrame(f) {
+    var r = { text: null, ready: null, err: null, contentType: null };
+    try {
+      var d = f.contentDocument;
+      if (!d) { r.err = "null-doc"; return r; }
+      r.ready = d.readyState;
+      r.contentType = d.contentType;
+      r.text = (d.documentElement ? d.documentElement.textContent : "").replace(/\s+/g, " ").trim().slice(0, 48);
+    } catch (e) {
+      r.err = String(e).slice(0, 90);
+    }
+    return r;
+  }
+
+  function verdict(r) {
+    if (r.err) return "err";
+    if (r.text === "TRANSFORMED") return "transformed";
+    if (r.text && r.text.indexOf("RAW") !== -1) return "raw";
+    if (r.text === "") return "empty";
+    return "other";
+  }
+
+  async function run() {
+    if (running) return;
+    running = true;
+    out.textContent = "";
+    cycle = 0;
+
+    var surf = { xsltProcessor: typeof window.XSLTProcessor, domParser: typeof window.DOMParser };
+    try {
+      var dp = new DOMParser();
+      var xdoc = dp.parseFromString('<?xml version="1.0"?><a><b>hi</b></a>', "application/xml");
+      var xslt = dp.parseFromString('<?xml version="1.0"?><xsl:stylesheet version="1.0" ' +
+        'xmlns:xsl="http://www.w3.org/1999/XSL/Transform">' +
+        '<xsl:template match="/"><o>JSOK</o></xsl:template></xsl:stylesheet>', "application/xml");
+      surf.xmlDoc = xdoc.contentType;
+      var proc = new XSLTProcessor();
+      proc.importStylesheet(xslt);
+      var frag = proc.transformToFragment(xdoc, document);
+      surf.inlineTransform = frag.firstChild ? frag.firstChild.textContent : "empty";
+    } catch (e) {
+      surf.err = String(e).slice(0, 140);
+    }
+    R.event("surface", surf);
+    log("surface", JSON.stringify(surf), surf.inlineTransform === "JSOK" ? "good" : "bad");
+    R.flushNow();
+
+    hbTimer = setInterval(function () {
+      hb++;
+      R.event("heartbeat", { hb: hb, cycle: cycle });
+      R.flushNow();
+    }, 2000);
+
+    while (running && cycle < 8) {
+      cycle++;
+      var nonce = Date.now().toString(36) + "c" + cycle;
+      R.event("cycle-start", { cycle: cycle, variants: VARIANT.length });
+      R.flushNow();
+
+      var frames = VARIANT.map(function (v) { return { v: v, f: makeFrame(v, nonce), t0: performance.now() }; });
+
+      /* poll until the transform actually lands: an XML doc reaches readyState
+         complete before the XSLT timer runs, so "raw" is an intermediate state,
+         not a verdict. Give the 4 s import chain time to resolve. */
+      var states = frames.map(function () { return { done: false, first: null }; });
+      var deadline = performance.now() + 9000;
+      while (performance.now() < deadline && running) {
+        await sleep(150);
+        for (var i = 0; i < frames.length; i++) {
+          if (states[i].done) continue;
+          var r = readFrame(frames[i].f);
+          var ok = verdict(r);
+          var now = Math.round(performance.now() - frames[i].t0);
+          if (!states[i].first && r.text) states[i].first = ok + "@" + now;
+          if (ok === "transformed" || ok === "err" || r.text === "") {
+            states[i].done = true; states[i].final = r; states[i].ok = ok; states[i].ms = now;
+          }
+        }
+        if (states.every(function (s) { return s.done; })) break;
+      }
+
+      for (var k = 0; k < frames.length; k++) {
+        var st = states[k];
+        if (!st.done) {
+          var rr = readFrame(frames[k].f);
+          st.final = rr; st.ok = verdict(rr); st.ms = -1;
+        }
+        var rec = {
+          cycle: cycle, kind: frames[k].v.kind, verdict: st.ok,
+          text: st.final.text, ready: st.final.ready, err: st.final.err,
+          ms: st.ms, first: st.first, settle: st.ms < 0 ? "timeout" : "settled"
+        };
+        R.event("frame", rec);
+        log("c" + cycle + " " + rec.kind,
+            rec.verdict + " " + (rec.ms < 0 ? "timeout" : rec.ms + "ms") +
+            " text=" + rec.text + (rec.first ? " first=" + rec.first : "") +
+            (rec.err ? " err=" + rec.err : ""),
+            rec.verdict === "transformed" ? "good" : (rec.verdict === "raw" ? "warn" : "bad"));
+      }
+      R.flushNow();
+
+      for (var m = 0; m < frames.length; m++) {
+        try { frames[m].f.remove(); } catch (e) {}
+      }
+      R.event("cycle-end", { cycle: cycle });
+      R.flushNow();
+      await sleep(400);
+    }
+
+    if (hbTimer) { clearInterval(hbTimer); hbTimer = null; }
+    running = false;
+    R.event("done", { fw: R.firmware, cycles: cycle, beats: hb });
+    log("done", R.firmware + " cycles=" + cycle + " beats=" + hb, "good");
+    R.flushNow();
+  }
+
+  document.getElementById("run").addEventListener("click", run);
+  document.getElementById("stop").addEventListener("click", function () { running = false; });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,140 @@
+From 66101287c6e0b9dd6625765a502445e1d3bf862b Mon Sep 17 00:00:00 2001
+From: Jessica Lee <jlee53@apple.com>
+Date: Sat, 31 Oct 2026 03:36:23 -0700
+Subject: [PATCH] When captive portal mode is enabled,  system-wide settings
+ should also be applied to Captive Network Assistant
+ https://bugs.webkit.org/show_bug.cgi?id=313394 rdar://173186024
+
+Reviewed by Ryosuke Niwa and Chris Dumez.
+
+If the customer has enabled Lockdown mode, WKSecurityRestrictionMode should be
+configured to honor this. WebKit configures security restriction mode to
+WKSecurityRestrictionModeLockdown if lockdown mode is enabled.
+
+Test: Tools/TestWebKitAPI/Tests/WebKitCocoa/EnhancedSecurity.mm
+
+* Source/WTF/wtf/cocoa/RuntimeApplicationChecksCocoa.h:
+* Source/WTF/wtf/cocoa/RuntimeApplicationChecksCocoa.mm:
+(WTF::MacApplication::isCaptiveNetworkAssistant):
+* Source/WebKit/UIProcess/API/Cocoa/WKWebpagePreferences.mm:
+(-[WKWebpagePreferences setSecurityRestrictionMode:]):
+* Source/WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm:
+(WebKit::isLockdownModeEnabledBySystemIgnoringCaching):
+* Tools/TestWebKitAPI/Tests/WebKitCocoa/EnhancedSecurity.mm:
+(TestWebKitAPI::TEST(EnhancedSecurity, SystemLockdownModeIgnoresWhenSecurityRestrictionModeNoneSet)):
+(TestWebKitAPI::TEST(EnhancedSecurity, SystemLockdownModeIgnoresWhenMaximizeCompatibilitySet)):
+(TestWebKitAPI::TEST(EnhancedSecurity, SystemLockdownModeEnablesEnhancedSecurityWhenSecurityRestrictionModeNone)): Deleted.
+(TestWebKitAPI::TEST(EnhancedSecurity, SystemLockdownModeEnablesEnhancedSecurityWhenMaximizeCompatibilitySet)): Deleted.
+
+Originally-landed-as: 305413.932@safari-7624-branch (e491c7c5a92c). rdar://191050423
+Canonical link: https://commits.webkit.org/325363@main
+---
+ Source/WTF/wtf/cocoa/RuntimeApplicationChecksCocoa.h |  1 +
+ .../WTF/wtf/cocoa/RuntimeApplicationChecksCocoa.mm   |  6 ++++++
+ .../UIProcess/API/Cocoa/WKWebpagePreferences.mm      |  3 +++
+ Source/WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm |  2 +-
+ .../Tests/WebKit/WKWebView/EnhancedSecurity.mm       | 12 ++++++------
+ 5 files changed, 17 insertions(+), 7 deletions(-)
+
+diff --git a/Source/WTF/wtf/cocoa/RuntimeApplicationChecksCocoa.h b/Source/WTF/wtf/cocoa/RuntimeApplicationChecksCocoa.h
+index e814bf264d933..031d2db0a1dbb 100644
+--- a/Source/WTF/wtf/cocoa/RuntimeApplicationChecksCocoa.h
++++ b/Source/WTF/wtf/cocoa/RuntimeApplicationChecksCocoa.h
+@@ -199,6 +199,7 @@ namespace MacApplication {
+ 
+ WTF_EXPORT_PRIVATE bool isAdobeInstaller();
+ WTF_EXPORT_PRIVATE bool isAppleMail();
++WTF_EXPORT_PRIVATE bool isCaptiveNetworkAssistant();
+ WTF_EXPORT_PRIVATE bool isMiniBrowser();
+ WTF_EXPORT_PRIVATE bool isQuickenEssentials();
+ WTF_EXPORT_PRIVATE bool isSafari();
+diff --git a/Source/WTF/wtf/cocoa/RuntimeApplicationChecksCocoa.mm b/Source/WTF/wtf/cocoa/RuntimeApplicationChecksCocoa.mm
+index 540f26a6a6974..373e7403cb9b9 100644
+--- a/Source/WTF/wtf/cocoa/RuntimeApplicationChecksCocoa.mm
++++ b/Source/WTF/wtf/cocoa/RuntimeApplicationChecksCocoa.mm
+@@ -501,6 +501,12 @@ static bool applicationBundleIsEqualTo(const String& bundleIdentifierString)
+     return isAdobeInstaller;
+ }
+ 
++bool MacApplication::isCaptiveNetworkAssistant()
++{
++    static bool isCaptiveNetworkAssistant = applicationBundleIsEqualTo("com.apple.CaptiveNetworkAssistant"_s);
++    return isCaptiveNetworkAssistant;
++}
++
+ bool MacApplication::isMiniBrowser()
+ {
+     static bool isMiniBrowser = applicationBundleIsEqualTo("org.webkit.MiniBrowser"_s) || applicationBundleIsEqualTo("org.webkit.SwiftBrowser"_s);
+diff --git a/Source/WebKit/UIProcess/API/Cocoa/WKWebpagePreferences.mm b/Source/WebKit/UIProcess/API/Cocoa/WKWebpagePreferences.mm
+index 78a8c405b14e2..526f0812bec7b 100644
+--- a/Source/WebKit/UIProcess/API/Cocoa/WKWebpagePreferences.mm
++++ b/Source/WebKit/UIProcess/API/Cocoa/WKWebpagePreferences.mm
+@@ -886,6 +886,9 @@ - (BOOL)_allowsJSHandleCreationInPageWorld
+ 
+ - (void)setSecurityRestrictionMode:(WKSecurityRestrictionMode)mode
+ {
++    if (WebKit::lockdownModeEnabledBySystem())
++        return;
++
+     switch (mode) {
+     case WKSecurityRestrictionModeNone:
+         _websitePolicies->setIsEnhancedSecurityEnabled(false);
+diff --git a/Source/WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm b/Source/WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm
+index c3884fc716c3a..2e3c1a1a8ec65 100644
+--- a/Source/WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm
++++ b/Source/WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm
+@@ -1258,7 +1258,7 @@ static bool isLockdownModeEnabledBySystemIgnoringCaching()
+ #endif
+     
+ #if PLATFORM(MAC)
+-    if (!WTF::MacApplication::isSafari() && !WTF::MacApplication::isMiniBrowser())
++    if (!WTF::MacApplication::isSafari() && !WTF::MacApplication::isMiniBrowser() && !WTF::MacApplication::isCaptiveNetworkAssistant())
+         return false;
+ #endif
+     
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurity.mm b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurity.mm
+index f5f030668628f..e1f9a4954b724 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurity.mm
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurity.mm
+@@ -937,7 +937,7 @@ HTTPServer server({
+     [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
+ }
+ 
+-TEST(EnhancedSecurity, SystemLockdownModeEnablesEnhancedSecurityWhenSecurityRestrictionModeNone)
++TEST(EnhancedSecurity, SystemLockdownModeIgnoresWhenSecurityRestrictionModeNoneSet)
+ {
+     [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
+ 
+@@ -949,9 +949,9 @@ HTTPServer server({
+     [webView loadRequest:[NSURLRequest requestWithURL:url]];
+     [webView _test_waitForDidFinishNavigation];
+ 
+-    EXPECT_EQ(true, isEnhancedSecurityEnabled(webView.get()));
++    EXPECT_EQ(false, isEnhancedSecurityEnabled(webView.get()));
+     EXPECT_EQ(false, isJITEnabled(webView.get()));
+-    EXPECT_STREQ("security", [webView _webContentProcessVariantForFrame:nil].UTF8String);
++    EXPECT_STREQ("lockdown", [webView _webContentProcessVariantForFrame:nil].UTF8String);
+ 
+     [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
+ }
+@@ -976,7 +976,7 @@ HTTPServer server({
+     [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
+ }
+ 
+-TEST(EnhancedSecurity, SystemLockdownModeEnablesEnhancedSecurityWhenMaximizeCompatibilitySet)
++TEST(EnhancedSecurity, SystemLockdownModeIgnoresWhenMaximizeCompatibilitySet)
+ {
+     [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
+ 
+@@ -988,9 +988,9 @@ HTTPServer server({
+     [webView loadRequest:[NSURLRequest requestWithURL:url]];
+     [webView _test_waitForDidFinishNavigation];
+ 
+-    EXPECT_EQ(true, isEnhancedSecurityEnabled(webView.get()));
++    EXPECT_EQ(false, isEnhancedSecurityEnabled(webView.get()));
+     EXPECT_EQ(false, isJITEnabled(webView.get()));
+-    EXPECT_STREQ("security", [webView _webContentProcessVariantForFrame:nil].UTF8String);
++    EXPECT_STREQ("lockdown", [webView _webContentProcessVariantForFrame:nil].UTF8String);
+ 
+     [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
+ }

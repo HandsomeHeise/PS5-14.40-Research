@@ -1,0 +1,245 @@
+From 9796a3ebe69b1659cb54f2f17d855c23f7fe3b8a Mon Sep 17 00:00:00 2001
+From: Pascoe <pascoe@apple.com>
+Date: Thu, 10 Dec 2026 12:43:05 -0800
+Subject: [PATCH] [WebAuthn] Don't use a USB security key over both USB HID and
+ USB CCID https://bugs.webkit.org/show_bug.cgi?id=334936 rdar://194610124
+
+Reviewed by Richard Robinson and Abrar Rahman Protyasha.
+
+A USB security key can expose its FIDO applet over its own CCID interface as well as over CTAPHID. A beta YubiKey
+with ML-DSA support does, and reports both "usb" and "smart-card" in authenticatorGetInfo's transports. HidService
+and CcidService both found it, so two CtapAuthenticators sent commands to the same key at once: the HID side
+waited on commands that the key never answered, the CCID side's transmissions failed, and the key reset. With
+Safari, registering an ML-DSA credential with this key over USB failed after about a minute.
+
+CcidService now ignores a smart card authenticator that reports the usb transport while USB HID discovery is
+running, and uses the key over USB HID instead. If USB HID isn't being discovered, for example when the only
+allowed credential lists just the smart-card transport, CcidService still uses it.
+
+* LayoutTests/http/wpt/webauthn/ctap-ccid-usb-security-key.https-expected.txt: Added.
+* LayoutTests/http/wpt/webauthn/ctap-ccid-usb-security-key.https.html: Added.
+* LayoutTests/http/wpt/webauthn/resources/util.js:
+* Source/WebKit/UIProcess/WebAuthentication/AuthenticatorManager.cpp:
+(WebKit::AuthenticatorManager::isDiscovering const):
+* Source/WebKit/UIProcess/WebAuthentication/AuthenticatorManager.h:
+* Source/WebKit/UIProcess/WebAuthentication/AuthenticatorTransportService.h:
+* Source/WebKit/UIProcess/WebAuthentication/Cocoa/CcidService.h:
+* Source/WebKit/UIProcess/WebAuthentication/Cocoa/CcidService.mm:
+(WebKit::CcidService::shouldIgnoreAuthenticator):
+* Source/WebKit/UIProcess/WebAuthentication/fido/FidoService.cpp:
+(WebKit::FidoService::continueAfterGetInfo):
+* Source/WebKit/UIProcess/WebAuthentication/fido/FidoService.h:
+(WebKit::FidoService::shouldIgnoreAuthenticator):
+
+Canonical link: https://commits.webkit.org/329655@main
+---
+ ...p-ccid-usb-security-key.https-expected.txt |  4 ++
+ .../ctap-ccid-usb-security-key.https.html     | 44 +++++++++++++++++++
+ .../http/wpt/webauthn/resources/util.js       |  3 ++
+ .../AuthenticatorManager.cpp                  |  5 +++
+ .../WebAuthentication/AuthenticatorManager.h  |  1 +
+ .../AuthenticatorTransportService.h           |  1 +
+ .../WebAuthentication/Cocoa/CcidService.h     |  1 +
+ .../WebAuthentication/Cocoa/CcidService.mm    | 16 +++++++
+ .../WebAuthentication/fido/FidoService.cpp    |  2 +
+ .../WebAuthentication/fido/FidoService.h      |  5 +++
+ 10 files changed, 82 insertions(+)
+ create mode 100644 LayoutTests/http/wpt/webauthn/ctap-ccid-usb-security-key.https-expected.txt
+ create mode 100644 LayoutTests/http/wpt/webauthn/ctap-ccid-usb-security-key.https.html
+
+diff --git a/LayoutTests/http/wpt/webauthn/ctap-ccid-usb-security-key.https-expected.txt b/LayoutTests/http/wpt/webauthn/ctap-ccid-usb-security-key.https-expected.txt
+new file mode 100644
+index 0000000000000..35a1ec1f9ffe8
+--- /dev/null
++++ b/LayoutTests/http/wpt/webauthn/ctap-ccid-usb-security-key.https-expected.txt
+@@ -0,0 +1,4 @@
++
++PASS PublicKeyCredential's [[create]] doesn't use the CCID interface of a security key that is reachable over USB HID.
++PASS PublicKeyCredential's [[get]] uses the CCID interface of a security key when only smart-card is allowed.
++
+diff --git a/LayoutTests/http/wpt/webauthn/ctap-ccid-usb-security-key.https.html b/LayoutTests/http/wpt/webauthn/ctap-ccid-usb-security-key.https.html
+new file mode 100644
+index 0000000000000..277c4c07e5359
+--- /dev/null
++++ b/LayoutTests/http/wpt/webauthn/ctap-ccid-usb-security-key.https.html
+@@ -0,0 +1,44 @@
++<!DOCTYPE html><!-- webkit-test-runner [ WebAuthenticationModernEnabled=false allowTestOnlyIPC=true ] -->
++<title>Web Authentication API: a USB security key's CCID interface is only used when USB HID isn't.</title>
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<script src="./resources/util.js"></script>
++<script>
++    promise_test(t => {
++        if (window.internals)
++            internals.setMockWebAuthenticationConfiguration({ ccid: { payloadBase64: [testCcidNoUidBase64, testNfcCtapVersionBase64, testGetInfoResponseApduUsbAndSmartCardBase64, testCreationMessageApduBase64] } });
++        const options = {
++            publicKey: {
++                rp: {
++                    name: "localhost",
++                },
++                user: {
++                    name: "John Appleseed",
++                    id: Base64URL.parse(testUserhandleBase64),
++                    displayName: "Appleseed",
++                },
++                challenge: Base64URL.parse("MTIzNDU2"),
++                pubKeyCredParams: [{ type: "public-key", alg: -7 }],
++                timeout: 100
++            }
++        };
++
++        return promiseRejects(t, "NotAllowedError", navigator.credentials.create(options), "Operation timed out.");
++    }, "PublicKeyCredential's [[create]] doesn't use the CCID interface of a security key that is reachable over USB HID.");
++
++    promise_test(t => {
++        if (window.internals)
++            internals.setMockWebAuthenticationConfiguration({ ccid: { payloadBase64: [testCcidNoUidBase64, testNfcCtapVersionBase64, testGetInfoResponseApduUsbAndSmartCardBase64, testAssertionMessageApduBase64, testAssertionMessageApduBase64] } });
++        const options = {
++            publicKey: {
++                challenge: Base64URL.parse("MTIzNDU2"),
++                allowCredentials: [{ type: "public-key", id: Base64URL.parse(testHidCredentialIdBase64), transports: ["smart-card"] }],
++                timeout: 100
++            }
++        };
++
++        return navigator.credentials.get(options).then(credential => {
++            return checkCtapGetAssertionResult(credential);
++        });
++    }, "PublicKeyCredential's [[get]] uses the CCID interface of a security key when only smart-card is allowed.");
++</script>
+diff --git a/LayoutTests/http/wpt/webauthn/resources/util.js b/LayoutTests/http/wpt/webauthn/resources/util.js
+index c67b75ea6f181..ec507f6c19960 100644
+--- a/LayoutTests/http/wpt/webauthn/resources/util.js
++++ b/LayoutTests/http/wpt/webauthn/resources/util.js
+@@ -112,6 +112,9 @@ const testNfcCtapVersionBase64 = "RklET18yXzCQAA==";
+ const testGetInfoResponseApduBase64 =
+     "AKYBgmZVMkZfVjJoRklET18yXzACgWtobWFjLXNlY3JldANQbUS6m/bsLkm5MAyP" +
+     "6SDLcwSkYnJr9WJ1cPVkcGxhdPRpY2xpZW50UGlu9AUZBLAGgQGQAA==";
++const testGetInfoResponseApduUsbAndSmartCardBase64 =
++    "AKcBgmZVMkZfVjJoRklET18yXzACgWtobWFjLXNlY3JldANQbUS6m/bsLkm5MAyP" +
++    "6SDLcwSkYnJr9WJ1cPVkcGxhdPRpY2xpZW50UGlu9AUZBLAGgQEJgmN1c2Jqc21hcnQtY2FyZJAA";
+ const testGetInfoResponseApduNoRemainingDiscoverableBase64 =
+     "AKcBgmZVMkZfVjJoRklET18yXzACgWtobWFjLXNlY3JldANQbUS6m/bsLkm5MAyP6SDLcwSkYnJr9WJ1cPVkcGxhdPRpY2xpZW50UGlu9AUZBLAGgQEUAJAA";
+ const testCreationMessageApduBase64 =
+diff --git a/Source/WebKit/UIProcess/WebAuthentication/AuthenticatorManager.cpp b/Source/WebKit/UIProcess/WebAuthentication/AuthenticatorManager.cpp
+index 624818f4db321..91c10ee54662e 100644
+--- a/Source/WebKit/UIProcess/WebAuthentication/AuthenticatorManager.cpp
++++ b/Source/WebKit/UIProcess/WebAuthentication/AuthenticatorManager.cpp
+@@ -303,6 +303,11 @@ void AuthenticatorManager::serviceStatusUpdated(WebAuthenticationStatus status)
+     });
+ }
+ 
++bool AuthenticatorManager::isDiscovering(AuthenticatorTransport transport) const
++{
++    return getTransports().contains(transport);
++}
++
+ void AuthenticatorManager::respondReceived(Respond&& respond)
+ {
+     RELEASE_ASSERT(RunLoop::isMain());
+diff --git a/Source/WebKit/UIProcess/WebAuthentication/AuthenticatorManager.h b/Source/WebKit/UIProcess/WebAuthentication/AuthenticatorManager.h
+index f02d7dcadc672..01dab9dd128e5 100644
+--- a/Source/WebKit/UIProcess/WebAuthentication/AuthenticatorManager.h
++++ b/Source/WebKit/UIProcess/WebAuthentication/AuthenticatorManager.h
+@@ -104,6 +104,7 @@ class AuthenticatorManager : public RefCounted<AuthenticatorManager>, public Aut
+     // AuthenticatorTransportServiceObserver
+     void authenticatorAdded(Ref<Authenticator>&&) final;
+     void serviceStatusUpdated(WebAuthenticationStatus) final;
++    bool isDiscovering(WebCore::AuthenticatorTransport) const final;
+     bool isAuthenticatorManager() const final { return true; }
+ 
+     // AuthenticatorObserver
+diff --git a/Source/WebKit/UIProcess/WebAuthentication/AuthenticatorTransportService.h b/Source/WebKit/UIProcess/WebAuthentication/AuthenticatorTransportService.h
+index 016002ea950dc..f123b5a1459a3 100644
+--- a/Source/WebKit/UIProcess/WebAuthentication/AuthenticatorTransportService.h
++++ b/Source/WebKit/UIProcess/WebAuthentication/AuthenticatorTransportService.h
+@@ -48,6 +48,7 @@ class AuthenticatorTransportServiceObserver : public AbstractRefCountedAndCanMak
+ 
+     virtual void authenticatorAdded(Ref<Authenticator>&&) = 0;
+     virtual void serviceStatusUpdated(WebAuthenticationStatus) = 0;
++    virtual bool isDiscovering(WebCore::AuthenticatorTransport) const = 0;
+ 
+     virtual bool isAuthenticatorManager() const { return false; }
+ 
+diff --git a/Source/WebKit/UIProcess/WebAuthentication/Cocoa/CcidService.h b/Source/WebKit/UIProcess/WebAuthentication/Cocoa/CcidService.h
+index c38fd4158355a..5340303bcaf4a 100644
+--- a/Source/WebKit/UIProcess/WebAuthentication/Cocoa/CcidService.h
++++ b/Source/WebKit/UIProcess/WebAuthentication/Cocoa/CcidService.h
+@@ -60,6 +60,7 @@ class CcidService : public FidoService {
+ private:
+     void startDiscoveryInternal() final;
+     void restartDiscoveryInternal() final;
++    bool shouldIgnoreAuthenticator(CtapDriver&, const fido::AuthenticatorGetInfoResponse&) final;
+ 
+     void removeObservers();
+ 
+diff --git a/Source/WebKit/UIProcess/WebAuthentication/Cocoa/CcidService.mm b/Source/WebKit/UIProcess/WebAuthentication/Cocoa/CcidService.mm
+index fee64c8ec9028..084cffa679198 100644
+--- a/Source/WebKit/UIProcess/WebAuthentication/Cocoa/CcidService.mm
++++ b/Source/WebKit/UIProcess/WebAuthentication/Cocoa/CcidService.mm
+@@ -32,6 +32,7 @@
+ #import "CtapCcidDriver.h"
+ #import "Logging.h"
+ #import <CryptoTokenKit/TKSmartCard.h>
++#import <WebCore/AuthenticatorGetInfoResponse.h>
+ #import <WebCore/AuthenticatorTransport.h>
+ #import <wtf/BlockPtr.h>
+ #import <wtf/RunLoop.h>
+@@ -83,6 +84,21 @@ - (void)removeObserver;
+     getInfo(CtapCcidDriver::create(connection.releaseNonNull(), m_connection->contactless() ? WebCore::AuthenticatorTransport::Nfc : WebCore::AuthenticatorTransport::SmartCard));
+ }
+ 
++// A USB security key can also expose its FIDO applet over its own CCID interface. HidService finds the same key,
++// and commands sent over both interfaces at once collide.
++bool CcidService::shouldIgnoreAuthenticator(CtapDriver& driver, const fido::AuthenticatorGetInfoResponse& info)
++{
++    if (driver.transport() != WebCore::AuthenticatorTransport::SmartCard || !info.transports() || !info.transports()->contains(WebCore::AuthenticatorTransport::Usb))
++        return false;
++    RefPtr observer = this->observer();
++    if (!observer || !observer->isDiscovering(WebCore::AuthenticatorTransport::Usb))
++        return false;
++    CCID_SERVICE_RELEASE_LOG("shouldIgnoreAuthenticator: Using this security key over USB HID instead");
++    if (RefPtr connection = m_connection)
++        connection->stop();
++    return true;
++}
++
+ void CcidService::startDiscoveryInternal()
+ {
+     platformStartDiscovery();
+diff --git a/Source/WebKit/UIProcess/WebAuthentication/fido/FidoService.cpp b/Source/WebKit/UIProcess/WebAuthentication/fido/FidoService.cpp
+index e10907fea965d..92d1d15bdc39b 100644
+--- a/Source/WebKit/UIProcess/WebAuthentication/fido/FidoService.cpp
++++ b/Source/WebKit/UIProcess/WebAuthentication/fido/FidoService.cpp
+@@ -83,6 +83,8 @@ void FidoService::continueAfterGetInfo(CtapDriver& inputDriver, Vector<uint8_t>&
+ 
+     auto info = readCTAPGetInfoResponse(response);
+     if (info && info->versions().find(ProtocolVersion::kCtap2) != info->versions().end()) {
++        if (shouldIgnoreAuthenticator(*driver, *info))
++            return;
+         driver->setMaxMsgSize(info->maxMsgSize());
+         observer->authenticatorAdded(CtapAuthenticator::create(driver.releaseNonNull(), WTF::move(*info)));
+         return;
+diff --git a/Source/WebKit/UIProcess/WebAuthentication/fido/FidoService.h b/Source/WebKit/UIProcess/WebAuthentication/fido/FidoService.h
+index f2ff6257124b3..9df8cd58cd12e 100644
+--- a/Source/WebKit/UIProcess/WebAuthentication/fido/FidoService.h
++++ b/Source/WebKit/UIProcess/WebAuthentication/fido/FidoService.h
+@@ -33,6 +33,10 @@
+ #include <wtf/RetainPtr.h>
+ #include <wtf/UniqueRef.h>
+ 
++namespace fido {
++class AuthenticatorGetInfoResponse;
++}
++
+ namespace WebKit {
+ 
+ class FidoService : public AuthenticatorTransportService, public RefCounted<FidoService> {
+@@ -44,6 +48,7 @@ class FidoService : public AuthenticatorTransportService, public RefCounted<Fido
+ protected:
+     explicit FidoService(AuthenticatorTransportServiceObserver&);
+     void getInfo(Ref<CtapDriver>&&);
++    virtual bool shouldIgnoreAuthenticator(CtapDriver&, const fido::AuthenticatorGetInfoResponse&) { return false; }
+ 
+ private:
+     void continueAfterGetInfo(CtapDriver&, Vector<uint8_t>&& info);

@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>14.40 image / bitmap lifetime</title>
+<style>
+  body{background:#0e1014;color:#d6dae2;font:14px/1.55 ui-monospace,Consolas,monospace;margin:0;padding:24px;max-width:900px}
+  h1{font-size:16px;color:#7fd1ae;margin:0 0 4px}
+  p.sub{color:#6c7686;margin:0 0 14px;font-size:12px}
+  button{background:#1a2230;color:#cfe4dc;border:1px solid #2c3a4c;padding:8px 14px;border-radius:4px;font:inherit;cursor:pointer}
+  #out{white-space:pre-wrap;font-size:12px;color:#9aa4b2;border-top:1px solid #232833;padding-top:12px;margin-top:16px}
+  .bad{color:#d98a8a}.good{color:#7fd1ae}
+</style>
+</head>
+<body>
+<h1>image / bitmap lifetime</h1>
+<p class="sub">
+  ImageBitmap and canvas detach paths: does a 2d wrapper survive transferToImageBitmap,
+  does transferFromImageBitmap leave the old state readable, does createImageBitmap on a
+  canvas that is then resized reuse freed pixels.
+</p>
+<button id="run">run</button>
+<div id="out"></div>
+
+<script src="../lib/probe.js"></script>
+<script>
+(function () {
+  R.init("imagebitmap-surface");
+  var out = document.getElementById("out");
+
+  function log(k, v, cls) {
+    var d = document.createElement("div");
+    d.className = cls || "";
+    d.textContent = k + "  " + v;
+    out.appendChild(d);
+  }
+
+  function step(name, fn) {
+    try {
+      var v = fn();
+      R.event(name, { ok: true, value: String(v).slice(0, 200) });
+      log(name, String(v).slice(0, 140), "good");
+    } catch (e) {
+      R.event(name, { ok: false, err: (e && e.name) + ": " + String(e && e.message).slice(0, 160) });
+      log(name, String(e).slice(0, 140), "bad");
+    }
+    R.flushNow();
+  }
+
+  step("transfer-to-bitmap", function () {
+    var c = document.createElement("canvas");
+    c.width = c.height = 16;
+    var ctx = c.getContext("2d");
+    ctx.fillStyle = "#123456";
+    ctx.fillRect(0, 0, 16, 16);
+    var bctx = c.getContext("bitmaprenderer");
+    bctx.transferFromImageBitmap(null);   /* no-op, detaches nothing */
+    return "2d=" + !!ctx + " bmr=" + !!bctx;
+  });
+
+  step("bitmap-from-canvas", function () {
+    var c = document.createElement("canvas");
+    c.width = c.height = 8;
+    var ctx = c.getContext("2d");
+    ctx.fillRect(0, 0, 8, 8);
+    var done = false;
+    createImageBitmap(c).then(function (bmp) {
+      done = true;
+      R.event("bitmap-async", { w: bmp.width, h: bmp.height });
+      R.flushNow();
+    }, function (e) {
+      R.event("bitmap-async", { err: String(e).slice(0, 120) });
+      R.flushNow();
+    });
+    return "requested";
+  });
+
+  step("resize-after-bitmap", function () {
+    var c = document.createElement("canvas");
+    c.width = c.height = 8;
+    var ctx = c.getContext("2d");
+    ctx.fillRect(0, 0, 8, 8);
+    createImageBitmap(c);
+    c.width = 64;
+    return "ctx.live=" + (ctx.canvas ? ctx.canvas.width : "null");
+  });
+
+  step("transfer-to-imagebitmap", function () {
+    var c = document.createElement("canvas");
+    c.width = c.height = 16;
+    var ctx = c.getContext("2d");
+    ctx.fillRect(0, 0, 16, 16);
+    var bctx = c.getContext("bitmaprenderer");
+    var bmp = bctx.transferToImageBitmap();
+    ctx.globalAlpha = 0.5;
+    return "bmp=" + bmp.width + "x" + bmp.height + " alpha=" + ctx.globalAlpha;
+  });
+
+  step("bitmap-render-then-read", function () {
+    var c = document.createElement("canvas");
+    c.width = c.height = 16;
+    var ctx = c.getContext("2d");
+    ctx.lineWidth = 2.5;
+    var bctx = c.getContext("bitmaprenderer");
+    bctx.transferToImageBitmap();
+    return "lineWidth=" + ctx.lineWidth + " dash=" + ctx.getLineDash().length;
+  });
+
+  step("two-bitmaps", function () {
+    var a = document.createElement("canvas");
+    a.width = a.height = 4;
+    var actx = a.getContext("2d");
+    actx.fillStyle = "#ff0000";
+    actx.fillRect(0, 0, 4, 4);
+    var b = document.createElement("canvas");
+    b.width = b.height = 4;
+    var bctx = b.getContext("bitmaprenderer");
+    var bmp1 = bctx.transferToImageBitmap();
+    bctx.transferFromImageBitmap(bmp1);
+    var bmp2 = bctx.transferToImageBitmap();
+    return "1=" + (bmp1 ? bmp1.width : "null") + " 2=" + (bmp2 ? bmp2.width : "null");
+  });
+
+  step("imagedata-roundtrip", function () {
+    var c = document.createElement("canvas");
+    c.width = c.height = 4;
+    var ctx = c.getContext("2d");
+    var img = ctx.createImageData(4, 4);
+    img.data[0] = 255;
+    ctx.putImageData(img, 0, 0);
+    var back = ctx.getImageData(0, 0, 4, 4);
+    return back.data.length + "/" + back.data[0];
+  });
+
+  step("toblob-empty", function () {
+    var c = document.createElement("canvas");
+    c.width = c.height = 2;
+    return typeof c.toDataURL;
+  });
+
+  R.event("done", { fw: R.firmware });
+})();
+</script>
+</body>
+</html>

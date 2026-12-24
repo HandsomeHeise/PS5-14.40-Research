@@ -1,0 +1,82 @@
+From 5d27f95223c9d0629be0bf74313444d7324b38dd Mon Sep 17 00:00:00 2001
+From: Nikolas Zimmermann <nzimmermann@igalia.com>
+Date: Tue, 27 Oct 2026 15:42:21 -0700
+Subject: [PATCH] [LBSE] Skip identity reference filters on SVG elements
+ https://bugs.webkit.org/show_bug.cgi?id=328990
+
+Reviewed by Said Abou-Hallawa.
+
+A filter that changes nothing, e.g. feOffset without offset, or
+feDropShadow with zero blur and offset, should not be applied at all.
+
+CSSFilterRenderer::isIdentity() returned false for any filter list
+containing a url() reference, because such filters are restricted
+by security origin. That however caused identity SVG filters to
+always be applied in LBSE, which did not happen in the legacy engine.
+Fix that.
+
+Covered by existing tests.
+
+* LayoutTests/platform/mac-tahoe-wk2-lbse-text/TestExpectations:
+* Source/WebCore/rendering/CSSFilterRenderer.cpp:
+(WebCore::CSSFilterRenderer::isIdentity):
+* Source/WebCore/rendering/RenderObject.h:
+(WebCore::RenderObject::isSVGLayerAwareDescendantRenderer const):
+(WebCore::RenderObject::isSVGLayerAwareRenderer const):
+
+Canonical link: https://commits.webkit.org/324918@main
+---
+ LayoutTests/platform/mac-tahoe-wk2-lbse-text/TestExpectations | 3 ---
+ Source/WebCore/rendering/CSSFilterRenderer.cpp                | 2 +-
+ Source/WebCore/rendering/RenderObject.h                       | 3 ++-
+ 3 files changed, 3 insertions(+), 5 deletions(-)
+
+diff --git a/LayoutTests/platform/mac-tahoe-wk2-lbse-text/TestExpectations b/LayoutTests/platform/mac-tahoe-wk2-lbse-text/TestExpectations
+index 0cea155ed50b7..9fcac46db17be 100644
+--- a/LayoutTests/platform/mac-tahoe-wk2-lbse-text/TestExpectations
++++ b/LayoutTests/platform/mac-tahoe-wk2-lbse-text/TestExpectations
+@@ -38,17 +38,14 @@ svg/dynamic-updates/SVGFEOffsetElement-dom-in-attr.html
+ svg/dynamic-updates/SVGFEOffsetElement-svgdom-dx-prop.html                             [ ImageOnlyFailure ]
+ svg/dynamic-updates/SVGFEOffsetElement-svgdom-dy-prop.html                             [ ImageOnlyFailure ]
+ svg/dynamic-updates/SVGFEOffsetElement-svgdom-in-prop.html                             [ ImageOnlyFailure ]
+-svg/filters/big-sized-filter.svg                                                       [ ImageOnlyFailure ]
+ svg/filters/css-filter-specified-on-svg-root.html                                      [ ImageOnlyFailure ]
+ svg/filters/css-repaint-reference-filter-on-root.html                                  [ Failure ]
+-svg/filters/feDropShadow.svg                                                           [ ImageOnlyFailure ]
+ svg/filters/feImage-filterUnits-userSpaceOnUse-primitiveUnits-userSpaceOnUse.svg       [ ImageOnlyFailure ]
+ svg/filters/feImage-late-indirect-update.svg                                           [ ImageOnlyFailure ]
+ svg/filters/feImage-reference-svg-primitive.svg                                        [ ImageOnlyFailure ]
+ svg/filters/filter-on-root-tile-boundary.html                                          [ ImageOnlyFailure ]
+ svg/filters/filter-on-tspan.svg                                                        [ ImageOnlyFailure ]
+ svg/filters/filter-placement-issue.svg                                                 [ ImageOnlyFailure ]
+-svg/filters/filter-source-position.svg                                                 [ ImageOnlyFailure ]
+ 
+ # Precision differences
+ svg/zoom/page/zoom-zoom-coords.xhtml [ Failure ]
+diff --git a/Source/WebCore/rendering/CSSFilterRenderer.cpp b/Source/WebCore/rendering/CSSFilterRenderer.cpp
+index bac79127bbd8c..ad6ca567d4af2 100644
+--- a/Source/WebCore/rendering/CSSFilterRenderer.cpp
++++ b/Source/WebCore/rendering/CSSFilterRenderer.cpp
+@@ -322,7 +322,7 @@ void CSSFilterRenderer::setFilterRegion(const FloatRect& filterRegion)
+ 
+ bool CSSFilterRenderer::isIdentity(const RenderElement& renderer, const Style::Filter& filter)
+ {
+-    if (filter.hasFilterThatShouldBeRestrictedBySecurityOrigin())
++    if (!renderer.isSVGLayerAwareDescendantRenderer() && filter.hasFilterThatShouldBeRestrictedBySecurityOrigin())
+         return false;
+ 
+     for (auto& value : filter) {
+diff --git a/Source/WebCore/rendering/RenderObject.h b/Source/WebCore/rendering/RenderObject.h
+index 2ade024943964..7afdabd992ddb 100644
+--- a/Source/WebCore/rendering/RenderObject.h
++++ b/Source/WebCore/rendering/RenderObject.h
+@@ -605,7 +605,8 @@ class RenderObject : public CanMakeSingleThreadWeakPtr<RenderObject>, public Can
+     bool isRenderOrLegacyRenderSVGHiddenContainer() const { return isRenderSVGHiddenContainer() || isLegacyRenderSVGHiddenContainer(); }
+     bool isRenderOrLegacyRenderSVGModelObject() const { return isRenderSVGModelObject() || isLegacyRenderSVGModelObject(); }
+     bool isRenderOrLegacyRenderSVGResourceFilterPrimitive() const { return isRenderSVGResourceFilterPrimitive() || isLegacyRenderSVGResourceFilterPrimitive(); }
+-    bool isSVGLayerAwareRenderer() const { return isRenderSVGRoot() || isRenderSVGModelObject() || isRenderSVGText() || isRenderSVGInline() || isRenderSVGForeignObject(); }
++    bool isSVGLayerAwareDescendantRenderer() const { return isRenderSVGModelObject() || isRenderSVGText() || isRenderSVGInline() || isRenderSVGForeignObject(); }
++    bool isSVGLayerAwareRenderer() const { return isRenderSVGRoot() || isSVGLayerAwareDescendantRenderer(); }
+     bool isSVGRenderer() const { return isRenderOrLegacyRenderSVGRoot() || isRenderOrLegacyRenderSVGModelObject() || isRenderSVGBlock() || isRenderSVGInline(); }
+ 
+     // FIXME: Those belong into a SVG specific base-class for all renderers (see above)

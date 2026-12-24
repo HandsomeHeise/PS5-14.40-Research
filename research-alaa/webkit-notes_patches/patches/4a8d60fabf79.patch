@@ -1,0 +1,298 @@
+From 4a8d60fabf79a44e82bd320be38d0ae9ef0b7895 Mon Sep 17 00:00:00 2001
+From: Simon Lewis <simon.lewis@apple.com>
+Date: Thu, 5 Nov 2026 08:57:55 -0800
+Subject: [PATCH] CoreIPCSecTrust drops the SecTrust when a policy option
+ dictionary value is an array <https://bugs.webkit.org/show_bug.cgi?id=330006>
+ <rdar://191576139>
+
+Reviewed by Abrar Rahman Protyasha and Brady Eidson.
+
+Accept an array of numbers, as well as a number, for each value of a
+dictionary-valued SecTrust policy option.  Security changed the
+`KeySize` option of the SSL server policy so that the entry for
+`kSecAttrKeyTypeMLDSA` is an allow-list of `SecKeySubtype` values
+rather than a bit-size floor, because pure and composite ML-DSA key
+sizes are not comparable by byte count.
+
+`CoreIPCSecTrust` treats any policy option shape it does not recognize
+as an error and abandons serializing the entire `SecTrust`, so the
+receiving process gets a nil trust.  With every HTTPS server-trust
+challenge arriving at the UI process without a `serverTrust`,
+`WKNavigationDelegate` clients that override server trust could no
+longer accept a certificate and the load failed with
+`NSURLErrorServerCertificateUntrusted`.
+
+Also fix the test-only `NSURLProtectionSpace` equality override, which
+compared the first space's `serverTrust` with itself, so a round trip
+that lost the trust still compared equal.
+
+Test: Tools/TestWebKitAPI/Tests/IPC/IPCSerialization.mm
+
+* Source/WebKit/Scripts/IPCTestingHeaders-input.xcfilelist:
+* Source/WebKit/Scripts/IPCTestingHeaders-output.xcfilelist:
+- Export `CoreIPCNSURLProtectionSpace.h` for the new API test.
+* Source/WebKit/Scripts/webkit/opaque_ipc_types.tracking.in:
+* Source/WebKit/Shared/cf/CoreIPCSecTrust.h:
+* Source/WebKit/Shared/cf/CoreIPCSecTrust.mm:
+(WebKit::CoreIPCSecTrust::detectPolicyOptionShape):
+(WebKit::updatePolicyVector):
+(WebKit::createPolicyDictionary):
+* Source/WebKit/Shared/cf/CoreIPCSecTrust.serialization.in:
+* Tools/TestWebKitAPI/Tests/IPC/IPCSerialization.mm:
+(wkNSURLProtectionSpace_isEqual):
+(TEST(IPCSerialization, SecTrustRefKeySizeWithArrayValue)): Add.
+
+Canonical link: https://commits.webkit.org/325859@main
+---
+ .../IPCTestingHeaders-input.xcfilelist        |  1 +
+ .../IPCTestingHeaders-output.xcfilelist       |  1 +
+ .../webkit/opaque_ipc_types.tracking.in       |  2 +-
+ Source/WebKit/Shared/cf/CoreIPCSecTrust.h     |  7 +--
+ Source/WebKit/Shared/cf/CoreIPCSecTrust.mm    | 48 ++++++++++++-----
+ .../cf/CoreIPCSecTrust.serialization.in       |  5 +-
+ .../Tests/IPC/IPCSerialization.mm             | 51 ++++++++++++++++++-
+ 7 files changed, 95 insertions(+), 20 deletions(-)
+
+diff --git a/Source/WebKit/Scripts/IPCTestingHeaders-input.xcfilelist b/Source/WebKit/Scripts/IPCTestingHeaders-input.xcfilelist
+index 65b3a9606ecdd..05b332eb6f4d0 100644
+--- a/Source/WebKit/Scripts/IPCTestingHeaders-input.xcfilelist
++++ b/Source/WebKit/Scripts/IPCTestingHeaders-input.xcfilelist
+@@ -18,6 +18,7 @@ $(SRCROOT)/Shared/Cocoa/CoreIPCData.h
+ $(SRCROOT)/Shared/Cocoa/CoreIPCDate.h
+ $(SRCROOT)/Shared/Cocoa/CoreIPCError.h
+ $(SRCROOT)/Shared/Cocoa/CoreIPCNSURLCredential.h
++$(SRCROOT)/Shared/Cocoa/CoreIPCNSURLProtectionSpace.h
+ $(SRCROOT)/Shared/Cocoa/CoreIPCNSURLRequest.h
+ $(SRCROOT)/Shared/cf/CoreIPCNumber.h
+ $(SRCROOT)/Shared/Cocoa/CoreIPCPKPayment.h
+diff --git a/Source/WebKit/Scripts/IPCTestingHeaders-output.xcfilelist b/Source/WebKit/Scripts/IPCTestingHeaders-output.xcfilelist
+index 7cbe11f1f84dd..ca43786d77f7c 100644
+--- a/Source/WebKit/Scripts/IPCTestingHeaders-output.xcfilelist
++++ b/Source/WebKit/Scripts/IPCTestingHeaders-output.xcfilelist
+@@ -14,6 +14,7 @@ $(WK_IPC_TESTING_HEADERS_DEST_DIR)/CoreIPCData.h
+ $(WK_IPC_TESTING_HEADERS_DEST_DIR)/CoreIPCDate.h
+ $(WK_IPC_TESTING_HEADERS_DEST_DIR)/CoreIPCError.h
+ $(WK_IPC_TESTING_HEADERS_DEST_DIR)/CoreIPCNSURLCredential.h
++$(WK_IPC_TESTING_HEADERS_DEST_DIR)/CoreIPCNSURLProtectionSpace.h
+ $(WK_IPC_TESTING_HEADERS_DEST_DIR)/CoreIPCNSURLRequest.h
+ $(WK_IPC_TESTING_HEADERS_DEST_DIR)/CoreIPCNumber.h
+ $(WK_IPC_TESTING_HEADERS_DEST_DIR)/CoreIPCPKPayment.h
+diff --git a/Source/WebKit/Scripts/webkit/opaque_ipc_types.tracking.in b/Source/WebKit/Scripts/webkit/opaque_ipc_types.tracking.in
+index b4f1ff531b83a..2fc6a37dfe268 100644
+--- a/Source/WebKit/Scripts/webkit/opaque_ipc_types.tracking.in
++++ b/Source/WebKit/Scripts/webkit/opaque_ipc_types.tracking.in
+@@ -108,7 +108,7 @@
+ [NeedsReview] AliasParam WebKit::CoreIPCSecTrustData::InfoOption Variant<WebKit::CoreIPCDate, WebKit::CoreIPCString, bool, WebKit::CoreIPCSecTrustData::RevocationInfoArray, WebKit::CoreIPCSecTrustData::InfoSubDict>
+ [NeedsReview] AliasParam WebKit::CoreIPCSecTrustData::InfoType Vector<std::pair<WebKit::CoreIPCString, WebKit::CoreIPCSecTrustData::InfoOption>>
+ [Legacy] AliasParam WebKit::CoreIPCSecTrustData::PolicyArrayOfData Vector<WebKit::CoreIPCData>
+-[Legacy] AliasParam WebKit::CoreIPCSecTrustData::PolicyVariant Variant<bool, WebKit::CoreIPCString, WebKit::CoreIPCSecTrustData::PolicyArrayOfNumbers, WebKit::CoreIPCSecTrustData::PolicyArrayOfStrings, WebKit::CoreIPCSecTrustData::PolicyArrayOfData, WebKit::CoreIPCSecTrustData::PolicyArrayOfArrayContainingDateOrNumbers, WebKit::CoreIPCSecTrustData::PolicyDictionaryValueIsNumber>
++[Legacy] AliasParam WebKit::CoreIPCSecTrustData::PolicyVariant Variant<bool, WebKit::CoreIPCString, WebKit::CoreIPCSecTrustData::PolicyArrayOfNumbers, WebKit::CoreIPCSecTrustData::PolicyArrayOfStrings, WebKit::CoreIPCSecTrustData::PolicyArrayOfData, WebKit::CoreIPCSecTrustData::PolicyArrayOfArrayContainingDateOrNumbers, WebKit::CoreIPCSecTrustData::PolicyDictionaryValueIsNumberOrArrayOfNumbers>
+ [Legacy] AliasParam WebKit::CoreIPCSecTrustData::PolicyOption Vector<std::pair<WebKit::CoreIPCString, WebKit::CoreIPCSecTrustData::PolicyVariant>>
+ [Legacy] AliasParam WebKit::CoreIPCSecTrustData::PolicyValue Variant<WebKit::CoreIPCString, WebKit::CoreIPCSecTrustData::PolicyOption>
+ [Legacy] AliasParam WebKit::CoreIPCSecTrustData::PolicyType Vector<std::pair<WebKit::CoreIPCString, WebKit::CoreIPCSecTrustData::PolicyValue>>
+diff --git a/Source/WebKit/Shared/cf/CoreIPCSecTrust.h b/Source/WebKit/Shared/cf/CoreIPCSecTrust.h
+index 537d04712ef4e..4b058b8ab0c6c 100644
+--- a/Source/WebKit/Shared/cf/CoreIPCSecTrust.h
++++ b/Source/WebKit/Shared/cf/CoreIPCSecTrust.h
+@@ -61,12 +61,13 @@ struct CoreIPCSecTrustData {
+     using InfoSubDict = Vector<std::pair<CoreIPCString, bool>>;
+     using InfoOption = Variant<CoreIPCDate, CoreIPCString, bool, RevocationInfoArray, InfoSubDict>;
+     using InfoType = Vector<std::pair<CoreIPCString, InfoOption>>;
+-    using PolicyDictionaryValueIsNumber = Vector<std::pair<CoreIPCString, CoreIPCNumber>>;
+     using PolicyArrayOfArrayContainingDateOrNumbers = Vector<Vector<Variant<CoreIPCNumber, CoreIPCDate>>>;
+     using PolicyArrayOfNumbers = Vector<CoreIPCNumber>;
++    using PolicyDictionaryValue = Variant<CoreIPCNumber, PolicyArrayOfNumbers>;
++    using PolicyDictionaryValueIsNumberOrArrayOfNumbers = Vector<std::pair<CoreIPCString, PolicyDictionaryValue>>;
+     using PolicyArrayOfStrings = Vector<CoreIPCString>;
+     using PolicyArrayOfData = Vector<CoreIPCData>;
+-    using PolicyVariant = Variant<bool, CoreIPCString, PolicyArrayOfNumbers, PolicyArrayOfStrings, PolicyArrayOfData, PolicyArrayOfArrayContainingDateOrNumbers, PolicyDictionaryValueIsNumber>;
++    using PolicyVariant = Variant<bool, CoreIPCString, PolicyArrayOfNumbers, PolicyArrayOfStrings, PolicyArrayOfData, PolicyArrayOfArrayContainingDateOrNumbers, PolicyDictionaryValueIsNumberOrArrayOfNumbers>;
+     using PolicyOption = Vector<std::pair<CoreIPCString, PolicyVariant>>;
+     using PolicyValue = Variant<CoreIPCString, PolicyOption>;
+     using PolicyType = Vector<std::pair<CoreIPCString, PolicyValue>>;
+@@ -110,7 +111,7 @@ class CoreIPCSecTrust {
+         ArrayOfStrings,
+         ArrayOfData,
+         ArrayOfArrayContainingDateOrNumber,
+-        DictionaryValueIsNumber,
++        DictionaryValueIsNumberOrArrayOfNumbers,
+     };
+     static PolicyOptionValueShape detectPolicyOptionShape(id);
+ };
+diff --git a/Source/WebKit/Shared/cf/CoreIPCSecTrust.mm b/Source/WebKit/Shared/cf/CoreIPCSecTrust.mm
+index c283f8ead6f52..b8d282e530c05 100644
+--- a/Source/WebKit/Shared/cf/CoreIPCSecTrust.mm
++++ b/Source/WebKit/Shared/cf/CoreIPCSecTrust.mm
+@@ -74,7 +74,7 @@ static bool arrayElementsTheSameType(NSArray *array, Class c)
+         if ([element isKindOfClass:NSArray.class])
+             return PolicyOptionValueShape::ArrayOfArrayContainingDateOrNumber;
+     } else if ([option isKindOfClass:NSDictionary.class])
+-        return PolicyOptionValueShape::DictionaryValueIsNumber;
++        return PolicyOptionValueShape::DictionaryValueIsNumberOrArrayOfNumbers;
+ 
+     RELEASE_LOG_ERROR(IPC, "CoreIPCSecTrust::detectPolicyOptionShape was unable to detect option's shape");
+     ASSERT_NOT_REACHED();
+@@ -206,22 +206,32 @@ static String updatePolicyVector(NSDictionary *policyOption, CoreIPCSecTrustData
+             policyVector.append(std::make_pair(WTF::move(k), WTF::move(v)));
+             break;
+         }
+-        case CoreIPCSecTrust::PolicyOptionValueShape::DictionaryValueIsNumber: {
++        case CoreIPCSecTrust::PolicyOptionValueShape::DictionaryValueIsNumberOrArrayOfNumbers: {
+             RetainPtr d = dynamic_objc_cast<NSDictionary>(optionValue);
+             if (!d)
+-                return makeString("CoreIPCSecTrust::PolicyOptionValueShape::DictionaryValueIsNumber unexpected type for key "_s, (String)optionKey, " (expecting NSDictionary)"_s);
+-            CoreIPCSecTrustData::PolicyDictionaryValueIsNumber vector;
++                return makeString("CoreIPCSecTrust::PolicyOptionValueShape::DictionaryValueIsNumberOrArrayOfNumbers unexpected type for key "_s, (String)optionKey, " (expecting NSDictionary)"_s);
++            CoreIPCSecTrustData::PolicyDictionaryValueIsNumberOrArrayOfNumbers vector;
+             vector.reserveCapacity([d count]);
+             // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
+             for (SUPPRESS_UNRETAINED_LOCAL NSString* key in d.get()) {
+                 if (![key isKindOfClass:NSString.class])
+-                    return makeString("CoreIPCSecTrust::PolicyOptionValueShape::DictionaryValueIsNumber unexpected dictionary key type for key "_s, (String)optionKey, " (expecting NSString)"_s);
+-                NSNumber *value = [d objectForKey:key];
+-                if (![value isKindOfClass:NSNumber.class])
+-                    return makeString("CoreIPCSecTrust::PolicyOptionValueShape::DictionaryValueIsNumber unexpected dictionary value type for key "_s, (String)optionKey, " (expecting NSNumber)"_s);
++                    return makeString("CoreIPCSecTrust::PolicyOptionValueShape::DictionaryValueIsNumberOrArrayOfNumbers unexpected dictionary key type for key "_s, (String)optionKey, " (expecting NSString)"_s);
+                 CoreIPCString s { key };
+-                CoreIPCNumber n { value };
+-                vector.append(std::make_pair(WTF::move(s), WTF::move(n)));
++                id value = [d objectForKey:key];
++                if (RetainPtr number = dynamic_objc_cast<NSNumber>(value)) {
++                    vector.append(std::make_pair(WTF::move(s), CoreIPCNumber { number }));
++                    continue;
++                }
++                // Security's KeySize option holds an array of SecKeySubtype values for kSecAttrKeyTypeMLDSA.
++                RetainPtr array = dynamic_objc_cast<NSArray>(value);
++                if (!array || !arrayElementsTheSameType(array, NSNumber.class))
++                    return makeString("CoreIPCSecTrust::PolicyOptionValueShape::DictionaryValueIsNumberOrArrayOfNumbers unexpected dictionary value type for key "_s, (String)optionKey, " (expecting NSNumber or NSArray of NSNumber)"_s);
++                CoreIPCSecTrustData::PolicyArrayOfNumbers numbers;
++                numbers.reserveCapacity([array count]);
++                // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
++                for (SUPPRESS_UNRETAINED_LOCAL NSNumber *element in array.get())
++                    numbers.append(CoreIPCNumber { element });
++                vector.append(std::make_pair(WTF::move(s), WTF::move(numbers)));
+             }
+             CoreIPCSecTrustData::PolicyVariant v = WTF::move(vector);
+             policyVector.append(std::make_pair(WTF::move(k), WTF::move(v)));
+@@ -711,10 +721,22 @@ static bool appendDataObject(NSMutableArray *array, const CoreIPCData& data, ASC
+                 }
+                 value = outerArray;
+             },
+-            [&] (const CoreIPCSecTrustData::PolicyDictionaryValueIsNumber& a) {
++            [&](const CoreIPCSecTrustData::PolicyDictionaryValueIsNumberOrArrayOfNumbers& a) {
+                 RetainPtr d = adoptNS([[NSMutableDictionary alloc] initWithCapacity:a.size()]);
+-                for (const auto& i : borrow(a))
+-                    [d setObject:i.second.toID().get() forKey:i.first.toID().get()];
++                for (const auto& i : borrow(a)) {
++                    RetainPtr<id> dictionaryValue = WTF::switchOn(i.second,
++                        [&](const CoreIPCNumber& number) -> RetainPtr<id> {
++                            return number.toID();
++                        },
++                        [&](const CoreIPCSecTrustData::PolicyArrayOfNumbers& numbers) -> RetainPtr<id> {
++                            RetainPtr array = adoptNS([[NSMutableArray alloc] initWithCapacity:numbers.size()]);
++                            for (const auto& number : borrow(numbers))
++                                [array addObject:number.toID()];
++                            return array;
++                        }
++                    );
++                    [d setObject:dictionaryValue forKey:i.first.toID()];
++                }
+                 value = d;
+             }
+         );
+diff --git a/Source/WebKit/Shared/cf/CoreIPCSecTrust.serialization.in b/Source/WebKit/Shared/cf/CoreIPCSecTrust.serialization.in
+index a9944c695d226..824a117aaca0d 100644
+--- a/Source/WebKit/Shared/cf/CoreIPCSecTrust.serialization.in
++++ b/Source/WebKit/Shared/cf/CoreIPCSecTrust.serialization.in
+@@ -46,12 +46,13 @@ using WebKit::CoreIPCSecTrustData::RevocationInfoArray = Vector<WebKit::CoreIPCS
+ using WebKit::CoreIPCSecTrustData::InfoSubDict = Vector<std::pair<WebKit::CoreIPCString, bool>>;
+ using WebKit::CoreIPCSecTrustData::InfoOption = Variant<WebKit::CoreIPCDate, WebKit::CoreIPCString, bool, WebKit::CoreIPCSecTrustData::RevocationInfoArray, WebKit::CoreIPCSecTrustData::InfoSubDict>;
+ using WebKit::CoreIPCSecTrustData::InfoType = Vector<std::pair<WebKit::CoreIPCString, WebKit::CoreIPCSecTrustData::InfoOption>>;
+-using WebKit::CoreIPCSecTrustData::PolicyDictionaryValueIsNumber = Vector<std::pair<WebKit::CoreIPCString, WebKit::CoreIPCNumber>>;
+ using WebKit::CoreIPCSecTrustData::PolicyArrayOfArrayContainingDateOrNumbers = Vector<Vector<Variant<WebKit::CoreIPCNumber, WebKit::CoreIPCDate>>>;
+ using WebKit::CoreIPCSecTrustData::PolicyArrayOfNumbers = Vector<WebKit::CoreIPCNumber>;
++using WebKit::CoreIPCSecTrustData::PolicyDictionaryValue = Variant<WebKit::CoreIPCNumber, WebKit::CoreIPCSecTrustData::PolicyArrayOfNumbers>;
++using WebKit::CoreIPCSecTrustData::PolicyDictionaryValueIsNumberOrArrayOfNumbers = Vector<std::pair<WebKit::CoreIPCString, WebKit::CoreIPCSecTrustData::PolicyDictionaryValue>>;
+ using WebKit::CoreIPCSecTrustData::PolicyArrayOfStrings = Vector<WebKit::CoreIPCString>;
+ using WebKit::CoreIPCSecTrustData::PolicyArrayOfData = Vector<WebKit::CoreIPCData>;
+-using WebKit::CoreIPCSecTrustData::PolicyVariant = Variant<bool, WebKit::CoreIPCString, WebKit::CoreIPCSecTrustData::PolicyArrayOfNumbers, WebKit::CoreIPCSecTrustData::PolicyArrayOfStrings, WebKit::CoreIPCSecTrustData::PolicyArrayOfData, WebKit::CoreIPCSecTrustData::PolicyArrayOfArrayContainingDateOrNumbers, WebKit::CoreIPCSecTrustData::PolicyDictionaryValueIsNumber>;
++using WebKit::CoreIPCSecTrustData::PolicyVariant = Variant<bool, WebKit::CoreIPCString, WebKit::CoreIPCSecTrustData::PolicyArrayOfNumbers, WebKit::CoreIPCSecTrustData::PolicyArrayOfStrings, WebKit::CoreIPCSecTrustData::PolicyArrayOfData, WebKit::CoreIPCSecTrustData::PolicyArrayOfArrayContainingDateOrNumbers, WebKit::CoreIPCSecTrustData::PolicyDictionaryValueIsNumberOrArrayOfNumbers>;
+ using WebKit::CoreIPCSecTrustData::PolicyOption = Vector<std::pair<WebKit::CoreIPCString, WebKit::CoreIPCSecTrustData::PolicyVariant>>;
+ using WebKit::CoreIPCSecTrustData::PolicyValue = Variant<WebKit::CoreIPCString, WebKit::CoreIPCSecTrustData::PolicyOption>
+ using WebKit::CoreIPCSecTrustData::PolicyType = Vector<std::pair<WebKit::CoreIPCString, WebKit::CoreIPCSecTrustData::PolicyValue>>;
+diff --git a/Tools/TestWebKitAPI/Tests/IPC/IPCSerialization.mm b/Tools/TestWebKitAPI/Tests/IPC/IPCSerialization.mm
+index d2596ebf5b791..be262814e3899 100644
+--- a/Tools/TestWebKitAPI/Tests/IPC/IPCSerialization.mm
++++ b/Tools/TestWebKitAPI/Tests/IPC/IPCSerialization.mm
+@@ -29,6 +29,7 @@
+ #import "CoreIPCCFDictionary.h"
+ #import "CoreIPCError.h"
+ #import "CoreIPCNSURLCredential.h"
++#import "CoreIPCNSURLProtectionSpace.h"
+ #import "CoreIPCNSURLRequest.h"
+ #import "CoreIPCPKPayment.h"
+ #import "CoreIPCPKPaymentMethod.h"
+@@ -614,7 +615,9 @@ static bool wkNSURLProtectionSpace_isEqual(NSURLProtectionSpace *a, SEL, NSURLPr
+         return false;
+     if (!([a.distinguishedNames isEqual:b.distinguishedNames] || (!a.distinguishedNames && a.distinguishedNames == b.distinguishedNames)))
+         return false;
+-    if (!((!a.serverTrust && a.serverTrust == b.serverTrust) || secTrustRefsEqual(a.serverTrust, a.serverTrust)))
++    if (!a.serverTrust != !b.serverTrust)
++        return false;
++    if (a.serverTrust && !secTrustRefsEqual(a.serverTrust, b.serverTrust))
+         return false;
+ 
+     return true;
+@@ -1729,6 +1732,52 @@ String chain3(""
+ 
+     runTestCF({ trust.get() });
+ }
++
++// rdar://191576139: newer Security frameworks put an NSArray inside the SSL policy's KeySize option dictionary.
++TEST(IPCSerialization, SecTrustRefKeySizeWithArrayValue)
++{
++    RetainPtr certificate = adoptCF(SecCertificateCreateWithData(nullptr, (__bridge CFDataRef)adoptNS([[NSData alloc] initWithBase64EncodedString:cert1.createNSString().get() options:0]).get()));
++    ASSERT_NOT_NULL(certificate.get());
++    RetainPtr policy = adoptCF(SecPolicyCreateSSL(true, CFSTR("example.local")));
++    SecTrustRef trustRef = nullptr;
++    EXPECT_EQ(SecTrustCreateWithCertificates(certificate.get(), policy.get(), &trustRef), errSecSuccess);
++    RetainPtr originalTrust = adoptCF(trustRef);
++
++    RetainPtr originalPlist = adoptCF(SecTrustCopyPropertyListRepresentation(originalTrust.get(), nullptr));
++    RetainPtr plist = adoptNS([(NSDictionary *)originalPlist.get() mutableCopy]);
++    RetainPtr policies = adoptNS([plist.get()[@"policies"] mutableCopy]);
++    RetainPtr sslPolicy = adoptNS([policies.get()[0] mutableCopy]);
++    RetainPtr policyOptions = adoptNS([sslPolicy.get()[@"policyOptions"] mutableCopy]);
++    RetainPtr keySize = adoptNS([policyOptions.get()[@"KeySize"] mutableCopy]);
++    ASSERT_NOT_NULL(keySize.get());
++    keySize.get()[@"111"] = @[ @11, @12, @13, @14, @15, @16, @17, @18, @19 ];
++    policyOptions.get()[@"KeySize"] = keySize.get();
++    sslPolicy.get()[@"policyOptions"] = policyOptions.get();
++    policies.get()[0] = sslPolicy.get();
++    plist.get()[@"policies"] = policies.get();
++
++    CFErrorRef rawError = nullptr;
++    RetainPtr trust = adoptCF(SecTrustCreateFromPropertyListRepresentation((__bridge CFTypeRef)plist.get(), &rawError));
++    RetainPtr error = adoptCF(rawError);
++    EXPECT_NULL(error.get());
++    ASSERT_NOT_NULL(trust.get());
++
++    RetainPtr roundTrippedTrust = WebKit::CoreIPCSecTrust(trust.get()).createSecTrust();
++    ASSERT_NOT_NULL(roundTrippedTrust.get());
++    RetainPtr roundTrippedPlist = adoptCF(SecTrustCopyPropertyListRepresentation(roundTrippedTrust.get(), nullptr));
++    NSDictionary *roundTrippedKeySize = ((NSDictionary *)roundTrippedPlist.get())[@"policies"][0][@"policyOptions"][@"KeySize"];
++    EXPECT_TRUE([roundTrippedKeySize isEqualToDictionary:keySize.get()]);
++
++    runTestCF({ trust.get() });
++
++    RetainPtr protectionSpace = adoptNS([[NSURLProtectionSpace alloc] initWithHost:@"example.local" port:443 protocol:NSURLProtectionSpaceHTTPS realm:nil authenticationMethod:NSURLAuthenticationMethodServerTrust]);
++    [protectionSpace _setServerTrust:trust.get()];
++    RetainPtr decoded = dynamic_objc_cast<NSURLProtectionSpace>(WebKit::CoreIPCNSURLProtectionSpace(protectionSpace.get()).toID().get());
++    ASSERT_NOT_NULL(decoded.get());
++    EXPECT_NOT_NULL(decoded.get().serverTrust);
++
++    runTestNS({ protectionSpace.get() });
++}
+ #endif
+ 
+ TEST(IPCSerialization, NSShadow)

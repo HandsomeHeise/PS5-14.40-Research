@@ -1,0 +1,1176 @@
+From 0323161975c9079e7aaa38082e104ec811225a13 Mon Sep 17 00:00:00 2001
+From: Claudio Saavedra <csaavedra@igalia.com>
+Date: Tue, 13 Oct 2026 07:25:25 -0700
+Subject: [PATCH] [GLib] Share the platform baselines that match the GTK and
+ WPE output
+
+Unreviewed gardening.
+
+GTK and WPE produce output identical to an existing Mac or iOS baseline for
+these tests, while the generic baseline is stale. Where every port that runs
+the test agrees, promote that baseline to the generic file, or to platform/wk2
+when WK1 and Windows keep the generic result, and delete the copies made
+redundant. Where the match is a version-specific override, add a copy under
+platform/glib instead.
+
+Promoted to the generic baseline:
+* LayoutTests/accessibility/parent-delete-expected.txt:
+* LayoutTests/compositing/geometry/ancestor-overflow-change-expected.txt:
+* LayoutTests/compositing/geometry/fixed-position-composited-switch-expected.txt:
+* LayoutTests/compositing/overflow/overflow-auto-with-touch-toggle-expected.txt:
+* LayoutTests/compositing/repaint/invalidations-on-composited-layers-expected.txt:
+* LayoutTests/compositing/tiling/huge-layer-img-expected.txt:
+* LayoutTests/fast/forms/focus-selection-textarea-expected.txt:
+* LayoutTests/fast/forms/range/slider-mouse-events-expected.txt:
+* LayoutTests/fast/repaint/selection-gap-flipped-fixed-child-expected.txt:
+* LayoutTests/http/tests/blink/sendbeacon/beacon-same-origin-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/img-src/img-src-port-wildcard-allowed.sub-expected.txt:
+
+Promoted to platform/wk2:
+* LayoutTests/platform/wk2/http/tests/websocket/tests/hybi/handshake-fail-by-no-cr-expected.txt: Added.
+* LayoutTests/platform/wk2/imported/w3c/web-platform-tests/media-source/mediasource-addsourcebuffer-expected.txt: Added.
+
+Copied to platform/glib:
+* LayoutTests/platform/glib/compositing/fixed-image-loading-expected.txt: Added.
+* LayoutTests/platform/glib/compositing/rtl/rtl-fixed-expected.txt: Added.
+* LayoutTests/platform/glib/compositing/rtl/rtl-fixed-overflow-expected.txt: Added.
+* LayoutTests/platform/glib/compositing/rtl/rtl-fixed-overflow-scrolled-expected.txt: Added.
+* LayoutTests/platform/glib/imported/w3c/web-platform-tests/html/canvas/offscreen/path-objects/2d.path.isPointInStroke.scaleddashes-expected.txt: Added.
+* LayoutTests/platform/glib/imported/w3c/web-platform-tests/html/canvas/offscreen/path-objects/2d.path.isPointInStroke.scaleddashes.worker-expected.txt: Added.
+
+Copies made redundant by the promotion:
+* LayoutTests/platform/ios/compositing/geometry/ancestor-overflow-change-expected.txt: Removed.
+* LayoutTests/platform/ios/http/tests/blink/sendbeacon/beacon-same-origin-expected.txt: Removed.
+* LayoutTests/platform/ios/http/tests/websocket/tests/hybi/handshake-fail-by-no-cr-expected.txt: Removed.
+* LayoutTests/platform/ios/imported/w3c/web-platform-tests/content-security-policy/img-src/img-src-port-wildcard-allowed.sub-expected.txt: Removed.
+* LayoutTests/platform/mac-wk2/http/tests/websocket/tests/hybi/handshake-fail-by-no-cr-expected.txt: Removed.
+* LayoutTests/platform/mac-wk2/imported/w3c/web-platform-tests/media-source/mediasource-addsourcebuffer-expected.txt: Removed.
+* LayoutTests/platform/mac/accessibility/parent-delete-expected.txt: Removed.
+* LayoutTests/platform/mac/compositing/geometry/ancestor-overflow-change-expected.txt: Removed.
+* LayoutTests/platform/mac/compositing/geometry/fixed-position-composited-switch-expected.txt: Removed.
+* LayoutTests/platform/mac/compositing/overflow/overflow-auto-with-touch-toggle-expected.txt: Removed.
+* LayoutTests/platform/mac/compositing/repaint/invalidations-on-composited-layers-expected.txt: Removed.
+* LayoutTests/platform/mac/compositing/tiling/huge-layer-img-expected.txt: Removed.
+* LayoutTests/platform/mac/fast/forms/focus-selection-textarea-expected.txt: Removed.
+* LayoutTests/platform/mac/fast/forms/range/slider-mouse-events-expected.txt: Removed.
+* LayoutTests/platform/mac/fast/repaint/selection-gap-flipped-fixed-child-expected.txt: Removed.
+* LayoutTests/platform/mac/http/tests/blink/sendbeacon/beacon-same-origin-expected.txt: Removed.
+* LayoutTests/platform/mac/imported/w3c/web-platform-tests/content-security-policy/img-src/img-src-port-wildcard-allowed.sub-expected.txt: Removed.
+
+Expectations:
+* LayoutTests/platform/glib/TestExpectations:
+
+Canonical link: https://commits.webkit.org/323570@main
+---
+ .../accessibility/parent-delete-expected.txt  | 34 +--------
+ .../ancestor-overflow-change-expected.txt     |  5 +-
+ ...ed-position-composited-switch-expected.txt | 33 +++++++-
+ ...erflow-auto-with-touch-toggle-expected.txt | 37 +++++----
+ ...idations-on-composited-layers-expected.txt | 10 ++-
+ .../tiling/huge-layer-img-expected.txt        |  1 +
+ .../focus-selection-textarea-expected.txt     | 10 ++-
+ .../range/slider-mouse-events-expected.txt    |  4 +-
+ ...ction-gap-flipped-fixed-child-expected.txt |  3 -
+ .../beacon-same-origin-expected.txt           |  3 +-
+ ...src-port-wildcard-allowed.sub-expected.txt |  1 -
+ LayoutTests/platform/glib/TestExpectations    | 19 -----
+ .../fixed-image-loading-expected.txt}         | 13 +++-
+ .../compositing/rtl/rtl-fixed-expected.txt}   | 27 ++-----
+ .../rtl/rtl-fixed-overflow-expected.txt       | 36 +++++++++
+ .../rtl-fixed-overflow-scrolled-expected.txt  | 36 +++++++++
+ ....isPointInStroke.scaleddashes-expected.txt |  7 ++
+ ...tInStroke.scaleddashes.worker-expected.txt |  3 +
+ .../beacon-same-origin-expected.txt           | 58 --------------
+ ...src-port-wildcard-allowed.sub-expected.txt |  3 -
+ .../hybi/handshake-fail-by-no-cr-expected.txt | 11 ---
+ .../accessibility/parent-delete-expected.txt  |  5 --
+ .../ancestor-overflow-change-expected.txt     | 19 -----
+ ...erflow-auto-with-touch-toggle-expected.txt | 49 ------------
+ ...idations-on-composited-layers-expected.txt | 31 --------
+ .../tiling/huge-layer-img-expected.txt        | 18 -----
+ .../focus-selection-textarea-expected.txt     | 75 -------------------
+ .../range/slider-mouse-events-expected.txt    | 18 -----
+ ...ction-gap-flipped-fixed-child-expected.txt |  5 --
+ .../beacon-same-origin-expected.txt           | 58 --------------
+ ...src-port-wildcard-allowed.sub-expected.txt |  3 -
+ .../hybi/handshake-fail-by-no-cr-expected.txt |  0
+ .../mediasource-addsourcebuffer-expected.txt  |  0
+ 33 files changed, 171 insertions(+), 464 deletions(-)
+ rename LayoutTests/platform/{ios/compositing/geometry/ancestor-overflow-change-expected.txt => glib/compositing/fixed-image-loading-expected.txt} (52%)
+ rename LayoutTests/platform/{mac/compositing/geometry/fixed-position-composited-switch-expected.txt => glib/compositing/rtl/rtl-fixed-expected.txt} (54%)
+ create mode 100644 LayoutTests/platform/glib/compositing/rtl/rtl-fixed-overflow-expected.txt
+ create mode 100644 LayoutTests/platform/glib/compositing/rtl/rtl-fixed-overflow-scrolled-expected.txt
+ create mode 100644 LayoutTests/platform/glib/imported/w3c/web-platform-tests/html/canvas/offscreen/path-objects/2d.path.isPointInStroke.scaleddashes-expected.txt
+ create mode 100644 LayoutTests/platform/glib/imported/w3c/web-platform-tests/html/canvas/offscreen/path-objects/2d.path.isPointInStroke.scaleddashes.worker-expected.txt
+ delete mode 100644 LayoutTests/platform/ios/http/tests/blink/sendbeacon/beacon-same-origin-expected.txt
+ delete mode 100644 LayoutTests/platform/ios/imported/w3c/web-platform-tests/content-security-policy/img-src/img-src-port-wildcard-allowed.sub-expected.txt
+ delete mode 100644 LayoutTests/platform/mac-wk2/http/tests/websocket/tests/hybi/handshake-fail-by-no-cr-expected.txt
+ delete mode 100644 LayoutTests/platform/mac/accessibility/parent-delete-expected.txt
+ delete mode 100644 LayoutTests/platform/mac/compositing/geometry/ancestor-overflow-change-expected.txt
+ delete mode 100644 LayoutTests/platform/mac/compositing/overflow/overflow-auto-with-touch-toggle-expected.txt
+ delete mode 100644 LayoutTests/platform/mac/compositing/repaint/invalidations-on-composited-layers-expected.txt
+ delete mode 100644 LayoutTests/platform/mac/compositing/tiling/huge-layer-img-expected.txt
+ delete mode 100644 LayoutTests/platform/mac/fast/forms/focus-selection-textarea-expected.txt
+ delete mode 100644 LayoutTests/platform/mac/fast/forms/range/slider-mouse-events-expected.txt
+ delete mode 100644 LayoutTests/platform/mac/fast/repaint/selection-gap-flipped-fixed-child-expected.txt
+ delete mode 100644 LayoutTests/platform/mac/http/tests/blink/sendbeacon/beacon-same-origin-expected.txt
+ delete mode 100644 LayoutTests/platform/mac/imported/w3c/web-platform-tests/content-security-policy/img-src/img-src-port-wildcard-allowed.sub-expected.txt
+ rename LayoutTests/platform/{ios => wk2}/http/tests/websocket/tests/hybi/handshake-fail-by-no-cr-expected.txt (100%)
+ rename LayoutTests/platform/{mac-wk2 => wk2}/imported/w3c/web-platform-tests/media-source/mediasource-addsourcebuffer-expected.txt (100%)
+
+diff --git a/LayoutTests/accessibility/parent-delete-expected.txt b/LayoutTests/accessibility/parent-delete-expected.txt
+index c332c713885a7..b0b9342274357 100644
+--- a/LayoutTests/accessibility/parent-delete-expected.txt
++++ b/LayoutTests/accessibility/parent-delete-expected.txt
+@@ -1,33 +1,5 @@
++PASS successfullyParsed is true
++
++TEST COMPLETE
+ This test passes if there is no crash.
+-AXRole: AXWebArea
+-AXRoleDescription: HTML content
+-AXChildren: <array of size 1>
+-AXHelp:
+-AXParent: <AXWebArea>
+-AXSize: NSSize: {800, 600}
+-AXTitle:
+-AXDescription:
+-AXValue:
+-AXFocused: 0
+-AXEnabled: 1
+-AXWindow: <AXWebArea>
+-AXSelectedTextMarkerRange: (null)
+-AXStartTextMarker: <AXWebArea>
+-AXEndTextMarker: <AXWebArea>
+-AXVisited: 0
+-AXLinkedUIElements: <array of size 0>
+-AXSelected: 0
+-AXBlockQuoteLevel: 0
+-AXTopLevelUIElement: <AXWebArea>
+-AXLanguage:
+-AXDOMIdentifier:
+-AXDOMClassList: <array of size 0>
+-AXLinkUIElements: <array of size 0>
+-AXLoaded: 1
+-AXLayoutCount: 2
+-AXLoadingProgress: 1
+-AXURL: LayoutTests/accessibility/parent-delete.html
+-AXCaretBrowsingEnabled: 0
+-AXPreventKeyboardDOMEventDispatch: 0
+-AXElementBusy: 0
+ 
+diff --git a/LayoutTests/compositing/geometry/ancestor-overflow-change-expected.txt b/LayoutTests/compositing/geometry/ancestor-overflow-change-expected.txt
+index f83892d64a6be..1dbe122dc7569 100644
+--- a/LayoutTests/compositing/geometry/ancestor-overflow-change-expected.txt
++++ b/LayoutTests/compositing/geometry/ancestor-overflow-change-expected.txt
+@@ -7,8 +7,9 @@
+       (contentsOpaque 1)
+       (children 1
+         (GraphicsLayer
+-          (position 6.00 6.00)
+-          (bounds 104.00 104.00)
++          (position 8.00 8.00)
++          (bounds 100.00 100.00)
++          (contentsOpaque 1)
+           (transform [1.00 0.00 0.00 0.00] [0.00 1.00 0.00 0.00] [0.00 0.00 1.00 0.00] [0.00 0.00 1.00 1.00])
+         )
+       )
+diff --git a/LayoutTests/compositing/geometry/fixed-position-composited-switch-expected.txt b/LayoutTests/compositing/geometry/fixed-position-composited-switch-expected.txt
+index 2336896ad11fb..f7c7b2c03cf11 100644
+--- a/LayoutTests/compositing/geometry/fixed-position-composited-switch-expected.txt
++++ b/LayoutTests/compositing/geometry/fixed-position-composited-switch-expected.txt
+@@ -1,7 +1,30 @@
+ Before (should be empty):
++(GraphicsLayer
++  (anchor 0.00 0.00)
++  (bounds 800.00 600.00)
++  (children 1
++    (GraphicsLayer
++      (bounds 800.00 600.00)
++      (contentsOpaque 1)
++      (children 1
++        (GraphicsLayer
++          (position 495.00 30.00)
++          (preserves3D 1)
++          (children 1
++            (GraphicsLayer
++              (bounds 300.00 100.00)
++              (contentsOpaque 1)
++            )
++          )
++        )
++      )
++    )
++  )
++)
+ 
+ After (should not be empty):
+ (GraphicsLayer
++  (anchor 0.00 0.00)
+   (bounds 800.00 600.00)
+   (children 1
+     (GraphicsLayer
+@@ -10,9 +33,13 @@ After (should not be empty):
+       (children 1
+         (GraphicsLayer
+           (position 495.00 30.00)
+-          (bounds 300.00 100.00)
+-          (contentsOpaque 1)
+-          (drawsContent 1)
++          (preserves3D 1)
++          (children 1
++            (GraphicsLayer
++              (bounds 300.00 100.00)
++              (contentsOpaque 1)
++            )
++          )
+         )
+       )
+     )
+diff --git a/LayoutTests/compositing/overflow/overflow-auto-with-touch-toggle-expected.txt b/LayoutTests/compositing/overflow/overflow-auto-with-touch-toggle-expected.txt
+index e2d3f19f844f5..eda550d5957a4 100644
+--- a/LayoutTests/compositing/overflow/overflow-auto-with-touch-toggle-expected.txt
++++ b/LayoutTests/compositing/overflow/overflow-auto-with-touch-toggle-expected.txt
+@@ -1,4 +1,5 @@
+ (GraphicsLayer
++  (anchor 0.00 0.00)
+   (bounds 800.00 600.00)
+   (children 1
+     (GraphicsLayer
+@@ -8,30 +9,36 @@
+         (GraphicsLayer
+           (position 8.00 8.00)
+           (bounds 300.00 300.00)
+-          (children 4
++          (children 2
+             (GraphicsLayer
+-              (bounds 300.00 300.00)
++              (bounds 285.00 285.00)
+               (children 1
+                 (GraphicsLayer
++                  (anchor 0.00 0.00)
+                   (bounds 1000.00 1000.00)
+                   (drawsContent 1)
+                 )
+               )
+             )
+             (GraphicsLayer
+-              (position 0.00 285.00)
+-              (bounds 285.00 15.00)
+-              (drawsContent 1)
+-            )
+-            (GraphicsLayer
+-              (position 285.00 0.00)
+-              (bounds 15.00 285.00)
+-              (drawsContent 1)
+-            )
+-            (GraphicsLayer
+-              (position 285.00 285.00)
+-              (bounds 15.00 15.00)
+-              (drawsContent 1)
++              (bounds 300.00 300.00)
++              (children 3
++                (GraphicsLayer
++                  (position 0.00 285.00)
++                  (bounds 285.00 15.00)
++                  (drawsContent 1)
++                )
++                (GraphicsLayer
++                  (position 285.00 0.00)
++                  (bounds 15.00 285.00)
++                  (drawsContent 1)
++                )
++                (GraphicsLayer
++                  (position 285.00 285.00)
++                  (bounds 15.00 15.00)
++                  (drawsContent 1)
++                )
++              )
+             )
+           )
+         )
+diff --git a/LayoutTests/compositing/repaint/invalidations-on-composited-layers-expected.txt b/LayoutTests/compositing/repaint/invalidations-on-composited-layers-expected.txt
+index ea67a3ee24115..045a4ded3ba19 100644
+--- a/LayoutTests/compositing/repaint/invalidations-on-composited-layers-expected.txt
++++ b/LayoutTests/compositing/repaint/invalidations-on-composited-layers-expected.txt
+@@ -1,9 +1,10 @@
+ (repaint rects
+-  (rect 8 13 784 16)
+-  (rect 8 413 784 29)
+-  (rect 0 421 800 29)
++  (rect 8 13 784 15)
++  (rect 8 413 784 28)
++  (rect 0 421 800 28)
+ )
+ (GraphicsLayer
++  (anchor 0.00 0.00)
+   (bounds 800.00 600.00)
+   (children 1
+     (GraphicsLayer
+@@ -11,12 +12,13 @@
+       (contentsOpaque 1)
+       (children 1
+         (GraphicsLayer
+-          (position 8.00 42.00)
++          (position 8.00 41.00)
+           (bounds 400.00 400.00)
+           (contentsOpaque 1)
+           (children 1
+             (GraphicsLayer
+               (position 50.00 50.00)
++              (anchor 0.51 0.51)
+               (bounds 75.00 75.00)
+               (contentsOpaque 1)
+             )
+diff --git a/LayoutTests/compositing/tiling/huge-layer-img-expected.txt b/LayoutTests/compositing/tiling/huge-layer-img-expected.txt
+index 2de81b39ecaef..49f6bb0e58c6b 100644
+--- a/LayoutTests/compositing/tiling/huge-layer-img-expected.txt
++++ b/LayoutTests/compositing/tiling/huge-layer-img-expected.txt
+@@ -1,5 +1,6 @@
+ 
+ (GraphicsLayer
++  (anchor 0.00 0.00)
+   (bounds 800.00 20053.00)
+   (children 1
+     (GraphicsLayer
+diff --git a/LayoutTests/fast/forms/focus-selection-textarea-expected.txt b/LayoutTests/fast/forms/focus-selection-textarea-expected.txt
+index 5b98183fbae4f..34206d256b77a 100644
+--- a/LayoutTests/fast/forms/focus-selection-textarea-expected.txt
++++ b/LayoutTests/fast/forms/focus-selection-textarea-expected.txt
+@@ -15,8 +15,6 @@ EDITING DELEGATE: webViewDidChangeSelection:WebViewDidChangeSelectionNotificatio
+ EDITING DELEGATE: webViewDidChangeSelection:WebViewDidChangeSelectionNotification
+ EDITING DELEGATE: webViewDidChangeSelection:WebViewDidChangeSelectionNotification
+ EDITING DELEGATE: webViewDidChangeSelection:WebViewDidChangeSelectionNotification
+-EDITING DELEGATE: webViewDidChangeSelection:WebViewDidChangeSelectionNotification
+-EDITING DELEGATE: webViewDidChangeSelection:WebViewDidChangeSelectionNotification
+ <textarea> focus selection
+ 
+ This test checks whether the selection is restored, cleared, or set to the full range when using different ways to focus a text area. These results all match Mozilla. When running manually, please follow the steps below. In the test harness, the test runs automatically.
+@@ -64,10 +62,14 @@ PASS seventh.selectionStart is 11
+ PASS seventh.selectionEnd is 18
+ PASS eighth.selectionStart is 11
+ PASS eighth.selectionEnd is 18
+-FAIL eighth.selectionStart should be 11. Was 0.
+-FAIL eighth.selectionEnd should be 18. Was 0.
++PASS eighth.selectionStart is 11
++PASS eighth.selectionEnd is 18
+ PASS ninth.selectionStart is 11
+ PASS ninth.selectionEnd is 18
+ PASS ninth.selectionStart is 11
+ PASS ninth.selectionEnd is 18
++PASS successfullyParsed is true
++Some tests failed.
++
++TEST COMPLETE
+ 
+diff --git a/LayoutTests/fast/forms/range/slider-mouse-events-expected.txt b/LayoutTests/fast/forms/range/slider-mouse-events-expected.txt
+index 98e3763b40841..de45f4e7dcec5 100644
+--- a/LayoutTests/fast/forms/range/slider-mouse-events-expected.txt
++++ b/LayoutTests/fast/forms/range/slider-mouse-events-expected.txt
+@@ -6,11 +6,11 @@ mousedown
+ mousemove
+ input
+ mouseup
+-40
++35
+ mousemove
+ mousedown
+ input
+-5
++0
+ mousemove
+ input
+ mouseup
+diff --git a/LayoutTests/fast/repaint/selection-gap-flipped-fixed-child-expected.txt b/LayoutTests/fast/repaint/selection-gap-flipped-fixed-child-expected.txt
+index 423226c32bd71..ad965c96c6c37 100644
+--- a/LayoutTests/fast/repaint/selection-gap-flipped-fixed-child-expected.txt
++++ b/LayoutTests/fast/repaint/selection-gap-flipped-fixed-child-expected.txt
+@@ -2,7 +2,4 @@ Bug 111000: Selection gaps don't repaint correctly with transforms
+ This tests that fixed elements that get flipped are invalidated correctly. The box will be competely green if the selected area was invalidated correctly.
+ 
+ 
+-(repaint rects
+-  (rect 700 0 100 100)
+-)
+ 
+diff --git a/LayoutTests/http/tests/blink/sendbeacon/beacon-same-origin-expected.txt b/LayoutTests/http/tests/blink/sendbeacon/beacon-same-origin-expected.txt
+index 3937cab00a7bf..0f112f8d5cd7d 100644
+--- a/LayoutTests/http/tests/blink/sendbeacon/beacon-same-origin-expected.txt
++++ b/LayoutTests/http/tests/blink/sendbeacon/beacon-same-origin-expected.txt
+@@ -16,12 +16,11 @@ PASS
+ Sending beacon with type: [object Uint32Array]
+ PASS navigator.sendBeacon("resources/save-beacon.py?name=same-origin", payload); is true
+ PASS Beacon sent successfully
+-PASS Content-Type: application/x-www-form-urlencoded
+ PASS Origin: http://127.0.0.1:8000
+ PASS Referer: http://127.0.0.1:8000/blink/sendbeacon/beacon-same-origin.html
+ PASS Request-Method: POST
+ PASS Length: 40
+-PASS Body: QAAAAEEAAABCAAAAQwAAAEQAAABFAAAARgAAAEcAAABIAAAASQAAAA==
++PASS Body: @\0\0\0A\0\0\0B\0\0\0C\0\0\0D\0\0\0E\0\0\0F\0\0\0G\0\0\0H\0\0\0I
+ PASS
+ Sending beacon with type: [object Blob]
+ PASS navigator.sendBeacon("resources/save-beacon.py?name=same-origin", payload); is true
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/img-src/img-src-port-wildcard-allowed.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/img-src/img-src-port-wildcard-allowed.sub-expected.txt
+index 8d746671eed28..197d37c1f87a8 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/img-src/img-src-port-wildcard-allowed.sub-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/img-src/img-src-port-wildcard-allowed.sub-expected.txt
+@@ -1,4 +1,3 @@
+ 
+-
+ PASS img-src with wildcard port should match any port
+ 
+diff --git a/LayoutTests/platform/glib/TestExpectations b/LayoutTests/platform/glib/TestExpectations
+index 6673a27fab2a0..3a18239ccffed 100644
+--- a/LayoutTests/platform/glib/TestExpectations
++++ b/LayoutTests/platform/glib/TestExpectations
+@@ -1268,7 +1268,6 @@ webkit.org/b/199860 accessibility/datalist.html [ Failure ]
+ 
+ webkit.org/b/133148 accessibility/content-editable-set-inner-text-generates-axvalue-notification.html [ Timeout ]
+ 
+-webkit.org/b/135530 accessibility/parent-delete.html [ Failure ]
+ 
+ webkit.org/b/137109 accessibility/legend-children-are-visible.html [ Failure ]
+ 
+@@ -1849,7 +1848,6 @@ fast/forms/listbox-typeahead-greek.html [ Failure ]
+ fast/forms/select-type-ahead-non-latin.html [ Failure ]
+ 
+ # Some input type=range tests fail because of the size of the slider thumb in Adwaita theme.
+-fast/forms/range/slider-mouse-events.html [ Failure ]
+ 
+ # Needs textInputController.setComposition
+ webkit.org/b/89845 fast/forms/input-set-composition-scroll.html [ Failure ]
+@@ -1858,7 +1856,6 @@ webkit.org/b/144673 fast/forms/button-line-height.html [ ImageOnlyFailure ]
+ 
+ webkit.org/b/181662 fast/forms/auto-fill-button/input-strong-password-viewable-baseline-alignment.html [ ImageOnlyFailure ]
+ 
+-webkit.org/b/182103 fast/forms/focus-selection-textarea.html [ Failure ]
+ 
+ #////////////////////////////////////////////////////////////////////////////////////////
+ # End of Forms-related bugs
+@@ -2571,7 +2568,6 @@ webkit.org/b/296727 fast/repaint/fixed-right-bottom-in-page-scale.html [ Skip ]
+ webkit.org/b/296727 fast/repaint/fixed-right-in-page-scale.html [ Skip ]
+ 
+ webkit.org/b/160119 fast/repaint/selection-gap-fixed-child.html [ Failure ]
+-webkit.org/b/160119 fast/repaint/selection-gap-flipped-fixed-child.html [ Failure ]
+ 
+ webkit.org/b/296730 fast/repaint/no-animation-outside-viewport-subframe.html [ Failure Pass ]
+ 
+@@ -3090,7 +3086,6 @@ webkit.org/b/320603 webrtc/multi-video.html [ Failure Pass ]
+ 
+ webkit.org/b/212818 http/tests/websocket/tests/hybi/send-object-tostring-check.html [ Failure Pass ]
+ 
+-webkit.org/b/215912 http/tests/websocket/tests/hybi/handshake-fail-by-no-cr.html [ Failure ]
+ 
+ webkit.org/b/324243 http/tests/websocket/tests/hybi/websocket-samesite-none-sent-cross-site.html [ Failure ]
+ 
+@@ -3148,7 +3143,6 @@ webkit.org/b/203240 imported/w3c/web-platform-tests/css/css-shapes/shape-outside
+ 
+ # newly imported CSP tests failing on GTK and/or WPE.
+ imported/w3c/web-platform-tests/content-security-policy/generic/src-trailing-dot.sub.any.sharedworker.html [ Failure ]
+-imported/w3c/web-platform-tests/content-security-policy/img-src/img-src-port-wildcard-allowed.sub.html [ Failure ]
+ 
+ webkit.org/b/231083 imported/w3c/web-platform-tests/content-security-policy/generic/policy-inherited-correctly-by-plznavigate.html [ Failure Pass ]
+ 
+@@ -4006,7 +4000,6 @@ webkit.org/b/175419 imported/w3c/web-platform-tests/fetch/api/abort/serviceworke
+ # This test requires the ServiceWorkerRegistration.showNotification
+ webkit.org/b/175419 http/tests/workers/service/openwindow-from-notification-click.html [ Skip ]
+ 
+-webkit.org/b/175422 http/tests/blink/sendbeacon/beacon-same-origin.html [ Failure ]
+ webkit.org/b/176648 fast/ruby/ruby-justification.html [ ImageOnlyFailure ]
+ webkit.org/b/176648 fast/selectors/040.html [ ImageOnlyFailure ]
+ webkit.org/b/176648 fast/text/mark-matches-broken-line-rendering.html [ ImageOnlyFailure ]
+@@ -4138,7 +4131,6 @@ webkit.org/b/113127 media/track/track-prefer-captions.html [ Timeout ]
+ 
+ webkit.org/b/137311 media/video-fullscreen-only-playback.html [ Timeout ]
+ 
+-webkit.org/b/194044 imported/w3c/web-platform-tests/media-source/mediasource-addsourcebuffer.html [ Failure ]
+ 
+ # Added in r276357. Also marked as ImageOnlyFailure in iOS TestExpectations.
+ fast/text/line-break-with-locale.html [ ImageOnlyFailure ]
+@@ -4292,8 +4284,6 @@ imported/w3c/web-platform-tests/html/canvas/offscreen/fill-and-stroke-styles/2d.
+ imported/w3c/web-platform-tests/html/canvas/offscreen/fill-and-stroke-styles/2d.fillStyle.get.halftransparent.worker.html [ Failure ]
+ imported/w3c/web-platform-tests/html/canvas/offscreen/filters/2d.filter.canvasFilterObject.dropShadow.tentative.html [ ImageOnlyFailure ]
+ imported/w3c/web-platform-tests/html/canvas/offscreen/filters/2d.filter.canvasFilterObject.dropShadow.tentative.w.html [ Skip ]
+-imported/w3c/web-platform-tests/html/canvas/offscreen/path-objects/2d.path.isPointInStroke.scaleddashes.html [ Failure ]
+-imported/w3c/web-platform-tests/html/canvas/offscreen/path-objects/2d.path.isPointInStroke.scaleddashes.worker.html [ Failure ]
+ 
+ # Flakies Aug2023
+ webkit.org/b/261024 media/video-playsinline.html [ Failure Timeout Pass ]
+@@ -4343,10 +4333,7 @@ webkit.org/b/169918 compositing/contents-scale/rounded-contents-scale.html [ Fai
+ webkit.org/b/169918 compositing/contents-scale/scaled-ancestor.html [ Failure ]
+ webkit.org/b/169918 compositing/contents-scale/simple-scale.html [ Failure ]
+ webkit.org/b/169918 compositing/contents-scale/z-translate.html [ Failure ]
+-webkit.org/b/169918 compositing/fixed-image-loading.html [ Failure ]
+ webkit.org/b/169918 compositing/fixed-positioned-pseudo-content-no-compositing.html [ Failure ]
+-webkit.org/b/169918 compositing/geometry/ancestor-overflow-change.html [ Failure ]
+-webkit.org/b/169918 compositing/geometry/fixed-position-composited-switch.html [ Failure ]
+ webkit.org/b/199437 compositing/geometry/limit-layer-bounds-clipping-ancestor.html [ Failure ]
+ webkit.org/b/169918 compositing/geometry/limit-layer-bounds-overflow-root.html [ Failure ]
+ webkit.org/b/169918 compositing/geometry/preserve-3d-switching.html [ Failure ]
+@@ -4376,19 +4363,14 @@ compositing/no-compositing-when-full-screen-is-present.html [ Failure ]
+ webkit.org/b/169918 compositing/overflow/clipping-behaviour-change-is-not-propagated-to-descendants.html [ Failure ]
+ webkit.org/b/169918 compositing/overflow/clipping-behaviour-change-is-not-propagated-to-descendants2.html [ Failure ]
+ webkit.org/b/190706 compositing/overflow/composited-scrolling-paint-phases.html [ Failure ]
+-webkit.org/b/169918 compositing/overflow/overflow-auto-with-touch-toggle.html [ Failure ]
+ webkit.org/b/169918 compositing/overflow/scrolling-without-painting.html [ Failure ]
+ webkit.org/b/202744 compositing/overflow/textarea-scroll-touch.html [ Failure ]
+ webkit.org/b/169918 compositing/overflow/updating-scrolling-content.html [ Failure ]
+ webkit.org/b/212744 compositing/repaint/compositing-toggle-in-overflow-scroll-repaint.html [ Failure ]
+-webkit.org/b/169918 compositing/repaint/invalidations-on-composited-layers.html [ Failure ]
+ webkit.org/b/169918 compositing/repaint/positioned-movement.html [ Failure ]
+ webkit.org/b/169918 compositing/repaint/resize-repaint.html [ Failure ]
+ webkit.org/b/199002 compositing/repaint/scroller-with-foreground-layer-repaints.html [ Failure ]
+ webkit.org/b/305509 compositing/repaint/needs-no-display-volatile-repaint.html [ ImageOnlyFailure Pass ]
+-webkit.org/b/169918 compositing/rtl/rtl-fixed-overflow-scrolled.html [ Failure ]
+-webkit.org/b/169918 compositing/rtl/rtl-fixed-overflow.html [ Failure ]
+-webkit.org/b/169918 compositing/rtl/rtl-fixed.html [ Failure ]
+ webkit.org/b/169918 compositing/rtl/rtl-iframe-absolute-overflow-scrolled.html [ Failure ]
+ webkit.org/b/169918 compositing/rtl/rtl-iframe-absolute-overflow.html [ Failure ]
+ webkit.org/b/169918 compositing/rtl/rtl-iframe-fixed-overflow-scrolled.html [ Failure ]
+@@ -4400,7 +4382,6 @@ webkit.org/b/210850 compositing/tiling/coverage-adjustment-secondary-quad-mappin
+ webkit.org/b/169918 compositing/tiling/crash-reparent-tiled-layer.html [ Failure ]
+ webkit.org/b/169918 compositing/tiling/huge-layer-canvas-resize.html [ Failure ]
+ webkit.org/b/169918 compositing/tiling/huge-layer-img-resize.html [ Failure ]
+-webkit.org/b/169918 compositing/tiling/huge-layer-img.html [ Failure ]
+ webkit.org/b/169918 compositing/tiling/huge-layer-with-layer-children-resize.html [ Failure ]
+ webkit.org/b/169918 compositing/tiling/huge-layer-with-layer-children.html [ Failure ]
+ webkit.org/b/169918 compositing/tiling/non-active-window-tiles-size.html [ Failure ]
+diff --git a/LayoutTests/platform/ios/compositing/geometry/ancestor-overflow-change-expected.txt b/LayoutTests/platform/glib/compositing/fixed-image-loading-expected.txt
+similarity index 52%
+rename from LayoutTests/platform/ios/compositing/geometry/ancestor-overflow-change-expected.txt
+rename to LayoutTests/platform/glib/compositing/fixed-image-loading-expected.txt
+index 1dbe122dc7569..36ee803a6e382 100644
+--- a/LayoutTests/platform/ios/compositing/geometry/ancestor-overflow-change-expected.txt
++++ b/LayoutTests/platform/glib/compositing/fixed-image-loading-expected.txt
+@@ -1,3 +1,4 @@
++
+ (GraphicsLayer
+   (anchor 0.00 0.00)
+   (bounds 800.00 600.00)
+@@ -7,10 +8,14 @@
+       (contentsOpaque 1)
+       (children 1
+         (GraphicsLayer
+-          (position 8.00 8.00)
+-          (bounds 100.00 100.00)
+-          (contentsOpaque 1)
+-          (transform [1.00 0.00 0.00 0.00] [0.00 1.00 0.00 0.00] [0.00 0.00 1.00 0.00] [0.00 0.00 1.00 1.00])
++          (position 8.00 13.00)
++          (preserves3D 1)
++          (children 1
++            (GraphicsLayer
++              (bounds 214.00 232.00)
++              (drawsContent 1)
++            )
++          )
+         )
+       )
+     )
+diff --git a/LayoutTests/platform/mac/compositing/geometry/fixed-position-composited-switch-expected.txt b/LayoutTests/platform/glib/compositing/rtl/rtl-fixed-expected.txt
+similarity index 54%
+rename from LayoutTests/platform/mac/compositing/geometry/fixed-position-composited-switch-expected.txt
+rename to LayoutTests/platform/glib/compositing/rtl/rtl-fixed-expected.txt
+index f7c7b2c03cf11..d6635d4e30fc4 100644
+--- a/LayoutTests/platform/mac/compositing/geometry/fixed-position-composited-switch-expected.txt
++++ b/LayoutTests/platform/glib/compositing/rtl/rtl-fixed-expected.txt
+@@ -1,4 +1,3 @@
+-Before (should be empty):
+ (GraphicsLayer
+   (anchor 0.00 0.00)
+   (bounds 800.00 600.00)
+@@ -6,37 +5,24 @@ Before (should be empty):
+     (GraphicsLayer
+       (bounds 800.00 600.00)
+       (contentsOpaque 1)
+-      (children 1
++      (backgroundColor #FF0000)
++      (children 2
+         (GraphicsLayer
+-          (position 495.00 30.00)
++          (position 50.00 50.00)
+           (preserves3D 1)
+           (children 1
+             (GraphicsLayer
+-              (bounds 300.00 100.00)
++              (bounds 100.00 100.00)
+               (contentsOpaque 1)
+             )
+           )
+         )
+-      )
+-    )
+-  )
+-)
+-
+-After (should not be empty):
+-(GraphicsLayer
+-  (anchor 0.00 0.00)
+-  (bounds 800.00 600.00)
+-  (children 1
+-    (GraphicsLayer
+-      (bounds 800.00 600.00)
+-      (contentsOpaque 1)
+-      (children 1
+         (GraphicsLayer
+-          (position 495.00 30.00)
++          (position 50.00 50.00)
+           (preserves3D 1)
+           (children 1
+             (GraphicsLayer
+-              (bounds 300.00 100.00)
++              (bounds 100.00 100.00)
+               (contentsOpaque 1)
+             )
+           )
+@@ -45,5 +31,4 @@ After (should not be empty):
+     )
+   )
+ )
+-After (should be empty):
+ 
+diff --git a/LayoutTests/platform/glib/compositing/rtl/rtl-fixed-overflow-expected.txt b/LayoutTests/platform/glib/compositing/rtl/rtl-fixed-overflow-expected.txt
+new file mode 100644
+index 0000000000000..0775b0d27a7c9
+--- /dev/null
++++ b/LayoutTests/platform/glib/compositing/rtl/rtl-fixed-overflow-expected.txt
+@@ -0,0 +1,36 @@
++(GraphicsLayer
++  (position -215.00 0.00)
++  (anchor 0.00 0.00)
++  (bounds 1000.00 1000.00)
++  (children 1
++    (GraphicsLayer
++      (offsetFromRenderer width=-215 height=0)
++      (bounds 1000.00 1000.00)
++      (contentsOpaque 1)
++      (backgroundColor #FF0000)
++      (children 2
++        (GraphicsLayer
++          (position 265.00 50.00)
++          (preserves3D 1)
++          (children 1
++            (GraphicsLayer
++              (bounds 100.00 100.00)
++              (contentsOpaque 1)
++            )
++          )
++        )
++        (GraphicsLayer
++          (position 265.00 50.00)
++          (preserves3D 1)
++          (children 1
++            (GraphicsLayer
++              (bounds 100.00 100.00)
++              (contentsOpaque 1)
++            )
++          )
++        )
++      )
++    )
++  )
++)
++
+diff --git a/LayoutTests/platform/glib/compositing/rtl/rtl-fixed-overflow-scrolled-expected.txt b/LayoutTests/platform/glib/compositing/rtl/rtl-fixed-overflow-scrolled-expected.txt
+new file mode 100644
+index 0000000000000..219dc9b9450d2
+--- /dev/null
++++ b/LayoutTests/platform/glib/compositing/rtl/rtl-fixed-overflow-scrolled-expected.txt
+@@ -0,0 +1,36 @@
++(GraphicsLayer
++  (position -215.00 0.00)
++  (anchor 0.00 0.00)
++  (bounds 1000.00 1000.00)
++  (children 1
++    (GraphicsLayer
++      (offsetFromRenderer width=-215 height=0)
++      (bounds 1000.00 1000.00)
++      (contentsOpaque 1)
++      (backgroundColor #FF0000)
++      (children 2
++        (GraphicsLayer
++          (position 51.00 50.00)
++          (preserves3D 1)
++          (children 1
++            (GraphicsLayer
++              (bounds 100.00 100.00)
++              (contentsOpaque 1)
++            )
++          )
++        )
++        (GraphicsLayer
++          (position 51.00 50.00)
++          (preserves3D 1)
++          (children 1
++            (GraphicsLayer
++              (bounds 100.00 100.00)
++              (contentsOpaque 1)
++            )
++          )
++        )
++      )
++    )
++  )
++)
++
+diff --git a/LayoutTests/platform/glib/imported/w3c/web-platform-tests/html/canvas/offscreen/path-objects/2d.path.isPointInStroke.scaleddashes-expected.txt b/LayoutTests/platform/glib/imported/w3c/web-platform-tests/html/canvas/offscreen/path-objects/2d.path.isPointInStroke.scaleddashes-expected.txt
+new file mode 100644
+index 0000000000000..9212ae09aae1a
+--- /dev/null
++++ b/LayoutTests/platform/glib/imported/w3c/web-platform-tests/html/canvas/offscreen/path-objects/2d.path.isPointInStroke.scaleddashes-expected.txt
+@@ -0,0 +1,7 @@
++2d.path.isPointInStroke.scaleddashes
++
++isPointInStroke() should return correct results on dashed paths at high scale factors
++
++
++PASS isPointInStroke() should return correct results on dashed paths at high scale factors
++
+diff --git a/LayoutTests/platform/glib/imported/w3c/web-platform-tests/html/canvas/offscreen/path-objects/2d.path.isPointInStroke.scaleddashes.worker-expected.txt b/LayoutTests/platform/glib/imported/w3c/web-platform-tests/html/canvas/offscreen/path-objects/2d.path.isPointInStroke.scaleddashes.worker-expected.txt
+new file mode 100644
+index 0000000000000..17e14ac4a043f
+--- /dev/null
++++ b/LayoutTests/platform/glib/imported/w3c/web-platform-tests/html/canvas/offscreen/path-objects/2d.path.isPointInStroke.scaleddashes.worker-expected.txt
+@@ -0,0 +1,3 @@
++
++PASS isPointInStroke() should return correct results on dashed paths at high scale factors
++
+diff --git a/LayoutTests/platform/ios/http/tests/blink/sendbeacon/beacon-same-origin-expected.txt b/LayoutTests/platform/ios/http/tests/blink/sendbeacon/beacon-same-origin-expected.txt
+deleted file mode 100644
+index 0f112f8d5cd7d..0000000000000
+--- a/LayoutTests/platform/ios/http/tests/blink/sendbeacon/beacon-same-origin-expected.txt
++++ /dev/null
+@@ -1,58 +0,0 @@
+-Testing navigator.sendBeacon() within same origin.
+-
+-On success, you will see a series of "PASS" messages, followed by "TEST COMPLETE".
+-
+-
+-Sending beacon with type: [object String]
+-PASS navigator.sendBeacon("resources/save-beacon.py?name=same-origin", payload); is true
+-PASS Beacon sent successfully
+-PASS Content-Type: text/plain;charset=UTF-8
+-PASS Origin: http://127.0.0.1:8000
+-PASS Referer: http://127.0.0.1:8000/blink/sendbeacon/beacon-same-origin.html
+-PASS Request-Method: POST
+-PASS Length: 10
+-PASS Body: SameOrigin
+-PASS
+-Sending beacon with type: [object Uint32Array]
+-PASS navigator.sendBeacon("resources/save-beacon.py?name=same-origin", payload); is true
+-PASS Beacon sent successfully
+-PASS Origin: http://127.0.0.1:8000
+-PASS Referer: http://127.0.0.1:8000/blink/sendbeacon/beacon-same-origin.html
+-PASS Request-Method: POST
+-PASS Length: 40
+-PASS Body: @\0\0\0A\0\0\0B\0\0\0C\0\0\0D\0\0\0E\0\0\0F\0\0\0G\0\0\0H\0\0\0I
+-PASS
+-Sending beacon with type: [object Blob]
+-PASS navigator.sendBeacon("resources/save-beacon.py?name=same-origin", payload); is true
+-PASS Beacon sent successfully
+-PASS Content-Type: text/plain;from-beacon=true
+-PASS Origin: http://127.0.0.1:8000
+-PASS Referer: http://127.0.0.1:8000/blink/sendbeacon/beacon-same-origin.html
+-PASS Request-Method: POST
+-PASS Length: 11
+-PASS Body: hello world
+-PASS
+-Sending beacon with type: [object FormData]
+-PASS navigator.sendBeacon("resources/save-beacon.py?name=same-origin", payload); is true
+-PASS Beacon sent successfully
+-PASS Content-Type: multipart/form-data;
+-PASS Origin: http://127.0.0.1:8000
+-PASS Referer: http://127.0.0.1:8000/blink/sendbeacon/beacon-same-origin.html
+-PASS Request-Method: POST
+-PASS Length: 9
+-PASS Body: key=value
+-PASS
+-Sending beacon with type: [object URLSearchParams]
+-PASS navigator.sendBeacon("resources/save-beacon.py?name=same-origin", payload); is true
+-PASS Beacon sent successfully
+-PASS Content-Type: application/x-www-form-urlencoded;charset=UTF-8
+-PASS Origin: http://127.0.0.1:8000
+-PASS Referer: http://127.0.0.1:8000/blink/sendbeacon/beacon-same-origin.html
+-PASS Request-Method: POST
+-PASS Length: 7
+-PASS Body: YT1iJmM9ZA==
+-PASS
+-PASS successfullyParsed is true
+-
+-TEST COMPLETE
+-
+diff --git a/LayoutTests/platform/ios/imported/w3c/web-platform-tests/content-security-policy/img-src/img-src-port-wildcard-allowed.sub-expected.txt b/LayoutTests/platform/ios/imported/w3c/web-platform-tests/content-security-policy/img-src/img-src-port-wildcard-allowed.sub-expected.txt
+deleted file mode 100644
+index 197d37c1f87a8..0000000000000
+--- a/LayoutTests/platform/ios/imported/w3c/web-platform-tests/content-security-policy/img-src/img-src-port-wildcard-allowed.sub-expected.txt
++++ /dev/null
+@@ -1,3 +0,0 @@
+-
+-PASS img-src with wildcard port should match any port
+-
+diff --git a/LayoutTests/platform/mac-wk2/http/tests/websocket/tests/hybi/handshake-fail-by-no-cr-expected.txt b/LayoutTests/platform/mac-wk2/http/tests/websocket/tests/hybi/handshake-fail-by-no-cr-expected.txt
+deleted file mode 100644
+index dfe6daf27ae4c..0000000000000
+--- a/LayoutTests/platform/mac-wk2/http/tests/websocket/tests/hybi/handshake-fail-by-no-cr-expected.txt
++++ /dev/null
+@@ -1,11 +0,0 @@
+-Handshake should fail when the first line does not end with CRLF.
+-
+-On success, you will see a series of "PASS" messages, followed by "TEST COMPLETE".
+-
+-Connected
+-FAIL connected should be false. Was true.
+-PASS wsOrigin is undefined.
+-PASS successfullyParsed is true
+-
+-TEST COMPLETE
+-
+diff --git a/LayoutTests/platform/mac/accessibility/parent-delete-expected.txt b/LayoutTests/platform/mac/accessibility/parent-delete-expected.txt
+deleted file mode 100644
+index b0b9342274357..0000000000000
+--- a/LayoutTests/platform/mac/accessibility/parent-delete-expected.txt
++++ /dev/null
+@@ -1,5 +0,0 @@
+-PASS successfullyParsed is true
+-
+-TEST COMPLETE
+-This test passes if there is no crash.
+-
+diff --git a/LayoutTests/platform/mac/compositing/geometry/ancestor-overflow-change-expected.txt b/LayoutTests/platform/mac/compositing/geometry/ancestor-overflow-change-expected.txt
+deleted file mode 100644
+index 1dbe122dc7569..0000000000000
+--- a/LayoutTests/platform/mac/compositing/geometry/ancestor-overflow-change-expected.txt
++++ /dev/null
+@@ -1,19 +0,0 @@
+-(GraphicsLayer
+-  (anchor 0.00 0.00)
+-  (bounds 800.00 600.00)
+-  (children 1
+-    (GraphicsLayer
+-      (bounds 800.00 600.00)
+-      (contentsOpaque 1)
+-      (children 1
+-        (GraphicsLayer
+-          (position 8.00 8.00)
+-          (bounds 100.00 100.00)
+-          (contentsOpaque 1)
+-          (transform [1.00 0.00 0.00 0.00] [0.00 1.00 0.00 0.00] [0.00 0.00 1.00 0.00] [0.00 0.00 1.00 1.00])
+-        )
+-      )
+-    )
+-  )
+-)
+-
+diff --git a/LayoutTests/platform/mac/compositing/overflow/overflow-auto-with-touch-toggle-expected.txt b/LayoutTests/platform/mac/compositing/overflow/overflow-auto-with-touch-toggle-expected.txt
+deleted file mode 100644
+index eda550d5957a4..0000000000000
+--- a/LayoutTests/platform/mac/compositing/overflow/overflow-auto-with-touch-toggle-expected.txt
++++ /dev/null
+@@ -1,49 +0,0 @@
+-(GraphicsLayer
+-  (anchor 0.00 0.00)
+-  (bounds 800.00 600.00)
+-  (children 1
+-    (GraphicsLayer
+-      (bounds 800.00 600.00)
+-      (contentsOpaque 1)
+-      (children 1
+-        (GraphicsLayer
+-          (position 8.00 8.00)
+-          (bounds 300.00 300.00)
+-          (children 2
+-            (GraphicsLayer
+-              (bounds 285.00 285.00)
+-              (children 1
+-                (GraphicsLayer
+-                  (anchor 0.00 0.00)
+-                  (bounds 1000.00 1000.00)
+-                  (drawsContent 1)
+-                )
+-              )
+-            )
+-            (GraphicsLayer
+-              (bounds 300.00 300.00)
+-              (children 3
+-                (GraphicsLayer
+-                  (position 0.00 285.00)
+-                  (bounds 285.00 15.00)
+-                  (drawsContent 1)
+-                )
+-                (GraphicsLayer
+-                  (position 285.00 0.00)
+-                  (bounds 15.00 285.00)
+-                  (drawsContent 1)
+-                )
+-                (GraphicsLayer
+-                  (position 285.00 285.00)
+-                  (bounds 15.00 15.00)
+-                  (drawsContent 1)
+-                )
+-              )
+-            )
+-          )
+-        )
+-      )
+-    )
+-  )
+-)
+-
+diff --git a/LayoutTests/platform/mac/compositing/repaint/invalidations-on-composited-layers-expected.txt b/LayoutTests/platform/mac/compositing/repaint/invalidations-on-composited-layers-expected.txt
+deleted file mode 100644
+index 045a4ded3ba19..0000000000000
+--- a/LayoutTests/platform/mac/compositing/repaint/invalidations-on-composited-layers-expected.txt
++++ /dev/null
+@@ -1,31 +0,0 @@
+-(repaint rects
+-  (rect 8 13 784 15)
+-  (rect 8 413 784 28)
+-  (rect 0 421 800 28)
+-)
+-(GraphicsLayer
+-  (anchor 0.00 0.00)
+-  (bounds 800.00 600.00)
+-  (children 1
+-    (GraphicsLayer
+-      (bounds 800.00 600.00)
+-      (contentsOpaque 1)
+-      (children 1
+-        (GraphicsLayer
+-          (position 8.00 41.00)
+-          (bounds 400.00 400.00)
+-          (contentsOpaque 1)
+-          (children 1
+-            (GraphicsLayer
+-              (position 50.00 50.00)
+-              (anchor 0.51 0.51)
+-              (bounds 75.00 75.00)
+-              (contentsOpaque 1)
+-            )
+-          )
+-        )
+-      )
+-    )
+-  )
+-)
+-
+diff --git a/LayoutTests/platform/mac/compositing/tiling/huge-layer-img-expected.txt b/LayoutTests/platform/mac/compositing/tiling/huge-layer-img-expected.txt
+deleted file mode 100644
+index 49f6bb0e58c6b..0000000000000
+--- a/LayoutTests/platform/mac/compositing/tiling/huge-layer-img-expected.txt
++++ /dev/null
+@@ -1,18 +0,0 @@
+-
+-(GraphicsLayer
+-  (anchor 0.00 0.00)
+-  (bounds 800.00 20053.00)
+-  (children 1
+-    (GraphicsLayer
+-      (bounds 800.00 20053.00)
+-      (contentsOpaque 1)
+-      (children 1
+-        (GraphicsLayer
+-          (position 8.00 8.00)
+-          (bounds 500.00 20000.00)
+-        )
+-      )
+-    )
+-  )
+-)
+-
+diff --git a/LayoutTests/platform/mac/fast/forms/focus-selection-textarea-expected.txt b/LayoutTests/platform/mac/fast/forms/focus-selection-textarea-expected.txt
+deleted file mode 100644
+index 34206d256b77a..0000000000000
+--- a/LayoutTests/platform/mac/fast/forms/focus-selection-textarea-expected.txt
++++ /dev/null
+@@ -1,75 +0,0 @@
+-EDITING DELEGATE: webViewDidChangeSelection:WebViewDidChangeSelectionNotification
+-EDITING DELEGATE: webViewDidChangeSelection:WebViewDidChangeSelectionNotification
+-EDITING DELEGATE: webViewDidChangeSelection:WebViewDidChangeSelectionNotification
+-EDITING DELEGATE: webViewDidChangeSelection:WebViewDidChangeSelectionNotification
+-EDITING DELEGATE: webViewDidChangeSelection:WebViewDidChangeSelectionNotification
+-EDITING DELEGATE: webViewDidChangeSelection:WebViewDidChangeSelectionNotification
+-EDITING DELEGATE: shouldChangeSelectedDOMRange:(null) toDOMRange:range from 0 of DIV > #document-fragment to 0 of DIV > #document-fragment affinity:NSSelectionAffinityDownstream stillSelecting:FALSE
+-EDITING DELEGATE: webViewDidChangeSelection:WebViewDidChangeSelectionNotification
+-EDITING DELEGATE: webViewDidChangeSelection:WebViewDidChangeSelectionNotification
+-EDITING DELEGATE: shouldChangeSelectedDOMRange:(null) toDOMRange:range from 5 of #text > BODY > HTML > #document to 5 of #text > BODY > HTML > #document affinity:NSSelectionAffinityDownstream stillSelecting:FALSE
+-EDITING DELEGATE: webViewDidChangeSelection:WebViewDidChangeSelectionNotification
+-EDITING DELEGATE: webViewDidChangeSelection:WebViewDidChangeSelectionNotification
+-EDITING DELEGATE: webViewDidChangeSelection:WebViewDidChangeSelectionNotification
+-EDITING DELEGATE: webViewDidChangeSelection:WebViewDidChangeSelectionNotification
+-EDITING DELEGATE: webViewDidChangeSelection:WebViewDidChangeSelectionNotification
+-EDITING DELEGATE: webViewDidChangeSelection:WebViewDidChangeSelectionNotification
+-EDITING DELEGATE: webViewDidChangeSelection:WebViewDidChangeSelectionNotification
+-<textarea> focus selection
+-
+-This test checks whether the selection is restored, cleared, or set to the full range when using different ways to focus a text area. These results all match Mozilla. When running manually, please follow the steps below. In the test harness, the test runs automatically.
+-
+-1) Hit tab, only the word "SUCCESS" should be selected:
+-2) Hit Ctrl-Option-J (or Alt-J on Windows), only the word "SUCCESS" should be selected:
+-3) , only the word "SUCCESS" should be selected:
+-4) Click in the input field, nothing should be selected:
+-5) Click this label, only the word "SUCCESS" should be selected:
+-6) Hit Ctrl-Option-U (or Alt-U on Windows), only the word "SUCCESS" should be selected:
+-7) , only the word "SUCCESS" should be selected:
+-8)  , only the word "SUCCESS" should be selected:
+-
+-
+-9) Hit Ctrl-Option-I (or Alt-I on Windows), only the word "SUCCESS" should be selected:
+-
+-
+-PASS first.selectionStart is 11
+-PASS first.selectionEnd is 18
+-FAIL first.selectionStart should be 11. Was 0.
+-FAIL first.selectionEnd should be 18. Was 0.
+-PASS second.selectionStart is 11
+-PASS second.selectionEnd is 18
+-PASS second.selectionStart is 11
+-PASS second.selectionEnd is 18
+-PASS third.selectionStart is 11
+-PASS third.selectionEnd is 18
+-PASS third.selectionStart is 11
+-PASS third.selectionEnd is 18
+-PASS fourth.selectionStart is 11
+-PASS fourth.selectionEnd is 18
+-PASS fourth.selectionStart is 0
+-PASS fourth.selectionEnd is 0
+-PASS fifth.selectionStart is 11
+-PASS fifth.selectionEnd is 18
+-PASS fifth.selectionStart is 11
+-PASS fifth.selectionEnd is 18
+-PASS sixth.selectionStart is 11
+-PASS sixth.selectionEnd is 18
+-PASS sixth.selectionStart is 11
+-PASS sixth.selectionEnd is 18
+-PASS seventh.selectionStart is 11
+-PASS seventh.selectionEnd is 18
+-PASS seventh.selectionStart is 11
+-PASS seventh.selectionEnd is 18
+-PASS eighth.selectionStart is 11
+-PASS eighth.selectionEnd is 18
+-PASS eighth.selectionStart is 11
+-PASS eighth.selectionEnd is 18
+-PASS ninth.selectionStart is 11
+-PASS ninth.selectionEnd is 18
+-PASS ninth.selectionStart is 11
+-PASS ninth.selectionEnd is 18
+-PASS successfullyParsed is true
+-Some tests failed.
+-
+-TEST COMPLETE
+-
+diff --git a/LayoutTests/platform/mac/fast/forms/range/slider-mouse-events-expected.txt b/LayoutTests/platform/mac/fast/forms/range/slider-mouse-events-expected.txt
+deleted file mode 100644
+index de45f4e7dcec5..0000000000000
+--- a/LayoutTests/platform/mac/fast/forms/range/slider-mouse-events-expected.txt
++++ /dev/null
+@@ -1,18 +0,0 @@
+-This tests that slider controls get mousedown, mousemove, input, and mouseup events and properly set its value.
+-
+-mousemove
+-mousedown
+-0
+-mousemove
+-input
+-mouseup
+-35
+-mousemove
+-mousedown
+-input
+-0
+-mousemove
+-input
+-mouseup
+-20
+-
+diff --git a/LayoutTests/platform/mac/fast/repaint/selection-gap-flipped-fixed-child-expected.txt b/LayoutTests/platform/mac/fast/repaint/selection-gap-flipped-fixed-child-expected.txt
+deleted file mode 100644
+index ad965c96c6c37..0000000000000
+--- a/LayoutTests/platform/mac/fast/repaint/selection-gap-flipped-fixed-child-expected.txt
++++ /dev/null
+@@ -1,5 +0,0 @@
+-Bug 111000: Selection gaps don't repaint correctly with transforms
+-This tests that fixed elements that get flipped are invalidated correctly. The box will be competely green if the selected area was invalidated correctly.
+-
+-
+-
+diff --git a/LayoutTests/platform/mac/http/tests/blink/sendbeacon/beacon-same-origin-expected.txt b/LayoutTests/platform/mac/http/tests/blink/sendbeacon/beacon-same-origin-expected.txt
+deleted file mode 100644
+index 0f112f8d5cd7d..0000000000000
+--- a/LayoutTests/platform/mac/http/tests/blink/sendbeacon/beacon-same-origin-expected.txt
++++ /dev/null
+@@ -1,58 +0,0 @@
+-Testing navigator.sendBeacon() within same origin.
+-
+-On success, you will see a series of "PASS" messages, followed by "TEST COMPLETE".
+-
+-
+-Sending beacon with type: [object String]
+-PASS navigator.sendBeacon("resources/save-beacon.py?name=same-origin", payload); is true
+-PASS Beacon sent successfully
+-PASS Content-Type: text/plain;charset=UTF-8
+-PASS Origin: http://127.0.0.1:8000
+-PASS Referer: http://127.0.0.1:8000/blink/sendbeacon/beacon-same-origin.html
+-PASS Request-Method: POST
+-PASS Length: 10
+-PASS Body: SameOrigin
+-PASS
+-Sending beacon with type: [object Uint32Array]
+-PASS navigator.sendBeacon("resources/save-beacon.py?name=same-origin", payload); is true
+-PASS Beacon sent successfully
+-PASS Origin: http://127.0.0.1:8000
+-PASS Referer: http://127.0.0.1:8000/blink/sendbeacon/beacon-same-origin.html
+-PASS Request-Method: POST
+-PASS Length: 40
+-PASS Body: @\0\0\0A\0\0\0B\0\0\0C\0\0\0D\0\0\0E\0\0\0F\0\0\0G\0\0\0H\0\0\0I
+-PASS
+-Sending beacon with type: [object Blob]
+-PASS navigator.sendBeacon("resources/save-beacon.py?name=same-origin", payload); is true
+-PASS Beacon sent successfully
+-PASS Content-Type: text/plain;from-beacon=true
+-PASS Origin: http://127.0.0.1:8000
+-PASS Referer: http://127.0.0.1:8000/blink/sendbeacon/beacon-same-origin.html
+-PASS Request-Method: POST
+-PASS Length: 11
+-PASS Body: hello world
+-PASS
+-Sending beacon with type: [object FormData]
+-PASS navigator.sendBeacon("resources/save-beacon.py?name=same-origin", payload); is true
+-PASS Beacon sent successfully
+-PASS Content-Type: multipart/form-data;
+-PASS Origin: http://127.0.0.1:8000
+-PASS Referer: http://127.0.0.1:8000/blink/sendbeacon/beacon-same-origin.html
+-PASS Request-Method: POST
+-PASS Length: 9
+-PASS Body: key=value
+-PASS
+-Sending beacon with type: [object URLSearchParams]
+-PASS navigator.sendBeacon("resources/save-beacon.py?name=same-origin", payload); is true
+-PASS Beacon sent successfully
+-PASS Content-Type: application/x-www-form-urlencoded;charset=UTF-8
+-PASS Origin: http://127.0.0.1:8000
+-PASS Referer: http://127.0.0.1:8000/blink/sendbeacon/beacon-same-origin.html
+-PASS Request-Method: POST
+-PASS Length: 7
+-PASS Body: YT1iJmM9ZA==
+-PASS
+-PASS successfullyParsed is true
+-
+-TEST COMPLETE
+-
+diff --git a/LayoutTests/platform/mac/imported/w3c/web-platform-tests/content-security-policy/img-src/img-src-port-wildcard-allowed.sub-expected.txt b/LayoutTests/platform/mac/imported/w3c/web-platform-tests/content-security-policy/img-src/img-src-port-wildcard-allowed.sub-expected.txt
+deleted file mode 100644
+index 197d37c1f87a8..0000000000000
+--- a/LayoutTests/platform/mac/imported/w3c/web-platform-tests/content-security-policy/img-src/img-src-port-wildcard-allowed.sub-expected.txt
++++ /dev/null
+@@ -1,3 +0,0 @@
+-
+-PASS img-src with wildcard port should match any port
+-
+diff --git a/LayoutTests/platform/ios/http/tests/websocket/tests/hybi/handshake-fail-by-no-cr-expected.txt b/LayoutTests/platform/wk2/http/tests/websocket/tests/hybi/handshake-fail-by-no-cr-expected.txt
+similarity index 100%
+rename from LayoutTests/platform/ios/http/tests/websocket/tests/hybi/handshake-fail-by-no-cr-expected.txt
+rename to LayoutTests/platform/wk2/http/tests/websocket/tests/hybi/handshake-fail-by-no-cr-expected.txt
+diff --git a/LayoutTests/platform/mac-wk2/imported/w3c/web-platform-tests/media-source/mediasource-addsourcebuffer-expected.txt b/LayoutTests/platform/wk2/imported/w3c/web-platform-tests/media-source/mediasource-addsourcebuffer-expected.txt
+similarity index 100%
+rename from LayoutTests/platform/mac-wk2/imported/w3c/web-platform-tests/media-source/mediasource-addsourcebuffer-expected.txt
+rename to LayoutTests/platform/wk2/imported/w3c/web-platform-tests/media-source/mediasource-addsourcebuffer-expected.txt

@@ -1,0 +1,303 @@
+From cc2d7f1dc81ab69f76dd5ab947ff4dc162a765ad Mon Sep 17 00:00:00 2001
+From: Mark Lam <mark.lam@apple.com>
+Date: Thu, 5 Nov 2026 07:50:50 -0800
+Subject: [PATCH] Clean up JavaScriptCore's process-entitlements.sh.
+ https://bugs.webkit.org/show_bug.cgi?id=330064 rdar://191753977
+
+Reviewed by Yusuke Suzuki.
+
+A lot of the entitlement setting functions are just duplicates of each other.  We'll try to
+make refactor them to build on each other so as to make it clear what is common and different
+between them.
+
+Refactoring changes:
+1. Move some lines in mac_process_jsc_entitlements() around to make the function a little
+   tidier, and the entitlements somewhat alphabetically sorted.
+2. Make mac_process_testapi_entitlements() call mac_process_jsc_entitlements().  The only
+   difference between the 2 is that the testapi one needs the additional
+   com.apple.rootless.storage.JavaScriptCore entitlement.
+
+3. Make maccatalyst_process_jsc_entitlements() call mac_process_jsc_entitlements().  The 2
+   are effectively equivalent.
+4. Make maccatalyst_process_testapi_entitlements() call mac_process_testapi_entitlements().
+   The 2 are effectively equivalent.
+   - The old version did not gate on WK_USE_RESTRICTED_ENTITLEMENTS.  However, MacCatalyst
+     is only built for Internal SDK.  So WK_USE_RESTRICTED_ENTITLEMENTS is always true,
+     making these equivalent to the Mac functions.
+
+5. Tidy / sort some entitlements in ios_family_process_jsc_entitlements() and
+   ios_family_process_jsc_tools_entitlements().
+
+Non-refactoring changes:
+6. mac_process_jsc_tools_entitlements():
+    - Rename from mac_process_mya_entitlements() so that it can be used for testLibJSCTools
+      as well.
+    - Add the com.apple.security.cs.debugger entitlement.  This is needed because mya and
+      testLibJSCTools exercise debugger functionality.  This is also needed for open source
+      builds.
+    - Add com.apple.security.fatal-exceptions to match entitlements of other processes.
+
+7. Remove maccatalyst_process_mya_entitlements().
+    - libJavaScriptCoreTools, mya, and testLibJSCTools are not supported for MacCatalyst.
+
+8. ios_family_process_jsc_tools_entitlements():
+    - Rename from ios_family_process_mya_entitlements() so that it can be used for
+      testLibJSCTools as well.
+    - Remove the com.apple.private.cs.debugger entitlement.  It has no effect on iOS.
+
+9. Remove WK_USE_RESTRICTED_ENTITLEMENTS gating for com.apple.security.get-task-allow.
+    - All these processes are for development purposes.  So, they should all be debuggable,
+      and need com.apple.security.get-task-allow.
+    - This include open source builds.  Hence, gating on WK_USE_RESTRICTED_ENTITLEMENTS
+      (Internal SDK) makes no sense.
+    - We retain the RC_XBS gate i.e. we don't want these debuggable on production builds.
+
+No new tests because this is a refactoring and test enhancement change.
+
+* Source/JavaScriptCore/Scripts/process-entitlements.sh:
+
+Canonical link: https://commits.webkit.org/325850@main
+---
+ .../Scripts/process-entitlements.sh           | 142 ++++--------------
+ 1 file changed, 26 insertions(+), 116 deletions(-)
+
+diff --git a/Source/JavaScriptCore/Scripts/process-entitlements.sh b/Source/JavaScriptCore/Scripts/process-entitlements.sh
+index 7e7a1ca0a55a1..5ada96644de36 100755
+--- a/Source/JavaScriptCore/Scripts/process-entitlements.sh
++++ b/Source/JavaScriptCore/Scripts/process-entitlements.sh
+@@ -13,6 +13,7 @@ function plistbuddy()
+ function mac_process_jsc_entitlements()
+ {
+     plistbuddy Add :com.apple.security.cs.allow-jit bool YES
++
+     if [[ "${WK_USE_FATAL_EXCEPTIONS}" == YES ]]
+     then
+         plistbuddy Add :com.apple.security.fatal-exceptions array
+@@ -26,9 +27,6 @@ function mac_process_jsc_entitlements()
+             plistbuddy Add :com.apple.private.pac.exception bool YES
+         fi
+ 
+-        plistbuddy Add :com.apple.security.cs.jit-write-allowlist bool YES
+-        plistbuddy Add :com.apple.developer.kernel.extended-virtual-addressing bool YES
+-
+         if [[ -z "${SKIP_ROSETTA_BREAKING_ENTITLEMENTS}" ]]
+         then
+             plistbuddy Add :com.apple.private.verified-jit bool YES
+@@ -36,63 +34,25 @@ function mac_process_jsc_entitlements()
+         fi
+ 
+         plistbuddy Add :com.apple.developer.hardened-process bool YES
++        plistbuddy Add :com.apple.developer.kernel.extended-virtual-addressing bool YES
++        plistbuddy Add :com.apple.security.cs.jit-write-allowlist bool YES
+     fi
+ }
+ 
+ function mac_process_testapi_entitlements()
+ {
+-    if [[ "${WK_USE_FATAL_EXCEPTIONS}" == YES ]]
+-    then
+-        plistbuddy Add :com.apple.security.fatal-exceptions array
+-        plistbuddy Add :com.apple.security.fatal-exceptions:0 string jit
+-    fi
++    mac_process_jsc_entitlements
++
+     if [[ "${WK_USE_RESTRICTED_ENTITLEMENTS}" == YES ]]
+     then
+-        if [[ "${WK_USE_FATAL_EXCEPTIONS}" == YES ]]
+-        then
+-            plistbuddy Add :com.apple.private.pac.exception bool YES
+-        fi
+-
+-        plistbuddy Add :com.apple.security.cs.allow-jit bool YES
+         plistbuddy Add :com.apple.rootless.storage.JavaScriptCore bool YES
+-
+-        plistbuddy Add :com.apple.security.cs.jit-write-allowlist bool YES
+-        plistbuddy Add :com.apple.developer.kernel.extended-virtual-addressing bool YES
+-
+-        if [[ -z "${SKIP_ROSETTA_BREAKING_ENTITLEMENTS}" ]]
+-        then
+-            plistbuddy Add :com.apple.private.verified-jit bool YES
+-            plistbuddy Add :com.apple.security.cs.single-jit bool YES
+-        fi
+-
+-        plistbuddy Add :com.apple.developer.hardened-process bool YES
+     fi
+ }
+ 
+-function mac_process_mya_entitlements()
++function mac_process_jsc_tools_entitlements()
+ {
+-    if [[ "${WK_USE_RESTRICTED_ENTITLEMENTS}" == YES ]]
+-    then
+-        plistbuddy Add :com.apple.private.cs.debugger bool YES
+-
+-        if [[ "${WK_USE_FATAL_EXCEPTIONS}" == YES ]]
+-        then
+-            plistbuddy Add :com.apple.private.pac.exception bool YES
+-        fi
+-
+-        plistbuddy Add :com.apple.developer.kernel.extended-virtual-addressing bool YES
+-
+-        plistbuddy Add :com.apple.developer.hardened-process bool YES
+-    fi
+-}
++    plistbuddy Add :com.apple.security.cs.debugger bool YES
+ 
+-# ========================================
+-# macCatalyst entitlements
+-# ========================================
+-
+-function maccatalyst_process_jsc_entitlements()
+-{
+-    plistbuddy Add :com.apple.security.cs.allow-jit bool YES
+     if [[ "${WK_USE_FATAL_EXCEPTIONS}" == YES ]]
+     then
+         plistbuddy Add :com.apple.security.fatal-exceptions array
+@@ -106,65 +66,24 @@ function maccatalyst_process_jsc_entitlements()
+             plistbuddy Add :com.apple.private.pac.exception bool YES
+         fi
+ 
+-        plistbuddy Add :com.apple.security.cs.jit-write-allowlist bool YES
+-        plistbuddy Add :com.apple.developer.kernel.extended-virtual-addressing bool YES
+-
+         plistbuddy Add :com.apple.developer.hardened-process bool YES
+-    fi
+-
+-    if [[ -z "${SKIP_ROSETTA_BREAKING_ENTITLEMENTS}" ]]
+-    then
+-        plistbuddy Add :com.apple.private.verified-jit bool YES
+-        plistbuddy Add :com.apple.security.cs.single-jit bool YES
++        plistbuddy Add :com.apple.developer.kernel.extended-virtual-addressing bool YES
++        plistbuddy Add :com.apple.private.cs.debugger bool YES
+     fi
+ }
+ 
+-function maccatalyst_process_testapi_entitlements()
+-{
+-    plistbuddy Add :com.apple.rootless.storage.JavaScriptCore bool YES
+-    plistbuddy Add :com.apple.security.cs.allow-jit bool YES
+-
+-    if [[ "${WK_USE_FATAL_EXCEPTIONS}" == YES ]]
+-    then
+-        plistbuddy Add :com.apple.security.fatal-exceptions array
+-        plistbuddy Add :com.apple.security.fatal-exceptions:0 string jit
+-    fi
+-
+-    if [[ "${WK_USE_RESTRICTED_ENTITLEMENTS}" == YES ]]
+-    then
+-        if [[ "${WK_USE_FATAL_EXCEPTIONS}" == YES ]]
+-        then
+-            plistbuddy Add :com.apple.private.pac.exception bool YES
+-        fi
+-
+-        plistbuddy Add :com.apple.developer.hardened-process bool YES
+-    fi
+-
+-    plistbuddy Add :com.apple.security.cs.jit-write-allowlist bool YES
+-    plistbuddy Add :com.apple.developer.kernel.extended-virtual-addressing bool YES
++# ========================================
++# macCatalyst entitlements
++# ========================================
+ 
+-    if [[ -z "${SKIP_ROSETTA_BREAKING_ENTITLEMENTS}" ]]
+-    then
+-        plistbuddy Add :com.apple.private.verified-jit bool YES
+-        plistbuddy Add :com.apple.security.cs.single-jit bool YES
+-    fi
++function maccatalyst_process_jsc_entitlements()
++{
++    mac_process_jsc_entitlements
+ }
+ 
+-function maccatalyst_process_mya_entitlements()
++function maccatalyst_process_testapi_entitlements()
+ {
+-    if [[ "${WK_USE_RESTRICTED_ENTITLEMENTS}" == YES ]]
+-    then
+-        plistbuddy Add :com.apple.private.cs.debugger bool YES
+-
+-        if [[ "${WK_USE_FATAL_EXCEPTIONS}" == YES ]]
+-        then
+-            plistbuddy Add :com.apple.private.pac.exception bool YES
+-        fi
+-
+-        plistbuddy Add :com.apple.developer.kernel.extended-virtual-addressing bool YES
+-
+-        plistbuddy Add :com.apple.developer.hardened-process bool YES
+-    fi
++    mac_process_testapi_entitlements
+ }
+ 
+ # ========================================
+@@ -196,24 +115,20 @@ function ios_family_process_jsc_entitlements()
+             plistbuddy Add :dynamic-codesigning bool YES
+         fi
+     fi
+-    plistbuddy Add :com.apple.developer.kernel.extended-virtual-addressing bool YES
++
+     plistbuddy Add :com.apple.developer.hardened-process bool YES
++    plistbuddy Add :com.apple.developer.kernel.extended-virtual-addressing bool YES
+ }
+ 
+-function ios_family_process_mya_entitlements()
++function ios_family_process_jsc_tools_entitlements()
+ {
+-    if [[ "${WK_USE_RESTRICTED_ENTITLEMENTS}" == YES ]]
+-    then
+-        plistbuddy Add :com.apple.private.cs.debugger bool YES
+-    fi
+-
+     if [[ "${WK_USE_FATAL_EXCEPTIONS}" == YES ]]
+     then
+         plistbuddy Add :com.apple.private.pac.exception bool YES
+     fi
+ 
+-    plistbuddy Add :com.apple.developer.kernel.extended-virtual-addressing bool YES
+     plistbuddy Add :com.apple.developer.hardened-process bool YES
++    plistbuddy Add :com.apple.developer.kernel.extended-virtual-addressing bool YES
+ }
+ 
+ rm -f "${WK_PROCESSED_XCENT_FILE}"
+@@ -224,7 +139,7 @@ then
+     [[ "${RC_XBS}" != YES ]] && plistbuddy Add :com.apple.security.get-task-allow bool YES
+ elif [[ "${WK_PLATFORM_NAME}" == macosx ]]
+ then
+-    [[ "${RC_XBS}" != YES ]] && [[ "${WK_USE_RESTRICTED_ENTITLEMENTS}" == YES ]] && plistbuddy Add :com.apple.security.get-task-allow bool YES
++    [[ "${RC_XBS}" != YES ]] && plistbuddy Add :com.apple.security.get-task-allow bool YES
+ 
+     if [[ "${PRODUCT_NAME}" == jsc ||
+           "${PRODUCT_NAME}" == dynbench ||
+@@ -236,9 +151,8 @@ then
+           "${PRODUCT_NAME}" == testmem ||
+           "${PRODUCT_NAME}" == testRegExp ]]; then mac_process_jsc_entitlements
+     elif [[ "${PRODUCT_NAME}" == testapi ]]; then mac_process_testapi_entitlements
+-    elif [[ "${PRODUCT_NAME}" == mya ]]; then mac_process_mya_entitlements
+-    # testLibJSCTools only ever snapshots its own process, which needs no entitlement.
+-    elif [[ "${PRODUCT_NAME}" == testLibJSCTools ]]; then true
++    elif [[ "${PRODUCT_NAME}" == mya ||
++        "${PRODUCT_NAME}" == testLibJSCTools ]]; then mac_process_jsc_tools_entitlements
+     else echo "Unsupported/unknown product: ${PRODUCT_NAME}"
+     fi
+ elif [[ "${WK_PLATFORM_NAME}" == maccatalyst || "${WK_PLATFORM_NAME}" == iosmac ]]
+@@ -255,9 +169,6 @@ then
+           "${PRODUCT_NAME}" == testmem ||
+           "${PRODUCT_NAME}" == testRegExp ]]; then maccatalyst_process_jsc_entitlements
+     elif [[ "${PRODUCT_NAME}" == testapi ]]; then maccatalyst_process_testapi_entitlements
+-    elif [[ "${PRODUCT_NAME}" == mya ]]; then maccatalyst_process_mya_entitlements
+-    # testLibJSCTools only ever snapshots its own process, which needs no entitlement.
+-    elif [[ "${PRODUCT_NAME}" == testLibJSCTools ]]; then true
+     else echo "Unsupported/unknown product: ${PRODUCT_NAME}"
+     fi
+ elif [[ "${WK_PLATFORM_NAME}" == iphoneos ||
+@@ -275,9 +186,8 @@ then
+           "${PRODUCT_NAME}" == testmasm ||
+           "${PRODUCT_NAME}" == testmem ||
+           "${PRODUCT_NAME}" == testRegExp ]]; then ios_family_process_jsc_entitlements
+-    elif [[ "${PRODUCT_NAME}" == mya ]]; then ios_family_process_mya_entitlements
+-    # testLibJSCTools only ever snapshots its own process, which needs no entitlement.
+-    elif [[ "${PRODUCT_NAME}" == testLibJSCTools ]]; then true
++    elif [[ "${PRODUCT_NAME}" == mya ||
++        "${PRODUCT_NAME}" == testLibJSCTools ]]; then ios_family_process_jsc_tools_entitlements
+     else echo "Unsupported/unknown product: ${PRODUCT_NAME}"
+     fi
+ else

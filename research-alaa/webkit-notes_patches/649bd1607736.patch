@@ -1,0 +1,104 @@
+From 649bd1607736c8079ddc13ffc1d371e7228deac9 Mon Sep 17 00:00:00 2001
+From: Roberto Rodriguez <roberto_rodriguez2@apple.com>
+Date: Fri, 23 Oct 2026 14:17:57 -0700
+Subject: [PATCH] A navigated-to about:blank loses its history entry to the
+ next navigation https://bugs.webkit.org/show_bug.cgi?id=327847
+ rdar://190237322
+
+Reviewed by Basuke Suzuki.
+
+In content-security-policy/inheritance/history-iframe.sub.html the expected file has FAIL for the
+subtest "History navigation in iframe: "about:blank" document is navigated back from history
+cross-origin.". This was introduced in WPT re-import (318368@main).
+
+HistoryController::currentItemShouldBeReplaced() returns true for any about:blank history item with
+no previous item, even when the document is not the initial about:blank. The next navigation in that
+frame then replaces the about:blank entry instead of adding one, so history.back() goes to the page
+before it and the test times out waiting for the iframe to show about:blank.
+
+Fix by returning false from currentItemShouldBeReplaced() when the current document is not the
+initial about:blank.
+
+The test still fails with site isolation (webkit.org/b/327859) because history traversal issues.
+
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/inheritance/history-iframe.sub-expected.txt:
+* LayoutTests/platform/ios-site-isolation/TestExpectations:
+* LayoutTests/platform/ios/TestExpectations:
+* LayoutTests/platform/mac-site-isolation/TestExpectations:
+* Source/WebCore/loader/HistoryController.cpp:
+(WebCore::HistoryController::currentItemShouldBeReplaced const):
+
+Canonical link: https://commits.webkit.org/324566@main
+---
+ .../inheritance/history-iframe.sub-expected.txt                | 2 +-
+ LayoutTests/platform/ios-site-isolation/TestExpectations       | 1 +
+ LayoutTests/platform/ios/TestExpectations                      | 2 --
+ LayoutTests/platform/mac-site-isolation/TestExpectations       | 2 +-
+ Source/WebCore/loader/HistoryController.cpp                    | 3 +++
+ 5 files changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/inheritance/history-iframe.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/inheritance/history-iframe.sub-expected.txt
+index 1378ddb2c4ddb..3e8d07b788e9d 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/inheritance/history-iframe.sub-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/inheritance/history-iframe.sub-expected.txt
+@@ -1,7 +1,7 @@
+ 
+ 
+ PASS History navigation in iframe: "about:blank" document is navigated back from history same-origin.
+-FAIL History navigation in iframe: "about:blank" document is navigated back from history cross-origin. step_wait_func: Wait for the iframe to navigate. Timed out waiting on condition
++PASS History navigation in iframe: "about:blank" document is navigated back from history cross-origin.
+ PASS History navigation in iframe: blob URL document is navigated back from history same-origin.
+ PASS History navigation in iframe: blob URL document is navigated back from history cross-origin.
+ PASS History navigation in iframe: data URL document is navigated back from history same-origin.
+diff --git a/LayoutTests/platform/ios-site-isolation/TestExpectations b/LayoutTests/platform/ios-site-isolation/TestExpectations
+index f97385c1af58b..306d63b0591bb 100644
+--- a/LayoutTests/platform/ios-site-isolation/TestExpectations
++++ b/LayoutTests/platform/ios-site-isolation/TestExpectations
+@@ -30,6 +30,7 @@ imported/w3c/web-platform-tests/html/semantics/interactive-elements/the-details-
+ imported/w3c/web-platform-tests/webcodecs/videoFrame-serialization.crossAgentCluster.https.html [ Failure ]
+ media/audio-play-with-video-element-interrupted.html [ Pass Failure Timeout ]
+ imported/w3c/web-platform-tests/content-security-policy/inheritance/history.sub.html [ Failure ]
++webkit.org/b/327859 imported/w3c/web-platform-tests/content-security-policy/inheritance/history-iframe.sub.html [ Failure ]
+ imported/w3c/web-platform-tests/webrtc/RTCPeerConnection-getStats.https.html?rest [ Pass Failure ]
+ imported/w3c/web-platform-tests/webrtc/RTCRtpReceiver-getSynchronizationSources.https.html [ Pass Failure ]
+ webaudio/MediaElementAudioSource/mediaelementaudiosourcenode-channel-count.html [ Pass Failure ]
+diff --git a/LayoutTests/platform/ios/TestExpectations b/LayoutTests/platform/ios/TestExpectations
+index c8469fbe59f58..6f8266e0cf754 100644
+--- a/LayoutTests/platform/ios/TestExpectations
++++ b/LayoutTests/platform/ios/TestExpectations
+@@ -10301,8 +10301,6 @@ webkit.org/b/325197 css3/filters/backdrop/backdrop-filter-fractional-translation
+ [ Debug ] imported/w3c/web-platform-tests/shadow-dom/cross-shadow-boundary-selection-splittext-crash.html [ Pass Timeout ]
+ [ Debug ] imported/w3c/web-platform-tests/web-locks/acquire.https.any.sharedworker.html [ Pass Failure ]
+ 
+-webkit.org/b/246372 [ Release ] imported/w3c/web-platform-tests/content-security-policy/inheritance/history-iframe.sub.html [ Pass Failure ]
+-
+ webkit.org/b/326104 [ Release ] imported/w3c/web-platform-tests/css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/baseline/row-grid-lanes-item-baseline-subgrid-001.html [ ImageOnlyFailure ]
+ webkit.org/b/326104 [ Release ] imported/w3c/web-platform-tests/css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/baseline/row-grid-lanes-item-baseline-subgrid-005.html [ ImageOnlyFailure ]
+ webkit.org/b/326104 [ Release ] imported/w3c/web-platform-tests/css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/baseline/row-grid-lanes-item-baseline-subgrid-004.html [ ImageOnlyFailure ]
+diff --git a/LayoutTests/platform/mac-site-isolation/TestExpectations b/LayoutTests/platform/mac-site-isolation/TestExpectations
+index a0129481923c4..7b4f44b68e2cd 100644
+--- a/LayoutTests/platform/mac-site-isolation/TestExpectations
++++ b/LayoutTests/platform/mac-site-isolation/TestExpectations
+@@ -32,7 +32,7 @@ webkit.org/b/311836 http/tests/site-isolation/inspector/page/set-emulated-media-
+ http/wpt/webrtc/third-party-frame-ice-candidate-filtering.html [ Failure ]
+ imported/w3c/web-platform-tests/cookies/partitioned-cookies/partitioned-cookies.tentative.https.html [ Failure ]
+ imported/w3c/web-platform-tests/content-security-policy/inheritance/history.sub.html [ Failure ]
+-imported/w3c/web-platform-tests/content-security-policy/inheritance/history-iframe.sub.html [ Failure ]
++webkit.org/b/327859 imported/w3c/web-platform-tests/content-security-policy/inheritance/history-iframe.sub.html [ Failure ]
+ imported/w3c/web-platform-tests/html/semantics/embedded-content/media-elements/event_pause_noautoplay.html [ Pass Failure ]
+ imported/w3c/web-platform-tests/html/semantics/embedded-content/media-elements/event_play_noautoplay.html [ Pass Failure ]
+ imported/w3c/web-platform-tests/html/semantics/embedded-content/media-elements/track/track-element/track-cues-pause-on-exit.html [ Pass Failure ]
+diff --git a/Source/WebCore/loader/HistoryController.cpp b/Source/WebCore/loader/HistoryController.cpp
+index 52ca511b4ec45..9fa249f2bbaea 100644
+--- a/Source/WebCore/loader/HistoryController.cpp
++++ b/Source/WebCore/loader/HistoryController.cpp
+@@ -837,6 +837,9 @@ bool HistoryController::currentItemShouldBeReplaced() const
+     //  "If the browsing context's session history contains only one Document,
+     //   and that was the about:blank Document created when the browsing context
+     //   was created, then the navigation must be done with replacement enabled."
++    if (auto* documentLoader = m_frame->loader().documentLoader(); !documentLoader || documentLoader->isInitialAboutBlank() != IsInitialAboutBlank::Yes)
++        return false;
++
+     RefPtr currentItem = m_currentItem;
+     return currentItem && !m_previousItem && equalIgnoringASCIICase(currentItem->urlString(), aboutBlankURL().string());
+ }

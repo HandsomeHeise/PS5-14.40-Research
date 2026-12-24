@@ -1,0 +1,43 @@
+From ca52864a40c41d9b62d5aedba6b782df19400564 Mon Sep 17 00:00:00 2001
+From: Ronan Turner <ronan_turner@apple.com>
+Date: Thu, 10 Dec 2026 01:50:12 -0800
+Subject: [PATCH] REGRESSION(329435@main): iOS builds fail with unrecognized
+ class "SecurityOverridesManager"
+ https://bugs.webkit.org/show_bug.cgi?id=335314 rdar://194758927
+
+Unreviewed build fix.
+
+329435@main added SecurityOverridesObserver, which uses the
+SecurityOverridesManager class and its overridesForCategory:completion:
+SPI without an allowlist entry, so audit-spi fails builds where
+HAVE(SECURITY_OVERRIDES) is enabled. This adds a suitable entry to
+AllowedSPI.toml to address this, gated behind the define.
+
+* Source/WebKit/Configurations/AllowedSPI.toml:
+
+Canonical link: https://commits.webkit.org/329563@main
+---
+ Source/WebKit/Configurations/AllowedSPI.toml | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/Source/WebKit/Configurations/AllowedSPI.toml b/Source/WebKit/Configurations/AllowedSPI.toml
+index d18d87d0043d1..6f7fcea2a6ca8 100644
+--- a/Source/WebKit/Configurations/AllowedSPI.toml
++++ b/Source/WebKit/Configurations/AllowedSPI.toml
+@@ -1516,3 +1516,16 @@ symbols = [
+ [[equivalent-api]]
+ request = "rdar://194669220"
+ symbols = ["_AXSFullKeyboardAccessEnabled"]
++
++# Used to receive temporary, device-wide overrides to security-related Web
++# Preferences (such as ForceEnhancedSecurity) from the system's Security
++# Overrides store. This is an Apple-specific management feature with no
++# web-visible effect beyond the preferences it sets; other browsers can manage
++# their own settings.
++[[not-web-essential]]
++request = "rdar://194770594"
++classes = ["SecurityOverridesManager"]
++selectors = [
++    { name = "overridesForCategory:completion:", class = "SecurityOverridesManager" },
++]
++requires = ["HAVE_SECURITY_OVERRIDES"]

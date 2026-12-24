@@ -1,0 +1,321 @@
+From 502ae040957aa482e7a50f24bde55d2f06144e80 Mon Sep 17 00:00:00 2001
+From: Sihui Liu <sihui_liu@apple.com>
+Date: Thu, 29 Oct 2026 16:55:13 -0700
+Subject: [PATCH] Use-after-free in SQLiteIDBBackingStore::unregisterCursor in
+ the Networking process rdar://186257319
+
+Reviewed by Chris Dumez.
+
+SQLiteIDBBackingStore's members are destroyed in reverse declaration order, so m_cursors -- a non-owning registry of the
+cursors its transactions have opened -- is freed before m_transactions. Each ~SQLiteIDBTransaction then runs
+clearCursors() -> m_backingStore->unregisterCursor() -> m_cursors.remove(), which probes the freed bucket table,
+destroys the CheckedPtr it finds there and writes the deleted-bucket sentinel back: a heap use-after-free in the
+Networking process.
+
+Destroy m_transactions at the top of closeSQLiteDB(), so every transaction is finished before any member's destruction.
+This is put in closeSQLiteDB() rather than the destructor body, and rather than swapping the two declarations, because
+it is the single funnel where the SQLiteDatabase dies and the transactions need it alive to roll back --
+SQLiteTransaction holds a CheckedRef to it, which dangles the same way today. The "if (m_sqliteDB)" guard is dropped so
+a store already closed via close() cannot skip the cleanup. SQLiteMemoryIDBBackingStore inherits this unchanged, so
+transient databases are covered.
+
+Added one test per teardown path: performCurrentDeleteOperation() -> deleteBackingStore(), tryClose() -> close(), and
+immediateClose() -> close(). Each opens a readwrite transaction, churns cursors to keep it active, then from inside a
+cursor callback issues an over-quota put followed by the teardown trigger, so the transaction's abort is still queued
+when the backing store is destroyed. They call setOriginQuotaRatioEnabled(false) so that an over-quota write becomes an
+asynchronous quota-increase request; when the ratio-based origin quota applies, OriginQuotaManager has no increase
+function and denies the request synchronously instead.
+
+The new tests trip debug-only assertions in UniqueIDBDatabase and UniqueIDBDatabaseConnection teardown due to a
+pre-existing issue: UniqueIDBDatabaseTransaction::abortWithoutCallback() performs a zero-byte requestSpace(), which
+queues behind the in-flight quota increase, so teardown is reached with entries still in m_inProgressTransactions. It is
+a correctness problem, not a security one -- with the SQLiteIDBBackingStore change the backing store is destroyed
+cleanly either way, and the request continuations already null-check m_backingStore. Also, the fix would be non-trivial.
+Therefore, make these tests skipped in debug build for now and track the debug assertion fix separately in
+rdar://186427316.
+
+Tests: storage/indexeddb/clear-data-with-stalled-abort-crash.html
+       storage/indexeddb/close-database-with-stalled-abort-crash.html
+       storage/indexeddb/delete-database-with-stalled-abort-crash.html
+
+* LayoutTests/TestExpectations:
+* LayoutTests/storage/indexeddb/clear-data-with-stalled-abort-crash-expected.txt: Added.
+* LayoutTests/storage/indexeddb/clear-data-with-stalled-abort-crash.html: Added.
+* LayoutTests/storage/indexeddb/close-database-with-stalled-abort-crash-expected.txt: Added.
+* LayoutTests/storage/indexeddb/close-database-with-stalled-abort-crash.html: Added.
+* LayoutTests/storage/indexeddb/delete-database-with-stalled-abort-crash-expected.txt: Added.
+* LayoutTests/storage/indexeddb/delete-database-with-stalled-abort-crash.html: Added.
+* Source/WebCore/Modules/indexeddb/server/SQLiteIDBBackingStore.cpp:
+(WebCore::IDBServer::SQLiteIDBBackingStore::~SQLiteIDBBackingStore):
+(WebCore::IDBServer::SQLiteIDBBackingStore::closeSQLiteDB):
+
+Originally-landed-as: 316606.602@safari-7625-branch (04337b65513c). rdar://191059574
+Canonical link: https://commits.webkit.org/325195@main
+---
+ LayoutTests/TestExpectations                  |  6 ++
+ ...data-with-stalled-abort-crash-expected.txt |  1 +
+ .../clear-data-with-stalled-abort-crash.html  | 57 +++++++++++++++++++
+ ...base-with-stalled-abort-crash-expected.txt |  1 +
+ ...ose-database-with-stalled-abort-crash.html | 55 ++++++++++++++++++
+ ...base-with-stalled-abort-crash-expected.txt |  1 +
+ ...ete-database-with-stalled-abort-crash.html | 57 +++++++++++++++++++
+ .../server/SQLiteIDBBackingStore.cpp          |  8 ++-
+ 8 files changed, 184 insertions(+), 2 deletions(-)
+ create mode 100644 LayoutTests/storage/indexeddb/clear-data-with-stalled-abort-crash-expected.txt
+ create mode 100644 LayoutTests/storage/indexeddb/clear-data-with-stalled-abort-crash.html
+ create mode 100644 LayoutTests/storage/indexeddb/close-database-with-stalled-abort-crash-expected.txt
+ create mode 100644 LayoutTests/storage/indexeddb/close-database-with-stalled-abort-crash.html
+ create mode 100644 LayoutTests/storage/indexeddb/delete-database-with-stalled-abort-crash-expected.txt
+ create mode 100644 LayoutTests/storage/indexeddb/delete-database-with-stalled-abort-crash.html
+
+diff --git a/LayoutTests/TestExpectations b/LayoutTests/TestExpectations
+index 545a57cf4e88c..2923c37a719d6 100644
+--- a/LayoutTests/TestExpectations
++++ b/LayoutTests/TestExpectations
+@@ -279,6 +279,12 @@ fast/shapes/shape-outside-floats/shape-outside-imagedata-overflow.html [ Skip ]
+ [ Debug ] security/decode-buffer-size.html [ Skip ]
+ [ Debug ] security/text-decode-long-strings.html [ Skip ]
+ 
++# These hit debug-only assertions in UniqueIDBDatabase teardown, so we skip them there.
++# <rdar://186427316>
++[ Debug ] storage/indexeddb/clear-data-with-stalled-abort-crash.html [ Skip ]
++[ Debug ] storage/indexeddb/close-database-with-stalled-abort-crash.html [ Skip ]
++[ Debug ] storage/indexeddb/delete-database-with-stalled-abort-crash.html [ Skip ]
++
+ # Only iOS supports QuickLook
+ quicklook [ Skip ]
+ http/tests/quicklook [ Skip ]
+diff --git a/LayoutTests/storage/indexeddb/clear-data-with-stalled-abort-crash-expected.txt b/LayoutTests/storage/indexeddb/clear-data-with-stalled-abort-crash-expected.txt
+new file mode 100644
+index 0000000000000..730ebf66a0da4
+--- /dev/null
++++ b/LayoutTests/storage/indexeddb/clear-data-with-stalled-abort-crash-expected.txt
+@@ -0,0 +1 @@
++This test passes if it doesn't crash.
+diff --git a/LayoutTests/storage/indexeddb/clear-data-with-stalled-abort-crash.html b/LayoutTests/storage/indexeddb/clear-data-with-stalled-abort-crash.html
+new file mode 100644
+index 0000000000000..f20a0716f5001
+--- /dev/null
++++ b/LayoutTests/storage/indexeddb/clear-data-with-stalled-abort-crash.html
+@@ -0,0 +1,57 @@
++<!DOCTYPE html>
++<script>
++// Stalled-abort arrangement from delete-database-with-stalled-abort-crash.html, with the teardown
++// coming from website data deletion instead of the page.
++if (window.testRunner) {
++    testRunner.dumpAsText();
++    testRunner.waitUntilDone();
++    testRunner.setOriginQuotaRatioEnabled(false);
++}
++
++const databaseName = "clear-data-with-stalled-abort-crash";
++const openRequest = indexedDB.open(databaseName, 1);
++
++openRequest.onupgradeneeded = event => {
++    const store = event.target.result.createObjectStore("store");
++    for (let i = 0; i < 3; ++i)
++        store.put("value" + i, i);
++};
++
++openRequest.onsuccess = () => {
++    const database = openRequest.result;
++    const transaction = database.transaction("store", "readwrite");
++    const store = transaction.objectStore("store");
++    let openedCursors = 0;
++
++    const burst = () => {
++        // Each over-quota put costs another UI process round trip, widening the stall.
++        for (let i = 0; i < 12; ++i)
++            store.put(new Uint8Array(16 * 1024 * 1024), 999 + i);
++        testRunner?.clearAllDatabases();
++        setTimeout(() => testRunner?.notifyDone(), 500);
++    };
++
++    // Firing from inside a cursor callback keeps the transaction active with cursors registered.
++    const churnCursor = () => {
++        const cursorRequest = store.openCursor();
++        cursorRequest.onsuccess = event => {
++            if (++openedCursors == 5) {
++                burst();
++                return;
++            }
++            const cursor = event.target.result;
++            if (cursor)
++                cursor.continue();
++            else
++                churnCursor();
++        };
++        cursorRequest.onerror = () => { };
++    };
++    churnCursor();
++};
++
++openRequest.onerror = () => testRunner?.notifyDone();
++</script>
++<div>
++    This test passes if it doesn't crash.
++</div>
+diff --git a/LayoutTests/storage/indexeddb/close-database-with-stalled-abort-crash-expected.txt b/LayoutTests/storage/indexeddb/close-database-with-stalled-abort-crash-expected.txt
+new file mode 100644
+index 0000000000000..730ebf66a0da4
+--- /dev/null
++++ b/LayoutTests/storage/indexeddb/close-database-with-stalled-abort-crash-expected.txt
+@@ -0,0 +1 @@
++This test passes if it doesn't crash.
+diff --git a/LayoutTests/storage/indexeddb/close-database-with-stalled-abort-crash.html b/LayoutTests/storage/indexeddb/close-database-with-stalled-abort-crash.html
+new file mode 100644
+index 0000000000000..c77cb648610b9
+--- /dev/null
++++ b/LayoutTests/storage/indexeddb/close-database-with-stalled-abort-crash.html
+@@ -0,0 +1,55 @@
++<!DOCTYPE html>
++<script>
++// Stalled-abort arrangement from delete-database-with-stalled-abort-crash.html, minus the delete.
++if (window.testRunner) {
++    testRunner.dumpAsText();
++    testRunner.waitUntilDone();
++    testRunner.setOriginQuotaRatioEnabled(false);
++}
++
++const databaseName = "close-database-with-stalled-abort-crash";
++const openRequest = indexedDB.open(databaseName, 1);
++
++openRequest.onupgradeneeded = event => {
++    const store = event.target.result.createObjectStore("store");
++    for (let i = 0; i < 3; ++i)
++        store.put("value" + i, i);
++};
++
++openRequest.onsuccess = () => {
++    const database = openRequest.result;
++    const transaction = database.transaction("store", "readwrite");
++    const store = transaction.objectStore("store");
++    let openedCursors = 0;
++
++    const burst = () => {
++        store.put(new Uint8Array(8 * 1024 * 1024), 999);
++        transaction.abort();
++        database.close();
++        setTimeout(() => testRunner?.notifyDone(), 500);
++    };
++
++    // Firing from inside a cursor callback keeps the transaction active with cursors registered.
++    const churnCursor = () => {
++        const cursorRequest = store.openCursor();
++        cursorRequest.onsuccess = event => {
++            if (++openedCursors == 5) {
++                burst();
++                return;
++            }
++            const cursor = event.target.result;
++            if (cursor)
++                cursor.continue();
++            else
++                churnCursor();
++        };
++        cursorRequest.onerror = () => { };
++    };
++    churnCursor();
++};
++
++openRequest.onerror = () => testRunner?.notifyDone();
++</script>
++<div>
++    This test passes if it doesn't crash.
++</div>
+diff --git a/LayoutTests/storage/indexeddb/delete-database-with-stalled-abort-crash-expected.txt b/LayoutTests/storage/indexeddb/delete-database-with-stalled-abort-crash-expected.txt
+new file mode 100644
+index 0000000000000..730ebf66a0da4
+--- /dev/null
++++ b/LayoutTests/storage/indexeddb/delete-database-with-stalled-abort-crash-expected.txt
+@@ -0,0 +1 @@
++This test passes if it doesn't crash.
+diff --git a/LayoutTests/storage/indexeddb/delete-database-with-stalled-abort-crash.html b/LayoutTests/storage/indexeddb/delete-database-with-stalled-abort-crash.html
+new file mode 100644
+index 0000000000000..21d41f585ebca
+--- /dev/null
++++ b/LayoutTests/storage/indexeddb/delete-database-with-stalled-abort-crash.html
+@@ -0,0 +1,57 @@
++<!DOCTYPE html>
++<script>
++// The put must exceed the origin quota: the abort's own space check then queues behind the
++// resulting quota-increase round trip, leaving the transaction live when the delete runs.
++if (window.testRunner) {
++    testRunner.dumpAsText();
++    testRunner.waitUntilDone();
++    testRunner.setOriginQuotaRatioEnabled(false);
++}
++
++const databaseName = "delete-database-with-stalled-abort-crash";
++const openRequest = indexedDB.open(databaseName, 1);
++
++openRequest.onupgradeneeded = event => {
++    const store = event.target.result.createObjectStore("store");
++    for (let i = 0; i < 3; ++i)
++        store.put("value" + i, i);
++};
++
++openRequest.onsuccess = () => {
++    const database = openRequest.result;
++    const transaction = database.transaction("store", "readwrite");
++    const store = transaction.objectStore("store");
++    let openedCursors = 0;
++
++    const burst = () => {
++        store.put(new Uint8Array(8 * 1024 * 1024), 999);
++        indexedDB.deleteDatabase(databaseName);
++        transaction.abort();
++        database.close();
++        setTimeout(() => testRunner?.notifyDone(), 500);
++    };
++
++    // Firing from inside a cursor callback keeps the transaction active with cursors registered.
++    const churnCursor = () => {
++        const cursorRequest = store.openCursor();
++        cursorRequest.onsuccess = event => {
++            if (++openedCursors == 5) {
++                burst();
++                return;
++            }
++            const cursor = event.target.result;
++            if (cursor)
++                cursor.continue();
++            else
++                churnCursor();
++        };
++        cursorRequest.onerror = () => { };
++    };
++    churnCursor();
++};
++
++openRequest.onerror = () => testRunner?.notifyDone();
++</script>
++<div>
++    This test passes if it doesn't crash.
++</div>
+diff --git a/Source/WebCore/Modules/indexeddb/server/SQLiteIDBBackingStore.cpp b/Source/WebCore/Modules/indexeddb/server/SQLiteIDBBackingStore.cpp
+index c8ed3511f7988..03e168911c074 100644
+--- a/Source/WebCore/Modules/indexeddb/server/SQLiteIDBBackingStore.cpp
++++ b/Source/WebCore/Modules/indexeddb/server/SQLiteIDBBackingStore.cpp
+@@ -265,8 +265,7 @@ SQLiteIDBBackingStore::SQLiteIDBBackingStore(const IDBDatabaseIdentifier& identi
+ 
+ SQLiteIDBBackingStore::~SQLiteIDBBackingStore()
+ {
+-    if (m_sqliteDB)
+-        closeSQLiteDB();
++    closeSQLiteDB();
+ }
+ 
+ static IDBError createOrMigrateRecordsTableIfNecessary(SQLiteDatabase& database)
+@@ -3052,6 +3051,11 @@ void SQLiteIDBBackingStore::close()
+ 
+ void SQLiteIDBBackingStore::closeSQLiteDB()
+ {
++    // Transactions roll back through the database and unregister their cursors, so they must be
++    // destroyed before either goes away.
++    m_transactions.clear();
++    ASSERT(m_cursors.isEmpty());
++
+     for (size_t i = 0; i < static_cast<int>(SQL::Invalid); ++i)
+         m_cachedStatements[i] = nullptr;
+ 

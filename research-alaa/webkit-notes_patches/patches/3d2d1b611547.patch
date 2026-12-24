@@ -1,0 +1,333 @@
+From 3d2d1b61154767aa9ebf155874acdc5416d016f7 Mon Sep 17 00:00:00 2001
+From: Timothy Hatcher <timothy@apple.com>
+Date: Thu, 10 Dec 2026 14:17:19 -0800
+Subject: [PATCH] [Site Isolation] Web Extension content scripts don't match
+ frames whose parent is a cross-site iframe. https://webkit.org/b/335189
+ rdar://problem/194245883
+
+Reviewed by Elijah Sawyers.
+
+Content scripts and style sheets that use match_about_blank or match_origin_as_fallback match an
+about:blank, blob: or data: frame against its parent frame's URL. That lookup went through the parent
+Document, which only exists when the parent frame is in the same process. With Site Isolation, a frame
+that another frame navigates to about:blank commits in the navigating frame's process, so its parent
+can be a RemoteFrame. The lookup found no parent document, the frame was matched as about:blank, and
+nothing was injected.
+
+Add UserContentURLPattern::urlForMatching() so scripts and style sheets share one lookup. It uses the
+parent document's URL when the parent is local, as before. When the parent is a RemoteFrame it uses
+the parent's synced security origin, the only part of its URL known in this process, so match patterns
+with a path do not match such a frame. Chromium and Firefox also match an opaque frame by its parent's
+origin without a path.
+
+Add tests for a matching origin, a non-matching origin and a manifest without match_about_blank. Only
+the first fails without the fix.
+
+* Source/WebCore/dom/ExtensionStyleSheets.cpp:
+(WebCore::ExtensionStyleSheets::updateInjectedStyleSheetCache const): Use urlForMatching().
+* Source/WebCore/page/LocalFrame.cpp:
+(WebCore::LocalFrame::injectUserScriptImmediately): Ditto.
+* Source/WebCore/page/UserContentURLPattern.cpp:
+(WebCore::UserContentURLPattern::urlForMatching): Added. Fall back to the remote parent's origin.
+* Source/WebCore/page/UserContentURLPattern.h:
+* Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolationWebExtensionTests.swift:
+(SiteIsolationWebExtensionTests.contentScriptMatchesAboutBlankFrameWhoseParentIsInAnotherProcess): Added.
+(SiteIsolationWebExtensionTests.contentScriptSkipsAboutBlankFrameWhoseParentOriginDoesNotMatch): Added.
+(SiteIsolationWebExtensionTests.contentScriptSkipsAboutBlankWithoutMatchAboutBlank): Added.
+(SiteIsolationWebExtensionTests.loadAboutBlankFrameWhoseParentIsInAnotherProcess): Added.
+
+Canonical link: https://commits.webkit.org/329671@main
+---
+ Source/WebCore/dom/ExtensionStyleSheets.cpp   |  20 +--
+ Source/WebCore/page/LocalFrame.cpp            |  20 +--
+ Source/WebCore/page/UserContentURLPattern.cpp |  43 +++++++
+ Source/WebCore/page/UserContentURLPattern.h   |   6 +
+ .../SiteIsolationWebExtensionTests.swift      | 116 ++++++++++++++++++
+ 5 files changed, 167 insertions(+), 38 deletions(-)
+
+diff --git a/Source/WebCore/dom/ExtensionStyleSheets.cpp b/Source/WebCore/dom/ExtensionStyleSheets.cpp
+index c7b14db9781aa..303aa5cdbd42f 100644
+--- a/Source/WebCore/dom/ExtensionStyleSheets.cpp
++++ b/Source/WebCore/dom/ExtensionStyleSheets.cpp
+@@ -151,25 +151,7 @@ void ExtensionStyleSheets::updateInjectedStyleSheetCache() const
+         if (userStyleSheet.injectedFrames() == UserContentInjectedFrames::InjectInTopFrameOnly && frame && !frame->isMainFrame())
+             return false;
+ 
+-        auto url = document->url();
+-
+-        if (RefPtr parentDocument = document->parentDocument()) {
+-            switch (userStyleSheet.matchParentFrame()) {
+-            case UserContentMatchParentFrame::ForOpaqueOrigins:
+-                if (url.protocolIsAbout() || url.protocolIsBlob() || url.protocolIsData())
+-                    url = parentDocument->url();
+-                break;
+-
+-            case UserContentMatchParentFrame::ForAboutBlank:
+-                if (url.isAboutBlank())
+-                    url = parentDocument->url();
+-                break;
+-
+-            case UserContentMatchParentFrame::Never:
+-                break;
+-            }
+-        }
+-
++        auto url = UserContentURLPattern::urlForMatching(document, userStyleSheet.matchParentFrame());
+         return UserContentURLPattern::matchesPatterns(url, userStyleSheet.allowlist(), userStyleSheet.blocklist());
+     };
+ 
+diff --git a/Source/WebCore/page/LocalFrame.cpp b/Source/WebCore/page/LocalFrame.cpp
+index e1d1c4a30af52..cc6bf9c761eec 100644
+--- a/Source/WebCore/page/LocalFrame.cpp
++++ b/Source/WebCore/page/LocalFrame.cpp
+@@ -844,25 +844,7 @@ void LocalFrame::injectUserScriptImmediately(DOMWrapperWorld& world, const UserS
+     if (script.injectedFrames() == UserContentInjectedFrames::InjectInTopFrameOnly && !isMainFrame())
+         return;
+ 
+-    auto url = document->url();
+-
+-    if (RefPtr parentDocument = document->parentDocument()) {
+-        switch (script.matchParentFrame()) {
+-        case UserContentMatchParentFrame::ForOpaqueOrigins:
+-            if (url.protocolIsAbout() || url.protocolIsBlob() || url.protocolIsData())
+-                url = parentDocument->url();
+-            break;
+-
+-        case UserContentMatchParentFrame::ForAboutBlank:
+-            if (url.isAboutBlank())
+-                url = parentDocument->url();
+-            break;
+-
+-        case UserContentMatchParentFrame::Never:
+-            break;
+-        }
+-    }
+-
++    auto url = UserContentURLPattern::urlForMatching(*document, script.matchParentFrame());
+     if (!UserContentURLPattern::matchesPatterns(url, script.allowlist(), script.blocklist()))
+         return;
+ 
+diff --git a/Source/WebCore/page/UserContentURLPattern.cpp b/Source/WebCore/page/UserContentURLPattern.cpp
+index dddff5ac3a333..a01dc68a0a6fc 100644
+--- a/Source/WebCore/page/UserContentURLPattern.cpp
++++ b/Source/WebCore/page/UserContentURLPattern.cpp
+@@ -26,8 +26,14 @@
+ #include "config.h"
+ #include "UserContentURLPattern.h"
+ 
++#include "Document.h"
++#include "FrameDestructionObserverInlines.h"
++#include "LocalFrame.h"
++#include "LocalFrameInlines.h"
+ #include "PublicSuffixStore.h"
+ #include "RegistrableDomain.h"
++#include "SecurityOrigin.h"
++#include "UserContentTypes.h"
+ #include <wtf/Borrow.h>
+ #include <wtf/NeverDestroyed.h>
+ #include <wtf/StdLibExtras.h>
+@@ -119,6 +125,43 @@ bool UserContentURLPattern::operator==(const UserContentURLPattern& other) const
+         && m_scheme == other.m_scheme && m_host == other.m_host && m_path == other.m_path);
+ }
+ 
++URL UserContentURLPattern::urlForMatching(const Document& document, UserContentMatchParentFrame matchParentFrame)
++{
++    auto url = document.url();
++
++    bool shouldMatchParentFrame = false;
++    switch (matchParentFrame) {
++    case UserContentMatchParentFrame::ForOpaqueOrigins:
++        shouldMatchParentFrame = url.protocolIsAbout() || url.protocolIsBlob() || url.protocolIsData();
++        break;
++    case UserContentMatchParentFrame::ForAboutBlank:
++        shouldMatchParentFrame = url.isAboutBlank();
++        break;
++    case UserContentMatchParentFrame::Never:
++        break;
++    }
++
++    if (!shouldMatchParentFrame)
++        return url;
++
++    RefPtr frame = document.frame();
++    RefPtr parentFrame = frame ? frame->tree().parent() : nullptr;
++    if (!parentFrame)
++        return url;
++
++    if (RefPtr localParentFrame = dynamicDowncast<LocalFrame>(*parentFrame)) {
++        if (RefPtr parentDocument = localParentFrame->document())
++            return parentDocument->url();
++        return url;
++    }
++
++    // The parent's document is in another process, so match against its origin, the only part of its URL known here.
++    RefPtr parentOrigin = parentFrame->frameDocumentSecurityOrigin();
++    if (!parentOrigin || parentOrigin->isOpaque())
++        return url;
++    return parentOrigin->toURL();
++}
++
+ bool UserContentURLPattern::matchesPatterns(const URL& url, const Vector<String>& allowlist, const Vector<String>& blocklist)
+ {
+     // In order for a URL to be a match it has to be present in the allowlist and not present in the blocklist.
+diff --git a/Source/WebCore/page/UserContentURLPattern.h b/Source/WebCore/page/UserContentURLPattern.h
+index c5aa74a23088f..b3520f0fce862 100644
+--- a/Source/WebCore/page/UserContentURLPattern.h
++++ b/Source/WebCore/page/UserContentURLPattern.h
+@@ -31,8 +31,11 @@
+ 
+ namespace WebCore {
+ 
++class Document;
+ class RegistrableDomain;
+ 
++enum class UserContentMatchParentFrame : uint8_t;
++
+ class UserContentURLPattern {
+ public:
+     UserContentURLPattern() = default;
+@@ -86,6 +89,9 @@ class UserContentURLPattern {
+ 
+     static bool matchesPatterns(const URL&, const Vector<String>& allowlist, const Vector<String>& blocklist);
+ 
++    // The URL to match user content patterns against for the document, which is the parent frame's URL for some documents.
++    static URL urlForMatching(const Document&, UserContentMatchParentFrame);
++
+     WEBCORE_EXPORT static std::optional<RegistrableDomain> siteMatchedByPatterns(const Vector<UserContentURLPattern>&);
+ 
+ private:
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolationWebExtensionTests.swift b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolationWebExtensionTests.swift
+index 8c1de7a9e68db..58c39d00d663e 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolationWebExtensionTests.swift
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolationWebExtensionTests.swift
+@@ -27,7 +27,10 @@ import Foundation
+ private import TestWebKitAPILibrary
+ import Testing
+ import WebKit
++private import WebKit_Private.WKFrameInfoPrivate
+ private import WebKit_Private.WKWebExtensionPrivate
++private import WebKit_Private.WKWebViewPrivate
++private import WebKit_Private._WKFrameTreeNode
+ 
+ import struct Foundation.URL
+ import struct Swift.String
+@@ -80,6 +83,119 @@ struct SiteIsolationWebExtensionTests {
+             #expect(resourceText == "extension resource")
+         }
+     }
++
++    @Test
++    func contentScriptMatchesAboutBlankFrameWhoseParentIsInAnotherProcess() async throws {
++        let result = try await loadAboutBlankFrameWhoseParentIsInAnotherProcess(matchPattern: "*://webkit.org/*", matchAboutBlank: true)
++        #expect(result.injected == "true")
++        #expect(result.backgroundColor == "rgb(0, 128, 0)")
++    }
++
++    @Test
++    func contentScriptSkipsAboutBlankFrameWhoseParentOriginDoesNotMatch() async throws {
++        let result = try await loadAboutBlankFrameWhoseParentIsInAnotherProcess(matchPattern: "*://example.org/*", matchAboutBlank: true)
++        #expect(result.injected == "not injected")
++        #expect(result.backgroundColor == "rgba(0, 0, 0, 0)")
++    }
++
++    @Test
++    func contentScriptSkipsAboutBlankWithoutMatchAboutBlank() async throws {
++        let result = try await loadAboutBlankFrameWhoseParentIsInAnotherProcess(matchPattern: "*://webkit.org/*", matchAboutBlank: false)
++        #expect(result.injected == "not injected")
++        #expect(result.backgroundColor == "rgba(0, 0, 0, 0)")
++    }
++
++    private func loadAboutBlankFrameWhoseParentIsInAnotherProcess(
++        matchPattern: String,
++        matchAboutBlank: Bool
++    ) async throws -> (injected: String, backgroundColor: String) {
++        var server = try HTTPServer(protocol: .httpsProxy) {
++            Route("/mainframe") {
++                "<iframe src='https://webkit.org/iframe'></iframe>"
++            }
++
++            Route("/iframe") {
++                "<iframe src='https://webkit.org/nested'></iframe>"
++            }
++
++            Route("/nested") {
++                "<body>nested text</body>"
++            }
++        }
++
++        let manifest: [String: Any] = [
++            "manifest_version": 3,
++            "content_scripts": [
++                [
++                    "matches": [matchPattern],
++                    "match_about_blank": matchAboutBlank,
++                    "all_frames": true,
++                    "js": ["content.js"],
++                    "css": ["content.css"],
++                ]
++            ],
++        ]
++
++        let resources: [String: Any] = [
++            "content.js": "document.documentElement.dataset.injected = 'true'",
++            "content.css": "body { background-color: rgb(0, 128, 0) !important; }",
++        ]
++
++        var result = (injected: "", backgroundColor: "")
++
++        try await server.run { serverConfiguration in
++            let controller = WKWebExtensionController(configuration: .nonPersistent())
++            let webExtension = try #require(WKWebExtension(manifestDictionary: manifest, resources: resources))
++            let context = WKWebExtensionContext(for: webExtension)
++            context.hasAccessToPrivateData = true
++            try controller.load(context)
++            context.setPermissionStatus(.grantedExplicitly, for: try #require(URL(string: "https://webkit.org/")))
++
++            let configuration = WKWebViewConfiguration(httpsProxyFor: serverConfiguration)
++            configuration.webExtensionController = controller
++
++            let (webView, navigationDelegate) = siteIsolatedWebViewAndDelegate(configuration: configuration)
++            webView.load(URLRequest(url: try #require(URL(string: "https://example.com/mainframe"))))
++            try await navigationDelegate.waitForDidFinishNavigation()
++            try await waitForCondition("the nested iframe to be in the frame tree") {
++                let mainFrame: _WKFrameTreeNode? = await webView._frames()
++                return mainFrame?.childFrames.first?.childFrames.first != nil
++            }
++
++            // The main frame starts the navigation, so the about:blank document loads in the main frame's process
++            // while its parent, the webkit.org iframe, stays in its own process.
++            try await webView.callJavaScript { "frames[0].frames[0].location = 'about:blank'" }
++
++            var aboutBlankFrame: WKFrameInfo?
++            try await waitForCondition("the nested iframe to load about:blank") {
++                let mainFrame: _WKFrameTreeNode? = await webView._frames()
++                guard let frame = mainFrame?.childFrames.first?.childFrames.first?.info else {
++                    return false
++                }
++                aboutBlankFrame = frame
++                let isLoaded = try? await webView.callJavaScript(returning: Bool.self, in: frame) {
++                    "return location.href == 'about:blank' && document.readyState == 'complete'"
++                }
++                return isLoaded ?? false
++            }
++
++            let mainFrame = try #require(await webView._frames())
++            let nestedFrame = try #require(aboutBlankFrame)
++            #expect(nestedFrame._processIdentifier == mainFrame.info._processIdentifier)
++
++            let injected = try await webView.callJavaScript(returning: String.self, in: nestedFrame) {
++                "return document.documentElement.dataset.injected ?? 'not injected'"
++            }
++
++            let backgroundColor = try await webView.callJavaScript(returning: String.self, in: nestedFrame) {
++                "return getComputedStyle(document.body).backgroundColor"
++            }
++
++            result = (injected, backgroundColor)
++        }
++
++        return result
++    }
+ }
+ 
+ #endif // ENABLE_WK_WEB_EXTENSIONS

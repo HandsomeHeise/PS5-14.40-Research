@@ -1,0 +1,1627 @@
+From 4c54bb31e84b34d1ea49748e55bcdbad1499629a Mon Sep 17 00:00:00 2001
+From: Kiet Ho <kiet.ho@apple.com>
+Date: Thu, 5 Nov 2026 19:13:31 -0800
+Subject: [PATCH] Import WPT /css/css-ui/ rdar://191796300
+ https://bugs.webkit.org/show_bug.cgi?id=330095
+
+Reviewed by Anne van Kesteren.
+
+Upstream commit: https://github.com/web-platform-tests/wpt/commit/fec74d50c1ef5dc3ebb3cc06f566144319571122
+
+* LayoutTests/TestExpectations:
+* LayoutTests/imported/w3c/resources/resource-files.json:
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-animation-expected.txt: Added.
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-animation.html: Added.
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-cyclic-expected.txt: Added.
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-cyclic.html: Added.
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-resolution-expected.txt: Added.
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-resolution.html: Added.
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-text-keyword-resolution-expected.txt: Added.
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-text-keyword-resolution.html: Added.
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/appearance-display-001-expected.txt: Added.
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/appearance-display-001.html: Added.
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/caret-color-block-shape-text-color-004-expected.html: Removed.
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/caret-color-block-shape-text-color-004-ref.html: Removed.
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/caret-color-block-shape-text-color-004.html: Removed.
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-auto-sensitive-text-input-expected.html: Removed.
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-auto-sensitive-text-input-ref.html: Removed.
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-auto-sensitive-text-input.html: Removed.
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-computed-expected.txt: Removed.
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-computed.html: Removed.
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-non-sensitive-elements-expected.html: Removed.
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-non-sensitive-elements-ref.html: Removed.
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-non-sensitive-elements.html: Removed.
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-none-sensitive-text-input-expected.html: Removed.
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-none-sensitive-text-input-ref.html: Removed.
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-none-sensitive-text-input.html: Removed.
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-parsing-expected.txt: Removed.
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-parsing.html: Removed.
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/caret-color-computed-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/caret-color-computed.html:
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/caret-color-invalid-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/caret-color-invalid.html:
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/caret-color-valid-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/caret-color-valid.html:
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/outline-color-computed-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/outline-color-computed.html:
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/outline-valid-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/outline-valid.html:
+* LayoutTests/imported/w3c/web-platform-tests/css/css-ui/w3c-import.log:
+
+Canonical link: https://commits.webkit.org/325899@main
+---
+ LayoutTests/TestExpectations                  |   1 -
+ .../w3c/resources/resource-files.json         |   6 +-
+ ...ccent-color-keyword-animation-expected.txt |   5 +
+ .../accent-color-keyword-animation.html       |  59 ++
+ .../accent-color-keyword-cyclic-expected.txt  |   6 +
+ .../css-ui/accent-color-keyword-cyclic.html   |  63 +++
+ ...cent-color-keyword-resolution-expected.txt |   8 +
+ .../accent-color-keyword-resolution.html      | 101 ++++
+ ...color-text-keyword-resolution-expected.txt |   5 +
+ .../accent-color-text-keyword-resolution.html |  38 ++
+ .../appearance-display-001-expected.txt       | 527 ++++++++++++++++++
+ .../css/css-ui/appearance-display-001.html    |  43 ++
+ ...r-block-shape-text-color-004-expected.html |  12 -
+ ...-color-block-shape-text-color-004-ref.html |  12 -
+ ...aret-color-block-shape-text-color-004.html |  21 -
+ ...ty-auto-sensitive-text-input-expected.html |   6 -
+ ...ecurity-auto-sensitive-text-input-ref.html |   6 -
+ ...ut-security-auto-sensitive-text-input.html |   9 -
+ .../input-security-computed-expected.txt      |   6 -
+ .../css/css-ui/input-security-computed.html   |  23 -
+ ...urity-non-sensitive-elements-expected.html |  12 -
+ ...t-security-non-sensitive-elements-ref.html |  12 -
+ ...input-security-non-sensitive-elements.html |  15 -
+ ...ty-none-sensitive-text-input-expected.html |   3 -
+ ...ecurity-none-sensitive-text-input-ref.html |   3 -
+ ...ut-security-none-sensitive-text-input.html |   9 -
+ .../input-security-parsing-expected.txt       |  12 -
+ .../css/css-ui/input-security-parsing.html    |  21 -
+ .../parsing/caret-color-computed-expected.txt |   3 -
+ .../css-ui/parsing/caret-color-computed.html  |   5 -
+ .../parsing/caret-color-invalid-expected.txt  |   5 +
+ .../css-ui/parsing/caret-color-invalid.html   |   9 +-
+ .../parsing/caret-color-valid-expected.txt    |   3 -
+ .../css/css-ui/parsing/caret-color-valid.html |   7 +-
+ .../outline-color-computed-expected.txt       |   2 +-
+ .../parsing/outline-color-computed.html       |   1 +
+ .../css-ui/parsing/outline-valid-expected.txt |   4 +-
+ .../css/css-ui/parsing/outline-valid.html     |  12 +-
+ .../css/css-ui/w3c-import.log                 |  29 +-
+ 39 files changed, 896 insertions(+), 228 deletions(-)
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-animation-expected.txt
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-animation.html
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-cyclic-expected.txt
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-cyclic.html
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-resolution-expected.txt
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-resolution.html
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-text-keyword-resolution-expected.txt
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-text-keyword-resolution.html
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/css/css-ui/appearance-display-001-expected.txt
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/css/css-ui/appearance-display-001.html
+ delete mode 100644 LayoutTests/imported/w3c/web-platform-tests/css/css-ui/caret-color-block-shape-text-color-004-expected.html
+ delete mode 100644 LayoutTests/imported/w3c/web-platform-tests/css/css-ui/caret-color-block-shape-text-color-004-ref.html
+ delete mode 100644 LayoutTests/imported/w3c/web-platform-tests/css/css-ui/caret-color-block-shape-text-color-004.html
+ delete mode 100644 LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-auto-sensitive-text-input-expected.html
+ delete mode 100644 LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-auto-sensitive-text-input-ref.html
+ delete mode 100644 LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-auto-sensitive-text-input.html
+ delete mode 100644 LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-computed-expected.txt
+ delete mode 100644 LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-computed.html
+ delete mode 100644 LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-non-sensitive-elements-expected.html
+ delete mode 100644 LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-non-sensitive-elements-ref.html
+ delete mode 100644 LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-non-sensitive-elements.html
+ delete mode 100644 LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-none-sensitive-text-input-expected.html
+ delete mode 100644 LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-none-sensitive-text-input-ref.html
+ delete mode 100644 LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-none-sensitive-text-input.html
+ delete mode 100644 LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-parsing-expected.txt
+ delete mode 100644 LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-parsing.html
+
+diff --git a/LayoutTests/TestExpectations b/LayoutTests/TestExpectations
+index 51632237d6f3e..eafbf19204c68 100644
+--- a/LayoutTests/TestExpectations
++++ b/LayoutTests/TestExpectations
+@@ -5280,7 +5280,6 @@ webkit.org/b/319405 imported/w3c/web-platform-tests/css/css-ui/caret-color-bar-s
+ webkit.org/b/319405 imported/w3c/web-platform-tests/css/css-ui/caret-color-block-shape-text-color-001.html [ ImageOnlyFailure ]
+ webkit.org/b/319405 imported/w3c/web-platform-tests/css/css-ui/caret-color-block-shape-text-color-002.html [ ImageOnlyFailure ]
+ webkit.org/b/319405 imported/w3c/web-platform-tests/css/css-ui/caret-color-block-shape-text-color-003.html [ ImageOnlyFailure ]
+-webkit.org/b/319405 imported/w3c/web-platform-tests/css/css-ui/caret-color-block-shape-text-color-004.html [ ImageOnlyFailure ]
+ webkit.org/b/319405 imported/w3c/web-platform-tests/css/css-ui/caret-color-block-shape-text-color-005.html [ ImageOnlyFailure ]
+ webkit.org/b/319405 imported/w3c/web-platform-tests/css/css-ui/caret-color-underscore-shape-text-color.html [ ImageOnlyFailure ]
+ webkit.org/b/319405 imported/w3c/web-platform-tests/css/css-ui/caret-eol-004.tentative.html [ ImageOnlyFailure ]
+diff --git a/LayoutTests/imported/w3c/resources/resource-files.json b/LayoutTests/imported/w3c/resources/resource-files.json
+index 24d0086c6948e..eb5f0d8d20ee9 100644
+--- a/LayoutTests/imported/w3c/resources/resource-files.json
++++ b/LayoutTests/imported/w3c/resources/resource-files.json
+@@ -10090,7 +10090,6 @@
+         "web-platform-tests/css/css-ui/caret-color-block-shape-text-color-001-ref.html",
+         "web-platform-tests/css/css-ui/caret-color-block-shape-text-color-002-ref.html",
+         "web-platform-tests/css/css-ui/caret-color-block-shape-text-color-003-ref.html",
+-        "web-platform-tests/css/css-ui/caret-color-block-shape-text-color-004-ref.html",
+         "web-platform-tests/css/css-ui/caret-color-non-block-shape-text-color-ref.html",
+         "web-platform-tests/css/css-ui/caret-shape-block-001-ref.html",
+         "web-platform-tests/css/css-ui/caret-shape-block-001-rtl-ref.html",
+@@ -10131,9 +10130,6 @@
+         "web-platform-tests/css/css-ui/compute-kind-widget-fallback-select-menulist-button-ref.html",
+         "web-platform-tests/css/css-ui/compute-kind-widget-fallback-textarea-ref.html",
+         "web-platform-tests/css/css-ui/compute-kind-widget-no-fallback-ref.html",
+-        "web-platform-tests/css/css-ui/input-security-auto-sensitive-text-input-ref.html",
+-        "web-platform-tests/css/css-ui/input-security-non-sensitive-elements-ref.html",
+-        "web-platform-tests/css/css-ui/input-security-none-sensitive-text-input-ref.html",
+         "web-platform-tests/css/css-ui/negative-outline-offset-ref.html",
+         "web-platform-tests/css/css-ui/nothing-below-ref.html",
+         "web-platform-tests/css/css-ui/outline-009-ref.html",
+@@ -10148,6 +10144,8 @@
+         "web-platform-tests/css/css-ui/outline-offset-inset-006-notref.html",
+         "web-platform-tests/css/css-ui/outline-offset-table-001-notref.html",
+         "web-platform-tests/css/css-ui/outline-style-inherit-ref.html",
++        "web-platform-tests/css/css-ui/outline-svg-container-001-ref.html",
++        "web-platform-tests/css/css-ui/outline-svg-container-auto-001-ref.html",
+         "web-platform-tests/css/css-ui/pointer-events-no-scrollbars-001-ref.html",
+         "web-platform-tests/css/css-ui/reference/box-sizing-001-ref.html",
+         "web-platform-tests/css/css-ui/reference/box-sizing-007-ref.html",
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-animation-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-animation-expected.txt
+new file mode 100644
+index 0000000000000..90e6f756cf256
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-animation-expected.txt
+@@ -0,0 +1,5 @@
++
++FAIL AccentColor mirrors accent-color while animating assert_equals: expected "rgb(255, 165, 0)" but got "rgb(0, 122, 255)"
++FAIL Animated AccentColor updates when accent-color changes assert_equals: expected "rgb(1, 2, 3)" but got "rgb(0, 122, 255)"
++FAIL Animated AccentColorText updates when accent-color changes assert_equals: expected "rgb(255, 255, 255)" but got "rgb(0, 0, 0)"
++
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-animation.html b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-animation.html
+new file mode 100644
+index 0000000000000..cd23f66202482
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-animation.html
+@@ -0,0 +1,59 @@
++<!DOCTYPE html>
++<title>CSS: AccentColor and AccentColorText animation</title>
++<link rel="help" href="https://drafts.csswg.org/css-ui-4/#widget-accent">
++<link rel="help" href="https://www.w3.org/TR/css-color-4/#css-system-colors">
++<meta name="assert" content="AccentColor and AccentColorText resolve against the computed accent-color property during color interpolation, and animated values update when accent-color changes.">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++
++<div id="ancestor">
++  <div id="descendant"></div>
++</div>
++
++<script>
++  const ancestor = document.getElementById("ancestor");
++  const descendant = document.getElementById("descendant");
++
++  test(() => {
++    ancestor.style.accentColor = "rgb(255, 165, 0)";
++    const anim = descendant.animate(
++        [{ backgroundColor: "AccentColor" },
++         { backgroundColor: "AccentColor" }],
++        { duration: 1000 });
++    anim.pause();
++    anim.currentTime = anim.effect.getComputedTiming().duration / 2;
++    assert_equals(getComputedStyle(descendant).backgroundColor,
++                  "rgb(255, 165, 0)");
++    anim.cancel();
++  }, "AccentColor mirrors accent-color while animating");
++
++  test(() => {
++    ancestor.style.accentColor = "rgb(1, 2, 3)";
++    const anim = descendant.animate(
++        [{ backgroundColor: "rgb(0, 0, 0)" },
++         { backgroundColor: "AccentColor" }],
++        { duration: 1000, fill: "both" });
++    anim.pause();
++    anim.currentTime = anim.effect.getComputedTiming().duration;
++    assert_equals(getComputedStyle(descendant).backgroundColor,
++                  "rgb(1, 2, 3)");
++    ancestor.style.accentColor = "rgb(4, 5, 6)";
++    assert_equals(getComputedStyle(descendant).backgroundColor,
++                  "rgb(4, 5, 6)");
++    anim.cancel();
++  }, "Animated AccentColor updates when accent-color changes");
++
++  test(() => {
++    ancestor.style.accentColor = "rgb(240, 240, 240)";
++    const anim = descendant.animate(
++        [{ color: "rgb(128, 128, 128)" },
++         { color: "AccentColorText" }],
++        { duration: 1000, fill: "both" });
++    anim.pause();
++    anim.currentTime = anim.effect.getComputedTiming().duration;
++    assert_equals(getComputedStyle(descendant).color, "rgb(0, 0, 0)");
++    ancestor.style.accentColor = "rgb(10, 10, 10)";
++    assert_equals(getComputedStyle(descendant).color, "rgb(255, 255, 255)");
++    anim.cancel();
++  }, "Animated AccentColorText updates when accent-color changes");
++</script>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-cyclic-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-cyclic-expected.txt
+new file mode 100644
+index 0000000000000..3da4dedcd77b9
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-cyclic-expected.txt
+@@ -0,0 +1,6 @@
++
++FAIL AccentColor mirrors accent-color: currentcolor assert_equals: expected "rgb(0, 128, 0)" but got "rgb(0, 122, 255)"
++FAIL accent-color: currentcolor resolves against the element's own color assert_equals: expected "rgb(9, 8, 7)" but got "rgb(0, 122, 255)"
++FAIL accent-color: AccentColor resolves to the parent's accent-color assert_equals: expected "rgb(20, 40, 60)" but got "rgb(0, 122, 255)"
++FAIL Cyclic color: AccentColor with accent-color: currentcolor uses the parent color assert_equals: expected "rgb(70, 80, 90)" but got "rgb(0, 122, 255)"
++
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-cyclic.html b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-cyclic.html
+new file mode 100644
+index 0000000000000..a62369aa04769
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-cyclic.html
+@@ -0,0 +1,63 @@
++<!DOCTYPE html>
++<title>CSS: AccentColor / AccentColorText cyclic and currentcolor resolution</title>
++<link rel="help" href="https://drafts.csswg.org/css-ui-4/#widget-accent">
++<link rel="help" href="https://www.w3.org/TR/css-color-4/#css-system-colors">
++<meta name="assert" content="Using the AccentColor/AccentColorText keywords in the accent-color property looks at the parent element's accent-color (breaking the otherwise cyclic self-reference); using them anywhere else, including in color, resolves normally against this element's own computed accent-color. accent-color: currentcolor resolves against the element's own color.">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++
++<div id="currentcolorancestor" style="color: rgb(0, 128, 0); accent-color: currentcolor">
++  <div id="currentcolordescendant"></div>
++</div>
++<div id="cycleaccentparent" style="accent-color: rgb(20, 40, 60)">
++  <div id="cycleaccentchild"></div>
++</div>
++<div id="cyclecolorparent" style="color: rgb(70, 80, 90); accent-color: rgb(1, 2, 3)">
++  <div id="cyclecolorchild"
++       style="color: AccentColor; accent-color: currentcolor"></div>
++</div>
++<div id="owncolorparent" style="color: rgb(1, 2, 3)">
++  <div id="owncolorchild"
++       style="color: rgb(9, 8, 7); accent-color: currentcolor"></div>
++</div>
++
++<script>
++  test(function() {
++    // accent-color: currentcolor resolves against the current color, and
++    // AccentColor should mirror that resolved value.
++    const el = document.getElementById("currentcolordescendant");
++    el.style.backgroundColor = "AccentColor";
++    assert_equals(getComputedStyle(el).backgroundColor, "rgb(0, 128, 0)");
++  }, "AccentColor mirrors accent-color: currentcolor");
++
++  test(function() {
++    // accent-color: currentcolor resolves against the used value of THIS
++    // element's own color property (not the parent's). The child's own color
++    // (9, 8, 7) differs from both the parent color (1, 2, 3) and its inherited
++    // value, so a background-color: AccentColor that mirrors the own resolved
++    // accent-color must be (9, 8, 7). This distinguishes a correct own-element
++    // resolution from a fallback to the parent/inherited color.
++    const child = document.getElementById("owncolorchild");
++    child.style.backgroundColor = "AccentColor";
++    assert_equals(getComputedStyle(child).backgroundColor, "rgb(9, 8, 7)");
++  }, "accent-color: currentcolor resolves against the element's own color");
++
++  test(function() {
++    // accent-color: AccentColor should resolve to the parent element's
++    // accent-color rather than forming a cycle.
++    const child = document.getElementById("cycleaccentchild");
++    child.style.accentColor = "AccentColor";
++    child.style.backgroundColor = "AccentColor";
++    assert_equals(getComputedStyle(child).backgroundColor, "rgb(20, 40, 60)");
++  }, "accent-color: AccentColor resolves to the parent's accent-color");
++
++  test(function() {
++    // color: AccentColor combined with accent-color: currentcolor is cyclic on
++    // the same element: AccentColor resolves against this element's own
++    // accent-color (currentcolor), which in turn resolves to the used value of
++    // color on the same element. Since color is itself AccentColor here, this
++    // breaks the cycle and falls back to the parent element's color.
++    const child = document.getElementById("cyclecolorchild");
++    assert_equals(getComputedStyle(child).color, "rgb(70, 80, 90)");
++  }, "Cyclic color: AccentColor with accent-color: currentcolor uses the parent color");
++</script>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-resolution-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-resolution-expected.txt
+new file mode 100644
+index 0000000000000..df6cab869120f
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-resolution-expected.txt
+@@ -0,0 +1,8 @@
++
++FAIL AccentColor updates when accent-color changes assert_equals: expected "rgb(1, 2, 3)" but got "rgb(0, 122, 255)"
++FAIL AccentColor resolves against the element's own accent-color assert_equals: expected "rgb(11, 22, 33)" but got "rgb(0, 122, 255)"
++FAIL AccentColor resolves in a registered color custom property assert_equals: expected "rgb(123, 45, 67)" but got "rgb(0, 122, 255)"
++FAIL AccentColor resolves in a color function in a registered property assert_equals: expected "color(srgb 0.482353 0.176471 0.262745)" but got "color(srgb 0 0.478431 1)"
++FAIL Canvas AccentColor mirrors inherited and updated accent-color assert_array_equals: expected property 0 to be 12 but got 0 (expected array [12, 34, 56, 255] got object "0,122,255,255")
++FAIL Canvas color functions resolve AccentColor against accent-color assert_array_equals: expected property 0 to be 45 but got 0 (expected array [45, 67, 89, 255] got object "0,122,255,255")
++
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-resolution.html b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-resolution.html
+new file mode 100644
+index 0000000000000..12257536f8e57
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-resolution.html
+@@ -0,0 +1,101 @@
++<!DOCTYPE html>
++<title>CSS: AccentColor mirrors the computed accent-color property</title>
++<link rel="help" href="https://drafts.csswg.org/css-ui-4/#widget-accent">
++<link rel="help" href="https://www.w3.org/TR/css-color-4/#css-system-colors">
++<meta name="assert" content="The AccentColor system color keyword resolves at computed-value time against the element's own computed accent-color property when it is not auto, mirroring both inherited and own values.">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++
++<div id="ancestor">
++  <div id="descendant"></div>
++</div>
++<div id="ownancestor" style="accent-color: rgb(200, 100, 50)">
++  <div id="ownchild"></div>
++</div>
++<div style="accent-color: rgb(12, 34, 56)">
++  <canvas id="canvas" width="3" height="1"></canvas>
++</div>
++
++<script>
++  const ancestor = document.getElementById("ancestor");
++  const descendant = document.getElementById("descendant");
++
++  test(() => {
++    ancestor.style.accentColor = "rgb(1, 2, 3)";
++    descendant.style.backgroundColor = "AccentColor";
++    assert_equals(getComputedStyle(descendant).backgroundColor,
++                  "rgb(1, 2, 3)");
++    ancestor.style.accentColor = "rgb(4, 5, 6)";
++    assert_equals(getComputedStyle(descendant).backgroundColor,
++                  "rgb(4, 5, 6)");
++  }, "AccentColor updates when accent-color changes");
++
++  test(() => {
++    const child = document.getElementById("ownchild");
++    child.style.accentColor = "rgb(11, 22, 33)";
++    child.style.backgroundColor = "AccentColor";
++    assert_equals(getComputedStyle(child).backgroundColor, "rgb(11, 22, 33)");
++  }, "AccentColor resolves against the element's own accent-color");
++
++  test(() => {
++    CSS.registerProperty({
++      name: "--registered-accent",
++      syntax: "<color>",
++      inherits: false,
++      initialValue: "black",
++    });
++    const target = document.createElement("div");
++    target.style.accentColor = "rgb(123, 45, 67)";
++    target.style.setProperty("--registered-accent", "AccentColor");
++    target.style.backgroundColor = "var(--registered-accent)";
++    document.body.appendChild(target);
++    assert_equals(getComputedStyle(target).backgroundColor, "rgb(123, 45, 67)");
++    target.remove();
++  }, "AccentColor resolves in a registered color custom property");
++
++  test(() => {
++    CSS.registerProperty({
++      name: "--registered-mixed-accent",
++      syntax: "<color>",
++      inherits: false,
++      initialValue: "black",
++    });
++    const target = document.createElement("div");
++    target.style.accentColor = "rgb(123, 45, 67)";
++    target.style.setProperty(
++        "--registered-mixed-accent",
++        "color-mix(in srgb, AccentColor 100%, white)");
++    target.style.backgroundColor = "var(--registered-mixed-accent)";
++    document.body.appendChild(target);
++    assert_equals(getComputedStyle(target).backgroundColor,
++                  "color(srgb 0.482353 0.176471 0.262745)");
++    target.remove();
++  }, "AccentColor resolves in a color function in a registered property");
++
++  test(() => {
++    const canvas = document.getElementById("canvas");
++    const context = canvas.getContext("2d");
++    context.fillStyle = "AccentColor";
++    context.fillRect(0, 0, 1, 1);
++    assert_array_equals(
++        context.getImageData(0, 0, 1, 1).data, [12, 34, 56, 255]);
++
++    canvas.style.accentColor = "rgb(78, 90, 123)";
++    context.fillStyle = "AccentColor";
++    context.fillRect(1, 0, 1, 1);
++    assert_array_equals(
++        context.getImageData(1, 0, 1, 1).data, [78, 90, 123, 255]);
++  }, "Canvas AccentColor mirrors inherited and updated accent-color");
++
++  test(() => {
++    const canvas = document.getElementById("canvas");
++    const context = canvas.getContext("2d");
++    canvas.style.accentColor = "rgb(45, 67, 89)";
++    context.fillStyle =
++        "color-mix(in srgb, AccentColor 100%, transparent)";
++    context.fillRect(2, 0, 1, 1);
++    assert_array_equals(
++        context.getImageData(2, 0, 1, 1).data, [45, 67, 89, 255]);
++  }, "Canvas color functions resolve AccentColor against accent-color");
++
++</script>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-text-keyword-resolution-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-text-keyword-resolution-expected.txt
+new file mode 100644
+index 0000000000000..c82f2d13aadb6
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-text-keyword-resolution-expected.txt
+@@ -0,0 +1,5 @@
++
++PASS AccentColorText is black for a light accent-color
++FAIL AccentColorText is white for a dark accent-color assert_equals: expected "rgb(255, 255, 255)" but got "rgb(0, 0, 0)"
++PASS AccentColorText contrasts against the element's own accent-color
++
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-text-keyword-resolution.html b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-text-keyword-resolution.html
+new file mode 100644
+index 0000000000000..38c4fd8cc7c99
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-text-keyword-resolution.html
+@@ -0,0 +1,38 @@
++<!DOCTYPE html>
++<title>CSS: AccentColorText contrasts with the computed accent-color property</title>
++<link rel="help" href="https://drafts.csswg.org/css-ui-4/#widget-accent">
++<link rel="help" href="https://www.w3.org/TR/css-color-4/#css-system-colors">
++<meta name="assert" content="The AccentColorText system color keyword resolves to a contrasting foreground for the element's own computed accent-color property when it is not auto.">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++
++<div id="ancestor">
++  <div id="descendant"></div>
++</div>
++<div id="ownancestor" style="accent-color: rgb(10, 10, 10)">
++  <div id="ownchild"></div>
++</div>
++
++<script>
++  const ancestor = document.getElementById("ancestor");
++  const descendant = document.getElementById("descendant");
++
++  test(() => {
++    ancestor.style.accentColor = "rgb(255, 165, 0)";
++    descendant.style.color = "AccentColorText";
++    assert_equals(getComputedStyle(descendant).color, "rgb(0, 0, 0)");
++  }, "AccentColorText is black for a light accent-color");
++
++  test(() => {
++    ancestor.style.accentColor = "rgb(10, 10, 10)";
++    descendant.style.color = "AccentColorText";
++    assert_equals(getComputedStyle(descendant).color, "rgb(255, 255, 255)");
++  }, "AccentColorText is white for a dark accent-color");
++
++  test(() => {
++    const child = document.getElementById("ownchild");
++    child.style.accentColor = "rgb(245, 245, 245)";
++    child.style.color = "AccentColorText";
++    assert_equals(getComputedStyle(child).color, "rgb(0, 0, 0)");
++  }, "AccentColorText contrasts against the element's own accent-color");
++</script>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/appearance-display-001-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/appearance-display-001-expected.txt
+new file mode 100644
+index 0000000000000..199e1ca0e1a97
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/appearance-display-001-expected.txt
+@@ -0,0 +1,527 @@
++
++PASS <span> with appearance:auto computes display:inline
++PASS <span> with appearance:auto computes display:inline-block
++PASS <span> with appearance:auto computes display:block
++PASS <span> with appearance:auto computes display:list-item
++PASS <span> with appearance:auto computes display:table
++PASS <span> with appearance:auto computes display:inline-table
++PASS <span> with appearance:auto computes display:table-row-group
++PASS <span> with appearance:auto computes display:table-header-group
++PASS <span> with appearance:auto computes display:table-footer-group
++PASS <span> with appearance:auto computes display:table-row
++PASS <span> with appearance:auto computes display:table-column-group
++PASS <span> with appearance:auto computes display:table-column
++PASS <span> with appearance:auto computes display:table-cell
++PASS <span> with appearance:auto computes display:table-caption
++PASS <span> with appearance:auto computes display:flow-root
++PASS <span> with appearance:auto computes display:flex
++PASS <span> with appearance:auto computes display:inline-flex
++PASS <span> with appearance:auto computes display:grid
++PASS <span> with appearance:auto computes display:inline-grid
++PASS <span> with appearance:auto computes display:grid-lanes
++PASS <span> with appearance:auto computes display:inline-grid-lanes
++PASS <span> with appearance:none computes display:inline
++PASS <span> with appearance:none computes display:inline-block
++PASS <span> with appearance:none computes display:block
++PASS <span> with appearance:none computes display:list-item
++PASS <span> with appearance:none computes display:table
++PASS <span> with appearance:none computes display:inline-table
++PASS <span> with appearance:none computes display:table-row-group
++PASS <span> with appearance:none computes display:table-header-group
++PASS <span> with appearance:none computes display:table-footer-group
++PASS <span> with appearance:none computes display:table-row
++PASS <span> with appearance:none computes display:table-column-group
++PASS <span> with appearance:none computes display:table-column
++PASS <span> with appearance:none computes display:table-cell
++PASS <span> with appearance:none computes display:table-caption
++PASS <span> with appearance:none computes display:flow-root
++PASS <span> with appearance:none computes display:flex
++PASS <span> with appearance:none computes display:inline-flex
++PASS <span> with appearance:none computes display:grid
++PASS <span> with appearance:none computes display:inline-grid
++PASS <span> with appearance:none computes display:grid-lanes
++PASS <span> with appearance:none computes display:inline-grid-lanes
++PASS <span> with appearance:button computes display:inline
++PASS <span> with appearance:button computes display:inline-block
++PASS <span> with appearance:button computes display:block
++PASS <span> with appearance:button computes display:list-item
++PASS <span> with appearance:button computes display:table
++PASS <span> with appearance:button computes display:inline-table
++PASS <span> with appearance:button computes display:table-row-group
++PASS <span> with appearance:button computes display:table-header-group
++PASS <span> with appearance:button computes display:table-footer-group
++PASS <span> with appearance:button computes display:table-row
++PASS <span> with appearance:button computes display:table-column-group
++PASS <span> with appearance:button computes display:table-column
++PASS <span> with appearance:button computes display:table-cell
++PASS <span> with appearance:button computes display:table-caption
++PASS <span> with appearance:button computes display:flow-root
++PASS <span> with appearance:button computes display:flex
++PASS <span> with appearance:button computes display:inline-flex
++PASS <span> with appearance:button computes display:grid
++PASS <span> with appearance:button computes display:inline-grid
++PASS <span> with appearance:button computes display:grid-lanes
++PASS <span> with appearance:button computes display:inline-grid-lanes
++PASS <span> with appearance:textfield computes display:inline
++PASS <span> with appearance:textfield computes display:inline-block
++PASS <span> with appearance:textfield computes display:block
++PASS <span> with appearance:textfield computes display:list-item
++PASS <span> with appearance:textfield computes display:table
++PASS <span> with appearance:textfield computes display:inline-table
++PASS <span> with appearance:textfield computes display:table-row-group
++PASS <span> with appearance:textfield computes display:table-header-group
++PASS <span> with appearance:textfield computes display:table-footer-group
++PASS <span> with appearance:textfield computes display:table-row
++PASS <span> with appearance:textfield computes display:table-column-group
++PASS <span> with appearance:textfield computes display:table-column
++PASS <span> with appearance:textfield computes display:table-cell
++PASS <span> with appearance:textfield computes display:table-caption
++PASS <span> with appearance:textfield computes display:flow-root
++PASS <span> with appearance:textfield computes display:flex
++PASS <span> with appearance:textfield computes display:inline-flex
++PASS <span> with appearance:textfield computes display:grid
++PASS <span> with appearance:textfield computes display:inline-grid
++PASS <span> with appearance:textfield computes display:grid-lanes
++PASS <span> with appearance:textfield computes display:inline-grid-lanes
++PASS <span> with appearance:menulist-button computes display:inline
++PASS <span> with appearance:menulist-button computes display:inline-block
++PASS <span> with appearance:menulist-button computes display:block
++PASS <span> with appearance:menulist-button computes display:list-item
++PASS <span> with appearance:menulist-button computes display:table
++PASS <span> with appearance:menulist-button computes display:inline-table
++PASS <span> with appearance:menulist-button computes display:table-row-group
++PASS <span> with appearance:menulist-button computes display:table-header-group
++PASS <span> with appearance:menulist-button computes display:table-footer-group
++PASS <span> with appearance:menulist-button computes display:table-row
++PASS <span> with appearance:menulist-button computes display:table-column-group
++PASS <span> with appearance:menulist-button computes display:table-column
++PASS <span> with appearance:menulist-button computes display:table-cell
++PASS <span> with appearance:menulist-button computes display:table-caption
++PASS <span> with appearance:menulist-button computes display:flow-root
++PASS <span> with appearance:menulist-button computes display:flex
++PASS <span> with appearance:menulist-button computes display:inline-flex
++PASS <span> with appearance:menulist-button computes display:grid
++PASS <span> with appearance:menulist-button computes display:inline-grid
++PASS <span> with appearance:menulist-button computes display:grid-lanes
++PASS <span> with appearance:menulist-button computes display:inline-grid-lanes
++PASS <a> with appearance:auto computes display:inline
++PASS <a> with appearance:auto computes display:inline-block
++PASS <a> with appearance:auto computes display:block
++PASS <a> with appearance:auto computes display:list-item
++PASS <a> with appearance:auto computes display:table
++PASS <a> with appearance:auto computes display:inline-table
++PASS <a> with appearance:auto computes display:table-row-group
++PASS <a> with appearance:auto computes display:table-header-group
++PASS <a> with appearance:auto computes display:table-footer-group
++PASS <a> with appearance:auto computes display:table-row
++PASS <a> with appearance:auto computes display:table-column-group
++PASS <a> with appearance:auto computes display:table-column
++PASS <a> with appearance:auto computes display:table-cell
++PASS <a> with appearance:auto computes display:table-caption
++PASS <a> with appearance:auto computes display:flow-root
++PASS <a> with appearance:auto computes display:flex
++PASS <a> with appearance:auto computes display:inline-flex
++PASS <a> with appearance:auto computes display:grid
++PASS <a> with appearance:auto computes display:inline-grid
++PASS <a> with appearance:auto computes display:grid-lanes
++PASS <a> with appearance:auto computes display:inline-grid-lanes
++PASS <a> with appearance:none computes display:inline
++PASS <a> with appearance:none computes display:inline-block
++PASS <a> with appearance:none computes display:block
++PASS <a> with appearance:none computes display:list-item
++PASS <a> with appearance:none computes display:table
++PASS <a> with appearance:none computes display:inline-table
++PASS <a> with appearance:none computes display:table-row-group
++PASS <a> with appearance:none computes display:table-header-group
++PASS <a> with appearance:none computes display:table-footer-group
++PASS <a> with appearance:none computes display:table-row
++PASS <a> with appearance:none computes display:table-column-group
++PASS <a> with appearance:none computes display:table-column
++PASS <a> with appearance:none computes display:table-cell
++PASS <a> with appearance:none computes display:table-caption
++PASS <a> with appearance:none computes display:flow-root
++PASS <a> with appearance:none computes display:flex
++PASS <a> with appearance:none computes display:inline-flex
++PASS <a> with appearance:none computes display:grid
++PASS <a> with appearance:none computes display:inline-grid
++PASS <a> with appearance:none computes display:grid-lanes
++PASS <a> with appearance:none computes display:inline-grid-lanes
++PASS <a> with appearance:button computes display:inline
++PASS <a> with appearance:button computes display:inline-block
++PASS <a> with appearance:button computes display:block
++PASS <a> with appearance:button computes display:list-item
++PASS <a> with appearance:button computes display:table
++PASS <a> with appearance:button computes display:inline-table
++PASS <a> with appearance:button computes display:table-row-group
++PASS <a> with appearance:button computes display:table-header-group
++PASS <a> with appearance:button computes display:table-footer-group
++PASS <a> with appearance:button computes display:table-row
++PASS <a> with appearance:button computes display:table-column-group
++PASS <a> with appearance:button computes display:table-column
++PASS <a> with appearance:button computes display:table-cell
++PASS <a> with appearance:button computes display:table-caption
++PASS <a> with appearance:button computes display:flow-root
++PASS <a> with appearance:button computes display:flex
++PASS <a> with appearance:button computes display:inline-flex
++PASS <a> with appearance:button computes display:grid
++PASS <a> with appearance:button computes display:inline-grid
++PASS <a> with appearance:button computes display:grid-lanes
++PASS <a> with appearance:button computes display:inline-grid-lanes
++PASS <a> with appearance:textfield computes display:inline
++PASS <a> with appearance:textfield computes display:inline-block
++PASS <a> with appearance:textfield computes display:block
++PASS <a> with appearance:textfield computes display:list-item
++PASS <a> with appearance:textfield computes display:table
++PASS <a> with appearance:textfield computes display:inline-table
++PASS <a> with appearance:textfield computes display:table-row-group
++PASS <a> with appearance:textfield computes display:table-header-group
++PASS <a> with appearance:textfield computes display:table-footer-group
++PASS <a> with appearance:textfield computes display:table-row
++PASS <a> with appearance:textfield computes display:table-column-group
++PASS <a> with appearance:textfield computes display:table-column
++PASS <a> with appearance:textfield computes display:table-cell
++PASS <a> with appearance:textfield computes display:table-caption
++PASS <a> with appearance:textfield computes display:flow-root
++PASS <a> with appearance:textfield computes display:flex
++PASS <a> with appearance:textfield computes display:inline-flex
++PASS <a> with appearance:textfield computes display:grid
++PASS <a> with appearance:textfield computes display:inline-grid
++PASS <a> with appearance:textfield computes display:grid-lanes
++PASS <a> with appearance:textfield computes display:inline-grid-lanes
++PASS <a> with appearance:menulist-button computes display:inline
++PASS <a> with appearance:menulist-button computes display:inline-block
++PASS <a> with appearance:menulist-button computes display:block
++PASS <a> with appearance:menulist-button computes display:list-item
++PASS <a> with appearance:menulist-button computes display:table
++PASS <a> with appearance:menulist-button computes display:inline-table
++PASS <a> with appearance:menulist-button computes display:table-row-group
++PASS <a> with appearance:menulist-button computes display:table-header-group
++PASS <a> with appearance:menulist-button computes display:table-footer-group
++PASS <a> with appearance:menulist-button computes display:table-row
++PASS <a> with appearance:menulist-button computes display:table-column-group
++PASS <a> with appearance:menulist-button computes display:table-column
++PASS <a> with appearance:menulist-button computes display:table-cell
++PASS <a> with appearance:menulist-button computes display:table-caption
++PASS <a> with appearance:menulist-button computes display:flow-root
++PASS <a> with appearance:menulist-button computes display:flex
++PASS <a> with appearance:menulist-button computes display:inline-flex
++PASS <a> with appearance:menulist-button computes display:grid
++PASS <a> with appearance:menulist-button computes display:inline-grid
++PASS <a> with appearance:menulist-button computes display:grid-lanes
++PASS <a> with appearance:menulist-button computes display:inline-grid-lanes
++PASS <div> with appearance:auto computes display:inline
++PASS <div> with appearance:auto computes display:inline-block
++PASS <div> with appearance:auto computes display:block
++PASS <div> with appearance:auto computes display:list-item
++PASS <div> with appearance:auto computes display:table
++PASS <div> with appearance:auto computes display:inline-table
++PASS <div> with appearance:auto computes display:table-row-group
++PASS <div> with appearance:auto computes display:table-header-group
++PASS <div> with appearance:auto computes display:table-footer-group
++PASS <div> with appearance:auto computes display:table-row
++PASS <div> with appearance:auto computes display:table-column-group
++PASS <div> with appearance:auto computes display:table-column
++PASS <div> with appearance:auto computes display:table-cell
++PASS <div> with appearance:auto computes display:table-caption
++PASS <div> with appearance:auto computes display:flow-root
++PASS <div> with appearance:auto computes display:flex
++PASS <div> with appearance:auto computes display:inline-flex
++PASS <div> with appearance:auto computes display:grid
++PASS <div> with appearance:auto computes display:inline-grid
++PASS <div> with appearance:auto computes display:grid-lanes
++PASS <div> with appearance:auto computes display:inline-grid-lanes
++PASS <div> with appearance:none computes display:inline
++PASS <div> with appearance:none computes display:inline-block
++PASS <div> with appearance:none computes display:block
++PASS <div> with appearance:none computes display:list-item
++PASS <div> with appearance:none computes display:table
++PASS <div> with appearance:none computes display:inline-table
++PASS <div> with appearance:none computes display:table-row-group
++PASS <div> with appearance:none computes display:table-header-group
++PASS <div> with appearance:none computes display:table-footer-group
++PASS <div> with appearance:none computes display:table-row
++PASS <div> with appearance:none computes display:table-column-group
++PASS <div> with appearance:none computes display:table-column
++PASS <div> with appearance:none computes display:table-cell
++PASS <div> with appearance:none computes display:table-caption
++PASS <div> with appearance:none computes display:flow-root
++PASS <div> with appearance:none computes display:flex
++PASS <div> with appearance:none computes display:inline-flex
++PASS <div> with appearance:none computes display:grid
++PASS <div> with appearance:none computes display:inline-grid
++PASS <div> with appearance:none computes display:grid-lanes
++PASS <div> with appearance:none computes display:inline-grid-lanes
++PASS <div> with appearance:button computes display:inline
++PASS <div> with appearance:button computes display:inline-block
++PASS <div> with appearance:button computes display:block
++PASS <div> with appearance:button computes display:list-item
++PASS <div> with appearance:button computes display:table
++PASS <div> with appearance:button computes display:inline-table
++PASS <div> with appearance:button computes display:table-row-group
++PASS <div> with appearance:button computes display:table-header-group
++PASS <div> with appearance:button computes display:table-footer-group
++PASS <div> with appearance:button computes display:table-row
++PASS <div> with appearance:button computes display:table-column-group
++PASS <div> with appearance:button computes display:table-column
++PASS <div> with appearance:button computes display:table-cell
++PASS <div> with appearance:button computes display:table-caption
++PASS <div> with appearance:button computes display:flow-root
++PASS <div> with appearance:button computes display:flex
++PASS <div> with appearance:button computes display:inline-flex
++PASS <div> with appearance:button computes display:grid
++PASS <div> with appearance:button computes display:inline-grid
++PASS <div> with appearance:button computes display:grid-lanes
++PASS <div> with appearance:button computes display:inline-grid-lanes
++PASS <div> with appearance:textfield computes display:inline
++PASS <div> with appearance:textfield computes display:inline-block
++PASS <div> with appearance:textfield computes display:block
++PASS <div> with appearance:textfield computes display:list-item
++PASS <div> with appearance:textfield computes display:table
++PASS <div> with appearance:textfield computes display:inline-table
++PASS <div> with appearance:textfield computes display:table-row-group
++PASS <div> with appearance:textfield computes display:table-header-group
++PASS <div> with appearance:textfield computes display:table-footer-group
++PASS <div> with appearance:textfield computes display:table-row
++PASS <div> with appearance:textfield computes display:table-column-group
++PASS <div> with appearance:textfield computes display:table-column
++PASS <div> with appearance:textfield computes display:table-cell
++PASS <div> with appearance:textfield computes display:table-caption
++PASS <div> with appearance:textfield computes display:flow-root
++PASS <div> with appearance:textfield computes display:flex
++PASS <div> with appearance:textfield computes display:inline-flex
++PASS <div> with appearance:textfield computes display:grid
++PASS <div> with appearance:textfield computes display:inline-grid
++PASS <div> with appearance:textfield computes display:grid-lanes
++PASS <div> with appearance:textfield computes display:inline-grid-lanes
++PASS <div> with appearance:menulist-button computes display:inline
++PASS <div> with appearance:menulist-button computes display:inline-block
++PASS <div> with appearance:menulist-button computes display:block
++PASS <div> with appearance:menulist-button computes display:list-item
++PASS <div> with appearance:menulist-button computes display:table
++PASS <div> with appearance:menulist-button computes display:inline-table
++PASS <div> with appearance:menulist-button computes display:table-row-group
++PASS <div> with appearance:menulist-button computes display:table-header-group
++PASS <div> with appearance:menulist-button computes display:table-footer-group
++PASS <div> with appearance:menulist-button computes display:table-row
++PASS <div> with appearance:menulist-button computes display:table-column-group
++PASS <div> with appearance:menulist-button computes display:table-column
++PASS <div> with appearance:menulist-button computes display:table-cell
++PASS <div> with appearance:menulist-button computes display:table-caption
++PASS <div> with appearance:menulist-button computes display:flow-root
++PASS <div> with appearance:menulist-button computes display:flex
++PASS <div> with appearance:menulist-button computes display:inline-flex
++PASS <div> with appearance:menulist-button computes display:grid
++PASS <div> with appearance:menulist-button computes display:inline-grid
++PASS <div> with appearance:menulist-button computes display:grid-lanes
++PASS <div> with appearance:menulist-button computes display:inline-grid-lanes
++PASS <li> with appearance:auto computes display:inline
++PASS <li> with appearance:auto computes display:inline-block
++PASS <li> with appearance:auto computes display:block
++PASS <li> with appearance:auto computes display:list-item
++PASS <li> with appearance:auto computes display:table
++PASS <li> with appearance:auto computes display:inline-table
++PASS <li> with appearance:auto computes display:table-row-group
++PASS <li> with appearance:auto computes display:table-header-group
++PASS <li> with appearance:auto computes display:table-footer-group
++PASS <li> with appearance:auto computes display:table-row
++PASS <li> with appearance:auto computes display:table-column-group
++PASS <li> with appearance:auto computes display:table-column
++PASS <li> with appearance:auto computes display:table-cell
++PASS <li> with appearance:auto computes display:table-caption
++PASS <li> with appearance:auto computes display:flow-root
++PASS <li> with appearance:auto computes display:flex
++PASS <li> with appearance:auto computes display:inline-flex
++PASS <li> with appearance:auto computes display:grid
++PASS <li> with appearance:auto computes display:inline-grid
++PASS <li> with appearance:auto computes display:grid-lanes
++PASS <li> with appearance:auto computes display:inline-grid-lanes
++PASS <li> with appearance:none computes display:inline
++PASS <li> with appearance:none computes display:inline-block
++PASS <li> with appearance:none computes display:block
++PASS <li> with appearance:none computes display:list-item
++PASS <li> with appearance:none computes display:table
++PASS <li> with appearance:none computes display:inline-table
++PASS <li> with appearance:none computes display:table-row-group
++PASS <li> with appearance:none computes display:table-header-group
++PASS <li> with appearance:none computes display:table-footer-group
++PASS <li> with appearance:none computes display:table-row
++PASS <li> with appearance:none computes display:table-column-group
++PASS <li> with appearance:none computes display:table-column
++PASS <li> with appearance:none computes display:table-cell
++PASS <li> with appearance:none computes display:table-caption
++PASS <li> with appearance:none computes display:flow-root
++PASS <li> with appearance:none computes display:flex
++PASS <li> with appearance:none computes display:inline-flex
++PASS <li> with appearance:none computes display:grid
++PASS <li> with appearance:none computes display:inline-grid
++PASS <li> with appearance:none computes display:grid-lanes
++PASS <li> with appearance:none computes display:inline-grid-lanes
++PASS <li> with appearance:button computes display:inline
++PASS <li> with appearance:button computes display:inline-block
++PASS <li> with appearance:button computes display:block
++PASS <li> with appearance:button computes display:list-item
++PASS <li> with appearance:button computes display:table
++PASS <li> with appearance:button computes display:inline-table
++PASS <li> with appearance:button computes display:table-row-group
++PASS <li> with appearance:button computes display:table-header-group
++PASS <li> with appearance:button computes display:table-footer-group
++PASS <li> with appearance:button computes display:table-row
++PASS <li> with appearance:button computes display:table-column-group
++PASS <li> with appearance:button computes display:table-column
++PASS <li> with appearance:button computes display:table-cell
++PASS <li> with appearance:button computes display:table-caption
++PASS <li> with appearance:button computes display:flow-root
++PASS <li> with appearance:button computes display:flex
++PASS <li> with appearance:button computes display:inline-flex
++PASS <li> with appearance:button computes display:grid
++PASS <li> with appearance:button computes display:inline-grid
++PASS <li> with appearance:button computes display:grid-lanes
++PASS <li> with appearance:button computes display:inline-grid-lanes
++PASS <li> with appearance:textfield computes display:inline
++PASS <li> with appearance:textfield computes display:inline-block
++PASS <li> with appearance:textfield computes display:block
++PASS <li> with appearance:textfield computes display:list-item
++PASS <li> with appearance:textfield computes display:table
++PASS <li> with appearance:textfield computes display:inline-table
++PASS <li> with appearance:textfield computes display:table-row-group
++PASS <li> with appearance:textfield computes display:table-header-group
++PASS <li> with appearance:textfield computes display:table-footer-group
++PASS <li> with appearance:textfield computes display:table-row
++PASS <li> with appearance:textfield computes display:table-column-group
++PASS <li> with appearance:textfield computes display:table-column
++PASS <li> with appearance:textfield computes display:table-cell
++PASS <li> with appearance:textfield computes display:table-caption
++PASS <li> with appearance:textfield computes display:flow-root
++PASS <li> with appearance:textfield computes display:flex
++PASS <li> with appearance:textfield computes display:inline-flex
++PASS <li> with appearance:textfield computes display:grid
++PASS <li> with appearance:textfield computes display:inline-grid
++PASS <li> with appearance:textfield computes display:grid-lanes
++PASS <li> with appearance:textfield computes display:inline-grid-lanes
++PASS <li> with appearance:menulist-button computes display:inline
++PASS <li> with appearance:menulist-button computes display:inline-block
++PASS <li> with appearance:menulist-button computes display:block
++PASS <li> with appearance:menulist-button computes display:list-item
++PASS <li> with appearance:menulist-button computes display:table
++PASS <li> with appearance:menulist-button computes display:inline-table
++PASS <li> with appearance:menulist-button computes display:table-row-group
++PASS <li> with appearance:menulist-button computes display:table-header-group
++PASS <li> with appearance:menulist-button computes display:table-footer-group
++PASS <li> with appearance:menulist-button computes display:table-row
++PASS <li> with appearance:menulist-button computes display:table-column-group
++PASS <li> with appearance:menulist-button computes display:table-column
++PASS <li> with appearance:menulist-button computes display:table-cell
++PASS <li> with appearance:menulist-button computes display:table-caption
++PASS <li> with appearance:menulist-button computes display:flow-root
++PASS <li> with appearance:menulist-button computes display:flex
++PASS <li> with appearance:menulist-button computes display:inline-flex
++PASS <li> with appearance:menulist-button computes display:grid
++PASS <li> with appearance:menulist-button computes display:inline-grid
++PASS <li> with appearance:menulist-button computes display:grid-lanes
++PASS <li> with appearance:menulist-button computes display:inline-grid-lanes
++PASS <summary> with appearance:auto computes display:inline
++PASS <summary> with appearance:auto computes display:inline-block
++PASS <summary> with appearance:auto computes display:block
++PASS <summary> with appearance:auto computes display:list-item
++PASS <summary> with appearance:auto computes display:table
++PASS <summary> with appearance:auto computes display:inline-table
++PASS <summary> with appearance:auto computes display:table-row-group
++PASS <summary> with appearance:auto computes display:table-header-group
++PASS <summary> with appearance:auto computes display:table-footer-group
++PASS <summary> with appearance:auto computes display:table-row
++PASS <summary> with appearance:auto computes display:table-column-group
++PASS <summary> with appearance:auto computes display:table-column
++PASS <summary> with appearance:auto computes display:table-cell
++PASS <summary> with appearance:auto computes display:table-caption
++PASS <summary> with appearance:auto computes display:flow-root
++PASS <summary> with appearance:auto computes display:flex
++PASS <summary> with appearance:auto computes display:inline-flex
++PASS <summary> with appearance:auto computes display:grid
++PASS <summary> with appearance:auto computes display:inline-grid
++PASS <summary> with appearance:auto computes display:grid-lanes
++PASS <summary> with appearance:auto computes display:inline-grid-lanes
++PASS <summary> with appearance:none computes display:inline
++PASS <summary> with appearance:none computes display:inline-block
++PASS <summary> with appearance:none computes display:block
++PASS <summary> with appearance:none computes display:list-item
++PASS <summary> with appearance:none computes display:table
++PASS <summary> with appearance:none computes display:inline-table
++PASS <summary> with appearance:none computes display:table-row-group
++PASS <summary> with appearance:none computes display:table-header-group
++PASS <summary> with appearance:none computes display:table-footer-group
++PASS <summary> with appearance:none computes display:table-row
++PASS <summary> with appearance:none computes display:table-column-group
++PASS <summary> with appearance:none computes display:table-column
++PASS <summary> with appearance:none computes display:table-cell
++PASS <summary> with appearance:none computes display:table-caption
++PASS <summary> with appearance:none computes display:flow-root
++PASS <summary> with appearance:none computes display:flex
++PASS <summary> with appearance:none computes display:inline-flex
++PASS <summary> with appearance:none computes display:grid
++PASS <summary> with appearance:none computes display:inline-grid
++PASS <summary> with appearance:none computes display:grid-lanes
++PASS <summary> with appearance:none computes display:inline-grid-lanes
++PASS <summary> with appearance:button computes display:inline
++PASS <summary> with appearance:button computes display:inline-block
++PASS <summary> with appearance:button computes display:block
++PASS <summary> with appearance:button computes display:list-item
++PASS <summary> with appearance:button computes display:table
++PASS <summary> with appearance:button computes display:inline-table
++PASS <summary> with appearance:button computes display:table-row-group
++PASS <summary> with appearance:button computes display:table-header-group
++PASS <summary> with appearance:button computes display:table-footer-group
++PASS <summary> with appearance:button computes display:table-row
++PASS <summary> with appearance:button computes display:table-column-group
++PASS <summary> with appearance:button computes display:table-column
++PASS <summary> with appearance:button computes display:table-cell
++PASS <summary> with appearance:button computes display:table-caption
++PASS <summary> with appearance:button computes display:flow-root
++PASS <summary> with appearance:button computes display:flex
++PASS <summary> with appearance:button computes display:inline-flex
++PASS <summary> with appearance:button computes display:grid
++PASS <summary> with appearance:button computes display:inline-grid
++PASS <summary> with appearance:button computes display:grid-lanes
++PASS <summary> with appearance:button computes display:inline-grid-lanes
++PASS <summary> with appearance:textfield computes display:inline
++PASS <summary> with appearance:textfield computes display:inline-block
++PASS <summary> with appearance:textfield computes display:block
++PASS <summary> with appearance:textfield computes display:list-item
++PASS <summary> with appearance:textfield computes display:table
++PASS <summary> with appearance:textfield computes display:inline-table
++PASS <summary> with appearance:textfield computes display:table-row-group
++PASS <summary> with appearance:textfield computes display:table-header-group
++PASS <summary> with appearance:textfield computes display:table-footer-group
++PASS <summary> with appearance:textfield computes display:table-row
++PASS <summary> with appearance:textfield computes display:table-column-group
++PASS <summary> with appearance:textfield computes display:table-column
++PASS <summary> with appearance:textfield computes display:table-cell
++PASS <summary> with appearance:textfield computes display:table-caption
++PASS <summary> with appearance:textfield computes display:flow-root
++PASS <summary> with appearance:textfield computes display:flex
++PASS <summary> with appearance:textfield computes display:inline-flex
++PASS <summary> with appearance:textfield computes display:grid
++PASS <summary> with appearance:textfield computes display:inline-grid
++PASS <summary> with appearance:textfield computes display:grid-lanes
++PASS <summary> with appearance:textfield computes display:inline-grid-lanes
++PASS <summary> with appearance:menulist-button computes display:inline
++PASS <summary> with appearance:menulist-button computes display:inline-block
++PASS <summary> with appearance:menulist-button computes display:block
++PASS <summary> with appearance:menulist-button computes display:list-item
++PASS <summary> with appearance:menulist-button computes display:table
++PASS <summary> with appearance:menulist-button computes display:inline-table
++PASS <summary> with appearance:menulist-button computes display:table-row-group
++PASS <summary> with appearance:menulist-button computes display:table-header-group
++PASS <summary> with appearance:menulist-button computes display:table-footer-group
++PASS <summary> with appearance:menulist-button computes display:table-row
++PASS <summary> with appearance:menulist-button computes display:table-column-group
++PASS <summary> with appearance:menulist-button computes display:table-column
++PASS <summary> with appearance:menulist-button computes display:table-cell
++PASS <summary> with appearance:menulist-button computes display:table-caption
++PASS <summary> with appearance:menulist-button computes display:flow-root
++PASS <summary> with appearance:menulist-button computes display:flex
++PASS <summary> with appearance:menulist-button computes display:inline-flex
++PASS <summary> with appearance:menulist-button computes display:grid
++PASS <summary> with appearance:menulist-button computes display:inline-grid
++PASS <summary> with appearance:menulist-button computes display:grid-lanes
++PASS <summary> with appearance:menulist-button computes display:inline-grid-lanes
++
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/appearance-display-001.html b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/appearance-display-001.html
+new file mode 100644
+index 0000000000000..8e12b70b19fd8
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/appearance-display-001.html
+@@ -0,0 +1,43 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<title>CSS Basic User Interface Test: `appearance` does not affect `display`</title>
++<link rel="help" href="https://drafts.csswg.org/css-ui-4/#appearance-switching">
++<link rel="help" href="https://drafts.csswg.org/css-display-3/#the-display-properties">
++<meta name="assert" content="The `appearance` property does not change the computed value of `display` on elements which have no native appearance.">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<div id="container"></div>
++<script>
++// None of these elements has a native appearance, so `appearance` resolves to
++// `none` on all of them.
++const tags = ["span", "a", "div", "li", "summary"];
++const appearances = ["auto", "none", "button", "textfield", "menulist-button"];
++const displays = ["inline", "inline-block", "block", "list-item", "table",
++                  "inline-table", "table-row-group", "table-header-group",
++                  "table-footer-group", "table-row", "table-column-group",
++                  "table-column", "table-cell", "table-caption", "flow-root",
++                  "flex", "inline-flex", "grid", "inline-grid"];
++for (const display of ["grid-lanes", "inline-grid-lanes"]) {
++  if (CSS.supports("display", display)) {
++    displays.push(display);
++  }
++}
++
++for (const tag of tags) {
++  for (const appearance of appearances) {
++    for (const display of displays) {
++      test(() => {
++        const element = document.createElement(tag);
++        element.style.appearance = appearance;
++        element.style.display = display;
++        container.appendChild(element);
++        try {
++          assert_equals(getComputedStyle(element).display, display);
++        } finally {
++          element.remove();
++        }
++      }, `<${tag}> with appearance:${appearance} computes display:${display}`);
++    }
++  }
++}
++</script>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/caret-color-block-shape-text-color-004-expected.html b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/caret-color-block-shape-text-color-004-expected.html
+deleted file mode 100644
+index f58619754d1e8..0000000000000
+--- a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/caret-color-block-shape-text-color-004-expected.html
++++ /dev/null
+@@ -1,12 +0,0 @@
+-<!DOCTYPE html>
+-<style>
+-  div {
+-    font-size: 5em;
+-    color: blue;
+-  }
+-  span {
+-    background-color: blue;
+-    color: white;
+-  }
+-</style>
+-<div><span>a</span>bc</div>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/caret-color-block-shape-text-color-004-ref.html b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/caret-color-block-shape-text-color-004-ref.html
+deleted file mode 100644
+index f58619754d1e8..0000000000000
+--- a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/caret-color-block-shape-text-color-004-ref.html
++++ /dev/null
+@@ -1,12 +0,0 @@
+-<!DOCTYPE html>
+-<style>
+-  div {
+-    font-size: 5em;
+-    color: blue;
+-  }
+-  span {
+-    background-color: blue;
+-    color: white;
+-  }
+-</style>
+-<div><span>a</span>bc</div>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/caret-color-block-shape-text-color-004.html b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/caret-color-block-shape-text-color-004.html
+deleted file mode 100644
+index 6d8b350beec5d..0000000000000
+--- a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/caret-color-block-shape-text-color-004.html
++++ /dev/null
+@@ -1,21 +0,0 @@
+-<!DOCTYPE html>
+-<title>caret-color: Stick with second color for text when the first color is auto</title>
+-<link rel="help" href="https://drafts.csswg.org/css-ui/#caret-color">
+-<link rel="match" href="caret-color-block-shape-text-color-004-ref.html">
+-<meta name="assert" content="For the case that caret-shape is block, when the first value of caret-color is auto, we resolve it to currentColor for the caret, and use the second color for the character under the block caret as it is when specified.">
+-<style>
+-  #target {
+-    font-size: 5em;
+-    color: blue;
+-    caret-color: auto white;
+-    caret-shape: block;
+-    caret-animation: manual;
+-  }
+-  #target:focus {
+-    outline: none;
+-  }
+-</style>
+-<div id="target" contenteditable spellcheck="false">abc</div>
+-<script>
+-  target.focus();
+-</script>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-auto-sensitive-text-input-expected.html b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-auto-sensitive-text-input-expected.html
+deleted file mode 100644
+index 7eb15e32c22ac..0000000000000
+--- a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-auto-sensitive-text-input-expected.html
++++ /dev/null
+@@ -1,6 +0,0 @@
+-<!DOCTYPE html>
+-<title>Test that input-security: auto obscures text in sensitive text inputs</title>
+-<style>
+-  input { input-security: auto; }
+-</style>
+-<input type="password" value="abcdefg">
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-auto-sensitive-text-input-ref.html b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-auto-sensitive-text-input-ref.html
+deleted file mode 100644
+index 7eb15e32c22ac..0000000000000
+--- a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-auto-sensitive-text-input-ref.html
++++ /dev/null
+@@ -1,6 +0,0 @@
+-<!DOCTYPE html>
+-<title>Test that input-security: auto obscures text in sensitive text inputs</title>
+-<style>
+-  input { input-security: auto; }
+-</style>
+-<input type="password" value="abcdefg">
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-auto-sensitive-text-input.html b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-auto-sensitive-text-input.html
+deleted file mode 100644
+index 3031094055aec..0000000000000
+--- a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-auto-sensitive-text-input.html
++++ /dev/null
+@@ -1,9 +0,0 @@
+-<!DOCTYPE html>
+-<title>Test that input-security: auto obscures text in sensitive text inputs</title>
+-<link rel="help" href="https://drafts.csswg.org/css-ui-4/#input-security">
+-<link rel="author" title="Apple Inc">
+-<link rel="match" href="input-security-auto-sensitive-text-input-ref.html">
+-<style>
+-  input { input-security: auto; }
+-</style>
+-<input type="password" value="hunter2">
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-computed-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-computed-expected.txt
+deleted file mode 100644
+index aad7ecea0fee2..0000000000000
+--- a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-computed-expected.txt
++++ /dev/null
+@@ -1,6 +0,0 @@
+-
+-PASS Property input-security value 'initial'
+-PASS Property input-security value 'inherit'
+-PASS Property input-security value 'auto'
+-PASS Property input-security value 'none'
+-
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-computed.html b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-computed.html
+deleted file mode 100644
+index 60a58f94188a3..0000000000000
+--- a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-computed.html
++++ /dev/null
+@@ -1,23 +0,0 @@
+-<!DOCTYPE html>
+-<title>Test computed values for input-security</title>
+-<link rel="help" href="https://drafts.csswg.org/css-ui-4/#input-security">
+-<link rel="author" title="Apple Inc">
+-<script src="/resources/testharness.js"></script>
+-<script src="/resources/testharnessreport.js"></script>
+-<script src="/css/support/computed-testcommon.js"></script>
+-<style>
+-  #outer { input-security: none; }
+-</style>
+-<div id="outer">
+-  <div id="target"></div>
+-</div>
+-<div id="noInputSecurity"></div>
+-<script>
+-test_computed_value('input-security', 'initial', 'auto');
+-test_computed_value('input-security', 'inherit', 'none');
+-test_computed_value('input-security', 'auto', 'auto');
+-test_computed_value('input-security', 'none', 'none');
+-
+-// When input-security isn't specified, it should return 'auto'
+-assert_equals(getComputedStyle(noInputSecurity).inputSecurity, 'auto');
+-</script>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-non-sensitive-elements-expected.html b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-non-sensitive-elements-expected.html
+deleted file mode 100644
+index 307257de10fb6..0000000000000
+--- a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-non-sensitive-elements-expected.html
++++ /dev/null
+@@ -1,12 +0,0 @@
+-<!DOCTYPE html>
+-<title>Test that input-security: auto does not obscure text in elements that do not accept sensitive text input</title>
+-<style>
+-  * { input-security: none; }
+-</style>
+-<input type="email" value="webkit@webkit.org">
+-<input type="number" value="2021">
+-<input type="search" value="test">
+-<input type="tel" value="555-5555">
+-<input type="text" value="test">
+-<input type="url" value="webkit.org">
+-<div>Test</div>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-non-sensitive-elements-ref.html b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-non-sensitive-elements-ref.html
+deleted file mode 100644
+index 307257de10fb6..0000000000000
+--- a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-non-sensitive-elements-ref.html
++++ /dev/null
+@@ -1,12 +0,0 @@
+-<!DOCTYPE html>
+-<title>Test that input-security: auto does not obscure text in elements that do not accept sensitive text input</title>
+-<style>
+-  * { input-security: none; }
+-</style>
+-<input type="email" value="webkit@webkit.org">
+-<input type="number" value="2021">
+-<input type="search" value="test">
+-<input type="tel" value="555-5555">
+-<input type="text" value="test">
+-<input type="url" value="webkit.org">
+-<div>Test</div>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-non-sensitive-elements.html b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-non-sensitive-elements.html
+deleted file mode 100644
+index a3e1499bb29ea..0000000000000
+--- a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-non-sensitive-elements.html
++++ /dev/null
+@@ -1,15 +0,0 @@
+-<!DOCTYPE html>
+-<title>Test that input-security: auto does not obscure text in elements that do not accept sensitive text input</title>
+-<link rel="help" href="https://drafts.csswg.org/css-ui-4/#input-security">
+-<link rel="author" title="Apple Inc">
+-<link rel="match" href="input-security-non-sensitive-elements-ref.html">
+-<style>
+-  * { input-security: auto; }
+-</style>
+-<input type="email" value="webkit@webkit.org">
+-<input type="number" value="2021">
+-<input type="search" value="test">
+-<input type="tel" value="555-5555">
+-<input type="text" value="test">
+-<input type="url" value="webkit.org">
+-<div>Test</div>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-none-sensitive-text-input-expected.html b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-none-sensitive-text-input-expected.html
+deleted file mode 100644
+index d02c20cb3e7c7..0000000000000
+--- a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-none-sensitive-text-input-expected.html
++++ /dev/null
+@@ -1,3 +0,0 @@
+-<!DOCTYPE html>
+-<title>Test that input-security: none does not obscure text in sensitive text inputs</title>
+-<input type="text" value="hunter2">
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-none-sensitive-text-input-ref.html b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-none-sensitive-text-input-ref.html
+deleted file mode 100644
+index d02c20cb3e7c7..0000000000000
+--- a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-none-sensitive-text-input-ref.html
++++ /dev/null
+@@ -1,3 +0,0 @@
+-<!DOCTYPE html>
+-<title>Test that input-security: none does not obscure text in sensitive text inputs</title>
+-<input type="text" value="hunter2">
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-none-sensitive-text-input.html b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-none-sensitive-text-input.html
+deleted file mode 100644
+index 46af8fdc981d3..0000000000000
+--- a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-none-sensitive-text-input.html
++++ /dev/null
+@@ -1,9 +0,0 @@
+-<!DOCTYPE html>
+-<title>Test that input-security: none does not obscure text in sensitive text inputs</title>
+-<link rel="help" href="https://drafts.csswg.org/css-ui-4/#input-security">
+-<link rel="author" title="Apple Inc">
+-<link rel="match" href="input-security-none-sensitive-text-input-ref.html">
+-<style>
+-  input { input-security: none; }
+-</style>
+-<input type="password" value="hunter2">
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-parsing-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-parsing-expected.txt
+deleted file mode 100644
+index 37ba08cd08cbe..0000000000000
+--- a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-parsing-expected.txt
++++ /dev/null
+@@ -1,12 +0,0 @@
+-
+-PASS e.style['input-security'] = "initial" should set the property value
+-PASS e.style['input-security'] = "inherit" should set the property value
+-PASS e.style['input-security'] = "unset" should set the property value
+-PASS e.style['input-security'] = "revert" should set the property value
+-PASS e.style['input-security'] = "auto" should set the property value
+-PASS e.style['input-security'] = "none" should set the property value
+-PASS e.style['input-security'] = "auto auto" should not set the property value
+-PASS e.style['input-security'] = "disc" should not set the property value
+-PASS e.style['input-security'] = "circle" should not set the property value
+-PASS e.style['input-security'] = "square" should not set the property value
+-
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-parsing.html b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-parsing.html
+deleted file mode 100644
+index 4de9619f82d75..0000000000000
+--- a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-parsing.html
++++ /dev/null
+@@ -1,21 +0,0 @@
+-<!DOCTYPE html>
+-<title>Test parsing for input-security</title>
+-<link rel="help" href="https://drafts.csswg.org/css-ui-4/#input-security">
+-<link rel="author" title="Apple Inc">
+-<script src="/resources/testharness.js"></script>
+-<script src="/resources/testharnessreport.js"></script>
+-<script src="/css/support/parsing-testcommon.js"></script>
+-<div id="target"></div>
+-<script>
+-test_valid_value('input-security', 'initial');
+-test_valid_value('input-security', 'inherit');
+-test_valid_value('input-security', 'unset');
+-test_valid_value('input-security', 'revert');
+-test_valid_value('input-security', 'auto');
+-test_valid_value('input-security', 'none');
+-
+-test_invalid_value('input-security', 'auto auto');
+-test_invalid_value('input-security', 'disc');
+-test_invalid_value('input-security', 'circle');
+-test_invalid_value('input-security', 'square');
+-</script>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/caret-color-computed-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/caret-color-computed-expected.txt
+index 98443bff728a4..95b6a015efaf5 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/caret-color-computed-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/caret-color-computed-expected.txt
+@@ -4,11 +4,8 @@ PASS Property caret-color value 'currentColor'
+ PASS Property caret-color value 'red'
+ PASS Property caret-color value 'transparent'
+ FAIL Property caret-color value 'red rgb(0, 255, 0)' assert_true: 'red rgb(0, 255, 0)' is a supported value for caret-color. expected true got false
+-FAIL Property caret-color value 'auto rgb(0, 255, 0)' assert_true: 'auto rgb(0, 255, 0)' is a supported value for caret-color. expected true got false
+ FAIL Property caret-color value 'currentcolor red' assert_true: 'currentcolor red' is a supported value for caret-color. expected true got false
+-FAIL Property caret-color value 'auto auto' assert_true: 'auto auto' is a supported value for caret-color. expected true got false
+ FAIL Property caret-color value 'rgb(0, 255, 0) auto' assert_true: 'rgb(0, 255, 0) auto' is a supported value for caret-color. expected true got false
+ FAIL Property caret-color value 'currentcolor currentcolor' assert_true: 'currentcolor currentcolor' is a supported value for caret-color. expected true got false
+-FAIL Property caret-color value 'auto currentcolor' assert_true: 'auto currentcolor' is a supported value for caret-color. expected true got false
+ FAIL Property caret-color value 'red transparent' assert_true: 'red transparent' is a supported value for caret-color. expected true got false
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/caret-color-computed.html b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/caret-color-computed.html
+index aa17b64fe5960..c67b7cf4e6093 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/caret-color-computed.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/caret-color-computed.html
+@@ -30,17 +30,12 @@
+ // value is serialized.
+ test_computed_value("caret-color", "red rgb(0, 255, 0)",
+                     "rgb(255, 0, 0) rgb(0, 255, 0)");
+-test_computed_value("caret-color", "auto rgb(0, 255, 0)",
+-                    currentColor + " rgb(0, 255, 0)");
+ test_computed_value("caret-color", "currentcolor red",
+                     currentColor + " rgb(255, 0, 0)");
+-test_computed_value("caret-color", "auto auto", currentColor);
+ test_computed_value("caret-color", "rgb(0, 255, 0) auto",
+                     "rgb(0, 255, 0)");
+ test_computed_value("caret-color", "currentcolor currentcolor",
+                     currentColor + " " + currentColor);
+-test_computed_value("caret-color", "auto currentcolor",
+-                    currentColor + " " + currentColor);
+ test_computed_value("caret-color", "red transparent",
+                     "rgb(255, 0, 0) rgba(0, 0, 0, 0)");
+ </script>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/caret-color-invalid-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/caret-color-invalid-expected.txt
+index d20034d75da04..13d1e46a95d9c 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/caret-color-invalid-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/caret-color-invalid-expected.txt
+@@ -2,6 +2,11 @@
+ PASS e.style['caret-color'] = "none" should not set the property value
+ PASS e.style['caret-color'] = "invert" should not set the property value
+ PASS e.style['caret-color'] = "50%" should not set the property value
++PASS e.style['caret-color'] = "auto auto" should not set the property value
++PASS e.style['caret-color'] = "auto rgba(10, 20, 30, 0.4)" should not set the property value
++PASS e.style['caret-color'] = "auto transparent" should not set the property value
++PASS e.style['caret-color'] = "auto rgb(0, 255, 0)" should not set the property value
++PASS e.style['caret-color'] = "auto currentcolor" should not set the property value
+ PASS e.style['caret-color'] = "red green blue" should not set the property value
+ PASS e.style['caret-color'] = "red, green" should not set the property value
+ PASS e.style['caret-color'] = "red  none" should not set the property value
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/caret-color-invalid.html b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/caret-color-invalid.html
+index 120b3ef14befc..b07c4afcd1fb1 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/caret-color-invalid.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/caret-color-invalid.html
+@@ -5,7 +5,7 @@
+ <title>CSS UI Level 4: parsing caret-color with invalid values</title>
+ <link rel="author" title="Eric Willigers" href="mailto:ericwilligers@chromium.org">
+ <link rel="help" href="https://drafts.csswg.org/css-ui/#caret-color">
+-<meta name="assert" content="caret-color supports only the grammar '[ auto | <color> ] [auto | <color>]?'.">
++<meta name="assert" content="caret-color supports the grammar 'auto | <color> [auto | <color>]?'.">
+ <script src="/resources/testharness.js"></script>
+ <script src="/resources/testharnessreport.js"></script>
+ <script src="/css/support/parsing-testcommon.js"></script>
+@@ -16,7 +16,12 @@
+ test_invalid_value("caret-color", "invert");
+ test_invalid_value("caret-color", "50%");
+ 
+-// Two-value form: only [ auto | <color> ] [auto | <color>]? is allowed.
++// Two-value forms must begin with a color, not auto.
++test_invalid_value("caret-color", "auto auto");
++test_invalid_value("caret-color", "auto rgba(10, 20, 30, 0.4)");
++test_invalid_value("caret-color", "auto transparent");
++test_invalid_value("caret-color", "auto rgb(0, 255, 0)");
++test_invalid_value("caret-color", "auto currentcolor");
+ test_invalid_value("caret-color", "red green blue");
+ test_invalid_value("caret-color", "red, green");
+ test_invalid_value("caret-color", "red  none");
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/caret-color-valid-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/caret-color-valid-expected.txt
+index 44aba6db58fb5..32aa2fd0f6be0 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/caret-color-valid-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/caret-color-valid-expected.txt
+@@ -7,11 +7,8 @@ PASS e.style['caret-color'] = "inherit" should set the property value
+ PASS e.style['caret-color'] = "unset" should set the property value
+ PASS e.style['caret-color'] = "revert" should set the property value
+ PASS e.style['caret-color'] = "revert-layer" should set the property value
+-FAIL e.style['caret-color'] = "auto auto" should set the property value assert_not_equals: property should be set got disallowed value ""
+-FAIL e.style['caret-color'] = "auto rgba(10, 20, 30, 0.4)" should set the property value assert_not_equals: property should be set got disallowed value ""
+ FAIL e.style['caret-color'] = "rgba(10, 20, 30, 0.4) auto" should set the property value assert_not_equals: property should be set got disallowed value ""
+ FAIL e.style['caret-color'] = "currentcolor currentcolor" should set the property value assert_not_equals: property should be set got disallowed value ""
+ FAIL e.style['caret-color'] = "transparent transparent" should set the property value assert_not_equals: property should be set got disallowed value ""
+ FAIL e.style['caret-color'] = "currentcolor auto" should set the property value assert_not_equals: property should be set got disallowed value ""
+-FAIL e.style['caret-color'] = "auto transparent" should set the property value assert_not_equals: property should be set got disallowed value ""
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/caret-color-valid.html b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/caret-color-valid.html
+index 8a5ab945bd398..d6123e6b3fba7 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/caret-color-valid.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/caret-color-valid.html
+@@ -5,7 +5,7 @@
+ <title>CSS UI Level 4: parsing caret-color with valid values</title>
+ <link rel="author" title="Eric Willigers" href="mailto:ericwilligers@chromium.org">
+ <link rel="help" href="https://drafts.csswg.org/css-ui/#caret-color">
+-<meta name="assert" content="caret-color supports the grammar '[ auto | <color> ] <color>?'.">
++<meta name="assert" content="caret-color supports the grammar 'auto | <color> [auto | <color>]?'.">
+ <script src="/resources/testharness.js"></script>
+ <script src="/resources/testharnessreport.js"></script>
+ <script src="/css/support/parsing-testcommon.js"></script>
+@@ -24,15 +24,12 @@
+ test_valid_value("caret-color", "revert");
+ test_valid_value("caret-color", "revert-layer");
+ 
+-// Two-value form: the optional second <color> sets the text color overlapping with a
++// Two-value form: a color may be followed by auto or the text color overlapping with a
+ // block caret (https://drafts.csswg.org/css-ui/#caret-color).
+-test_valid_value("caret-color", "auto auto");
+-test_valid_value("caret-color", "auto rgba(10, 20, 30, 0.4)");
+ test_valid_value("caret-color", "rgba(10, 20, 30, 0.4) auto");
+ test_valid_value("caret-color", "currentcolor currentcolor");
+ test_valid_value("caret-color", "transparent transparent");
+ test_valid_value("caret-color", "currentcolor auto");
+-test_valid_value("caret-color", "auto transparent");
+ </script>
+ </body>
+ </html>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/outline-color-computed-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/outline-color-computed-expected.txt
+index 1e84876e18f42..34e3c9e1c6b06 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/outline-color-computed-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/outline-color-computed-expected.txt
+@@ -1,5 +1,5 @@
+ 
+ PASS Property outline-color value 'currentColor'
+ PASS Property outline-color value 'red'
+-FAIL auto computes to itself or to currentColor depending on the value of outline-style assert_equals: expected "auto" but got "rgb(255, 0, 0)"
++FAIL auto computes to itself or to currentColor depending on the value of outline-style assert_equals: expected "auto" but got "rgb(0, 0, 255)"
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/outline-color-computed.html b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/outline-color-computed.html
+index c6631881b01de..c56c2c411b983 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/outline-color-computed.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/outline-color-computed.html
+@@ -32,6 +32,7 @@
+ test(() => {
+   const target = document.getElementById('target');
+   const target2 = document.getElementById('target2');
++  target.style.removeProperty('outline-color');
+   assert_equals(getComputedStyle(target).outlineColor, 'auto');
+   assert_equals(getComputedStyle(target2).outlineColor, currentColor);
+ }, 'auto computes to itself or to currentColor depending on the value of outline-style');
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/outline-valid-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/outline-valid-expected.txt
+index 070777cbbfbc4..d09b96458e537 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/outline-valid-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/outline-valid-expected.txt
+@@ -16,7 +16,7 @@ PASS e.style['outline'] = "calc(2em + 3ex)" should set the property value
+ PASS e.style['outline'] = "thin" should set the property value
+ PASS e.style['outline'] = "medium" should set the property value
+ PASS e.style['outline'] = "thick" should set the property value
+-FAIL e.style['outline'] = "dashed thin" should set the property value assert_equals: serialization should be canonical expected "dashed thin" but got "thin dashed"
++PASS e.style['outline'] = "dashed thin" should set the property value
+ PASS e.style['outline'] = "medium rgba(10, 20, 30, 0.4)" should set the property value
+-FAIL e.style['outline'] = "3px ridge rgba(10, 20, 30, 0.4)" should set the property value assert_equals: serialization should be canonical expected "rgba(10, 20, 30, 0.4) ridge 3px" but got "3px ridge rgba(10, 20, 30, 0.4)"
++PASS e.style['outline'] = "3px ridge rgba(10, 20, 30, 0.4)" should set the property value
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/outline-valid.html b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/outline-valid.html
+index 7259a838077f5..dda884d388208 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/outline-valid.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/parsing/outline-valid.html
+@@ -2,11 +2,11 @@
+ <html>
+ <head>
+ <meta charset="utf-8">
+-<title>CSS UI Level 3: parsing outline with valid values</title>
++<title>CSS UI Level 4: parsing outline with valid values</title>
+ <link rel="author" title="Eric Willigers" href="mailto:ericwilligers@chromium.org">
+-<link rel="help" href="https://drafts.csswg.org/css-ui-3/#outline">
++<link rel="help" href="https://drafts.csswg.org/css-ui-4/#propdef-outline">
+ <link rel="help" href="https://drafts.csswg.org/cssom/#serializing-css-values">
+-<meta name="assert" content="outline supports the full grammar '<outline-color> || <outline> || <outline>'.">
++<meta name="assert" content="outline supports the full grammar '<outline-width> || <outline-style> || <outline-color>'.">
+ <meta name="assert" content="outline serializes in canonical order, with shortest possible serialization.">
+ <script src="/resources/testharness.js"></script>
+ <script src="/resources/testharnessreport.js"></script>
+@@ -34,10 +34,10 @@
+ test_valid_value("outline", "medium", ["currentcolor", "none", "medium"]);
+ test_valid_value("outline", "thick");
+ 
+-test_valid_value("outline", "dashed thin");
+-test_valid_value("outline", "medium rgba(10, 20, 30, 0.4)", ["rgba(10, 20, 30, 0.4) medium", "rgba(10, 20, 30, 0.4)"]);
++test_valid_value("outline", "dashed thin", "thin dashed");
++test_valid_value("outline", "medium rgba(10, 20, 30, 0.4)", ["medium rgba(10, 20, 30, 0.4)", "rgba(10, 20, 30, 0.4)"]);
+ 
+-test_valid_value("outline", "3px ridge rgba(10, 20, 30, 0.4)", "rgba(10, 20, 30, 0.4) ridge 3px");
++test_valid_value("outline", "3px ridge rgba(10, 20, 30, 0.4)", "3px ridge rgba(10, 20, 30, 0.4)");
+ </script>
+ </body>
+ </html>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/w3c-import.log b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/w3c-import.log
+index ab6674325eaca..4b978255fce24 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/w3c-import.log
++++ b/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/w3c-import.log
+@@ -22,6 +22,9 @@ List of files:
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-invalidation-currentcolor-expected.html
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-invalidation-currentcolor-ref.html
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-invalidation-currentcolor.html
++/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-animation.html
++/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-cyclic.html
++/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-keyword-resolution.html
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-parent-currentcolor-expected.html
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-parent-currentcolor-ref.html
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-parent-currentcolor.html
+@@ -29,6 +32,7 @@ List of files:
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-radio-checked-001-expected-mismatch.html
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-radio-checked-001-notref.html
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-radio-checked-001.html
++/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-text-keyword-resolution.html
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-visited-expected.html
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-visited-ref.html
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/accent-color-visited.html
+@@ -48,6 +52,7 @@ List of files:
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/appearance-checkbox-001-expected.html
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/appearance-checkbox-001.html
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/appearance-cssom-001.html
++/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/appearance-display-001.html
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/appearance-initial-value-001.html
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/appearance-invalidate-author-styling-001-expected.html
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/appearance-invalidate-author-styling-001-notref.html
+@@ -149,9 +154,6 @@ List of files:
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/caret-color-block-shape-text-color-003-expected.html
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/caret-color-block-shape-text-color-003-ref.html
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/caret-color-block-shape-text-color-003.html
+-/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/caret-color-block-shape-text-color-004-expected.html
+-/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/caret-color-block-shape-text-color-004-ref.html
+-/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/caret-color-block-shape-text-color-004.html
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/caret-color-block-shape-text-color-005-expected.html
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/caret-color-block-shape-text-color-005.html
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/caret-color-non-block-shape-text-color-ref.html
+@@ -254,17 +256,6 @@ List of files:
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/cursor-calc-hotspot.html
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/inert-attribute-overriding.html
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/inheritance.html
+-/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-auto-sensitive-text-input-expected.html
+-/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-auto-sensitive-text-input-ref.html
+-/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-auto-sensitive-text-input.html
+-/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-computed.html
+-/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-non-sensitive-elements-expected.html
+-/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-non-sensitive-elements-ref.html
+-/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-non-sensitive-elements.html
+-/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-none-sensitive-text-input-expected.html
+-/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-none-sensitive-text-input-ref.html
+-/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-none-sensitive-text-input.html
+-/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/input-security-parsing.html
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/interactivity-inert-all.html
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/interactivity-inert-animated.html
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/interactivity-inert-click.html
+@@ -388,6 +379,16 @@ List of files:
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/outline-style-inherit-expected.html
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/outline-style-inherit-ref.html
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/outline-style-inherit.html
++/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/outline-svg-a-001-expected.html
++/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/outline-svg-a-001.html
++/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/outline-svg-container-001-ref.html
++/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/outline-svg-container-auto-001-ref.html
++/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/outline-svg-g-001-expected.html
++/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/outline-svg-g-001.html
++/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/outline-svg-g-auto-001-expected.html
++/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/outline-svg-g-auto-001.html
++/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/outline-svg-nested-svg-001-expected.html
++/LayoutTests/imported/w3c/web-platform-tests/css/css-ui/outline-svg-nested-svg-001.html
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/outline-width-rounding.tentative.html
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/outline-with-001-crash.html
+ /LayoutTests/imported/w3c/web-platform-tests/css/css-ui/outline-with-padding-001-expected.html

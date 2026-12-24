@@ -1,0 +1,226 @@
+From 90afb9b2b2befd6f1c62b175919cf24c4edb1ece Mon Sep 17 00:00:00 2001
+From: Ryosuke Niwa <rniwa@webkit.org>
+Date: Mon, 7 Dec 2026 13:17:27 -0800
+Subject: [PATCH] Data race in ResizeObserver::isReachableFromOpaqueRoots
+ results in use-after-free of a Node
+ https://bugs.webkit.org/show_bug.cgi?id=322097 rdar://183670703
+
+Reviewed by Geoffrey Garen.
+
+ResizeObserver::isReachableFromOpaqueRoots() materialized a strong temporary
+`RefPtr target = weakTarget.get();` while iterating m_activeObservationTargets.
+That callback is invoked from the parallel-GC "Weak Sets" marking constraint
+(ConstraintParallelism::Parallel) via JSResizeObserverOwner::isReachableFromOpaqueRoots,
+so it runs concurrently on several ParallelHelperPool heap-helper threads.
+
+Element/Node is single-thread ref-counted -- Node::m_refCountAndParentBit is a plain
+non-atomic word and Node::ref()/deref() assert main-thread ownership -- so the RefPtr's
+ref/deref pair is a non-atomic read-modify-write on shared state. When two
+ResizeObservers observe the same Element, two GC helper threads run invoke ref() or
+deref() on the same Node simultaneously. The lost updates drive m_refCountAndParentBit
+off its true value until refCount() == 0 while the Element is still owned by its
+JS wrapper and DOM parent, tripping ASSERT_WITH_SECURITY_IMPLICATION(refCount()) on
+multiple GC helper threads at once (refcount underflow, potential use-after-free).
+
+This PR fixes the bug by replacing the temporary smart pointers with raw pointers,
+matching the peer m_targetsWaitingForFirstObservation loop four lines below and
+JSResizeObserver::visitAdditionalChildrenInGCThread(). Marking only needs the pointer
+identity to test opaque-root membership; the target is kept alive by the main thread for
+the duration of the collection.
+
+Auditing every GC-marking callback in WebCore for the same shape found one sibling:
+InternalObserverFromScript::visitAdditionalChildrenInGCThread() took RefPtrs to its
+three SubscriptionObserverCallback/VoidCallback members. Those are RefCounted (plain
+uint32_t m_refCount), not ThreadSafeRefCounted, and this runs on GC threads via
+Subscriber::visitAdditionalChildrenInGCThread() -- whose own comment states "[d]o not
+ref anything in this function, which runs in a GC thread concurrently to the main thread".
+Converted to raw pointers as well. All other callbacks reviewed
+(IntersectionObserver, MutationObserver, ReadableStream and friends, WebGL*,
+TextTrackCue, Navigation, XMLHttpRequest, XPathResult, Subscriber, TrustedTypePolicy,
+the InternalObserver* family) already use the raw form.
+
+Kristian Monsen: During merge back I reduced the test case a bit to run within
+the time limits, still fails 10/10 without the patch and passes 10/10 with patch.
+
+Test: resize-observer/resize-observer-target-refcount-crash.html
+
+* LayoutTests/resize-observer/resize-observer-target-refcount-crash-expected.txt: Added.
+* LayoutTests/resize-observer/resize-observer-target-refcount-crash.html: Added.
+* LayoutTests/resize-observer/resources/resize-observer-target-refcount-crash-child.html: Added.
+* Source/WebCore/dom/InternalObserverFromScript.cpp:
+(WebCore::InternalObserverFromScript::visitAdditionalChildrenInGCThread const):
+* Source/WebCore/page/ResizeObserver.cpp:
+(WebCore::ResizeObserver::isReachableFromOpaqueRoots const):
+
+Originally-landed-as: 316606.418@safari-7625-branch (3d84d0db1017). rdar://191058524
+Canonical link: https://commits.webkit.org/329052@main
+---
+ ...bserver-target-refcount-crash-expected.txt |  2 +
+ ...resize-observer-target-refcount-crash.html | 50 ++++++++++++
+ ...-observer-target-refcount-crash-child.html | 76 +++++++++++++++++++
+ Source/WebCore/page/ResizeObserver.cpp        |  3 +-
+ 4 files changed, 129 insertions(+), 2 deletions(-)
+ create mode 100644 LayoutTests/resize-observer/resize-observer-target-refcount-crash-expected.txt
+ create mode 100644 LayoutTests/resize-observer/resize-observer-target-refcount-crash.html
+ create mode 100644 LayoutTests/resize-observer/resources/resize-observer-target-refcount-crash-child.html
+
+diff --git a/LayoutTests/resize-observer/resize-observer-target-refcount-crash-expected.txt b/LayoutTests/resize-observer/resize-observer-target-refcount-crash-expected.txt
+new file mode 100644
+index 0000000000000..69cfc5a98db74
+--- /dev/null
++++ b/LayoutTests/resize-observer/resize-observer-target-refcount-crash-expected.txt
+@@ -0,0 +1,2 @@
++PASS
++
+diff --git a/LayoutTests/resize-observer/resize-observer-target-refcount-crash.html b/LayoutTests/resize-observer/resize-observer-target-refcount-crash.html
+new file mode 100644
+index 0000000000000..2bf1e37319ca5
+--- /dev/null
++++ b/LayoutTests/resize-observer/resize-observer-target-refcount-crash.html
+@@ -0,0 +1,50 @@
++<!DOCTYPE html>
++<html>
++<body>
++<div id="result">Running</div>
++<script>
++if (window.testRunner) {
++    testRunner.dumpAsText();
++    testRunner.waitUntilDone();
++}
++
++const frameCount = 2;
++const batchCount = 1;
++let remainingBatches = batchCount;
++
++function runNextBatch() {
++    Array.from(document.querySelectorAll('iframe')).forEach((iframe) => iframe.remove());
++    if (window.GCController)
++        GCController.collect();
++
++    let remainingFrames = frameCount;
++    window.onmessage = () => {
++        --remainingFrames;
++        result.textContent = `${remainingFrames} frames / ${remainingBatches} batches`;
++        if (remainingFrames)
++            return;
++
++        if (!--remainingBatches) {
++            result.textContent = 'PASS';
++            if (window.testRunner)
++                testRunner.notifyDone();
++            return;
++        }
++
++        runNextBatch();
++    }
++
++    for (let i = 0; i < frameCount; ++i) {
++        const iframe = document.createElement('iframe');
++        iframe.src = 'resources/resize-observer-target-refcount-crash-child.html';
++        iframe.style.width = '80px';
++        iframe.style.height = '80px';
++        document.body.appendChild(iframe);
++    }
++}
++
++runNextBatch();
++
++</script>
++</body>
++</html>
+diff --git a/LayoutTests/resize-observer/resources/resize-observer-target-refcount-crash-child.html b/LayoutTests/resize-observer/resources/resize-observer-target-refcount-crash-child.html
+new file mode 100644
+index 0000000000000..0331f5e5f56a5
+--- /dev/null
++++ b/LayoutTests/resize-observer/resources/resize-observer-target-refcount-crash-child.html
+@@ -0,0 +1,76 @@
++<!DOCTYPE html>
++<body>
++<div id="trigger" style="width: 50px; height: 50px; background: red;"></div>
++<script>
++if (top == self && window.testRunner) {
++    testRunner.dumpAsText();
++    testRunner.waitUntilDone();
++}
++
++const trigger = document.getElementById("trigger");
++const observerCount = 200;
++const roundCount = 3;
++let round = 1;
++let observers = null;
++let victim = null;
++let racedThisRound = false;
++
++function raceOnGCThreads()
++{
++    if (racedThisRound)
++        return;
++    racedThisRound = true;
++
++    for (const observer of observers)
++        observer.unobserve(victim);
++
++    victim = null;
++    observers = null;
++
++    if (window.GCController)
++        GCController.collect();
++
++    if (++round < roundCount) {
++        setTimeout(startRound, 0);
++        return;
++    }
++
++    top.postMessage('done', '*');
++}
++
++function align()
++{
++    return new Promise((resolve) => {
++        requestAnimationFrame(() => {
++          setTimeout(resolve, 0);
++        });
++    });
++}
++
++async function startRound()
++{
++    victim = document.createElement("div");
++    victim.style.cssText = "width:50px;height:50px;";
++    document.body.appendChild(victim);
++
++    await align();
++
++    observers = [];
++    racedThisRound = false;
++
++    new ResizeObserver(raceOnGCThreads).observe(trigger);
++
++    for (let i = 0; i < observerCount; ++i) {
++        const observer = new ResizeObserver(function () { });
++        observer.observe(victim);
++        observers.push(observer);
++    }
++
++    await align();
++
++    trigger.style.width = (50 + round) + "px";
++}
++
++onload = startRound;
++</script>
++</body>
+diff --git a/Source/WebCore/page/ResizeObserver.cpp b/Source/WebCore/page/ResizeObserver.cpp
+index 55610023a296e..3e2408bdb9632 100644
+--- a/Source/WebCore/page/ResizeObserver.cpp
++++ b/Source/WebCore/page/ResizeObserver.cpp
+@@ -232,8 +232,7 @@ bool ResizeObserver::isReachableFromOpaqueRoots(JSC::AbstractSlotVisitor& visito
+ 
+     // Cannot borrow on the GC thread.
+     for (SUPPRESS_UNBORROWED_LOCAL const auto& weakTarget : m_activeObservationTargets) {
+-        RefPtr target = weakTarget.get();
+-        if (target && containsWebCoreOpaqueRoot(visitor, target.get()))
++        SUPPRESS_UNCOUNTED_LOCAL if (auto* target = weakTarget.get(); target && containsWebCoreOpaqueRoot(visitor, target))
+             return true;
+     }
+     // Cannot borrow on the GC thread.

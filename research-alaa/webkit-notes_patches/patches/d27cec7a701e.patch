@@ -1,0 +1,325 @@
+From d27cec7a701eecfaa9fabc3c06d7d00f81d558ea Mon Sep 17 00:00:00 2001
+From: Anthony Tarbinian <a_tarbinian@apple.com>
+Date: Fri, 6 Nov 2026 10:22:25 -0800
+Subject: [PATCH] [Site Isolation] An about:blank loaded from another process
+ is treated as the frame's initial about:blank
+ https://bugs.webkit.org/show_bug.cgi?id=327859 rdar://190248382
+
+Reviewed by Sihui Liu.
+
+With site isolation, when a parent navigates its cross-site iframe to about:blank, the
+navigation continues in the parent's process. That frame starts out displaying its own
+initial empty document, so DocumentLoader marks the about:blank it loads as the initial
+about:blank, even though the iframe's browsing context had already loaded a cross-site
+document.
+
+Since the about:blank frame is treated as the initial about:blank, several code paths try
+to replace the about:blank frame's history entry. This means that if a frame navigates
+from about:blank to a different site, history.back() would not return the iframe to
+about:blank (since the about:blank history entry was replaced).
+
+The frame in the parent's process is a new LocalFrame, so FrameLoader::init() puts its
+FrameLoaderStateMachine in DisplayingInitialEmptyDocument, as if its browsing context had just
+been created. But a load that continues from another process navigates a browsing context that
+already has a document in that other process, so the about:blank it loads is never the browsing
+context's initial about:blank. DocumentLoader::maybeLoadEmpty now only marks an about:blank as
+the initial about:blank when its load does not continue from another process. The state machine
+itself already moves past the initial empty document when the about:blank commits, so this
+classification is the only record that was wrong.
+
+This also covers main frames. A popup that its opener navigates to about:blank continues its
+load in the opener's process, and was likewise treated as showing its initial about:blank.
+
+With 325382@main (webkit.org/b/318255), which restores the origin an about:blank inherited
+on history traversals,
+imported/w3c/web-platform-tests/content-security-policy/inheritance/history-iframe.sub.html
+now passes with site isolation enabled.
+
+The first layout test has its parent navigate a cross-site iframe to about:blank, so the
+about:blank inherits the parent's origin, then navigates the iframe cross-site and goes
+back only in the iframe. It checks that each navigation added a history entry, and that
+the restored about:blank has the parent's origin again. The second layout test has an
+opener navigate its cross-site popup to about:blank, and checks that the about:blank has a
+Navigation API entry and that pushState() adds a history entry. Neither holds for an
+initial about:blank, which has no Navigation API entries and whose pushState() replaces
+the current entry. The API test checks that the iframe returns to the parent's process.
+
+Tests: Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm
+       http/tests/site-isolation/history/about-blank-iframe-history-back-preserves-inherited-origin.html
+       http/tests/site-isolation/history/about-blank-popup-navigated-by-opener-is-not-initial-about-blank.html
+
+* LayoutTests/http/tests/site-isolation/history/about-blank-iframe-history-back-preserves-inherited-origin-expected.txt: Added.
+* LayoutTests/http/tests/site-isolation/history/about-blank-iframe-history-back-preserves-inherited-origin.html: Added.
+* LayoutTests/http/tests/site-isolation/history/about-blank-popup-navigated-by-opener-is-not-initial-about-blank-expected.txt: Added.
+* LayoutTests/http/tests/site-isolation/history/about-blank-popup-navigated-by-opener-is-not-initial-about-blank.html: Added.
+* LayoutTests/platform/ios-site-isolation/TestExpectations:
+* LayoutTests/platform/mac-site-isolation/TestExpectations:
+* Source/WebCore/loader/DocumentLoader.cpp:
+(WebCore::DocumentLoader::maybeLoadEmpty):
+* Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm:
+(TestWebKitAPI::TEST(SiteIsolation, AboutBlankIframeHistoryBackReturnsToInitiatorProcess)):
+
+Canonical link: https://commits.webkit.org/325949@main
+---
+ ...ck-preserves-inherited-origin-expected.txt | 16 +++++
+ ...story-back-preserves-inherited-origin.html | 72 +++++++++++++++++++
+ ...er-is-not-initial-about-blank-expected.txt | 12 ++++
+ ...-by-opener-is-not-initial-about-blank.html | 47 ++++++++++++
+ .../ios-site-isolation/TestExpectations       |  1 -
+ .../mac-site-isolation/TestExpectations       |  1 -
+ Source/WebCore/loader/DocumentLoader.cpp      |  2 +-
+ .../Tests/WebKit/WKWebView/SiteIsolation.mm   | 29 ++++++++
+ 8 files changed, 177 insertions(+), 3 deletions(-)
+ create mode 100644 LayoutTests/http/tests/site-isolation/history/about-blank-iframe-history-back-preserves-inherited-origin-expected.txt
+ create mode 100644 LayoutTests/http/tests/site-isolation/history/about-blank-iframe-history-back-preserves-inherited-origin.html
+ create mode 100644 LayoutTests/http/tests/site-isolation/history/about-blank-popup-navigated-by-opener-is-not-initial-about-blank-expected.txt
+ create mode 100644 LayoutTests/http/tests/site-isolation/history/about-blank-popup-navigated-by-opener-is-not-initial-about-blank.html
+
+diff --git a/LayoutTests/http/tests/site-isolation/history/about-blank-iframe-history-back-preserves-inherited-origin-expected.txt b/LayoutTests/http/tests/site-isolation/history/about-blank-iframe-history-back-preserves-inherited-origin-expected.txt
+new file mode 100644
+index 0000000000000..4b403ca64014e
+--- /dev/null
++++ b/LayoutTests/http/tests/site-isolation/history/about-blank-iframe-history-back-preserves-inherited-origin-expected.txt
+@@ -0,0 +1,16 @@
++CONSOLE MESSAGE: Blocked a frame with origin "http://127.0.0.1:8000" from accessing a frame with origin "http://localhost:8000". Protocols, domains, and ports must match.
++An about:blank iframe that inherited its parent's origin is still modifiable by the parent after going back to it from a cross-site document.
++
++On success, you will see a series of "PASS" messages, followed by "TEST COMPLETE".
++
++
++PASS historyEntriesAddedAfterAboutBlank is 1
++PASS parentCanModifyInheritedAboutBlank is true
++PASS historyEntriesAddedAfterCrossSiteNavigation is 2
++PASS parentCanModifyCrossSiteIframe is false
++PASS parentCanModifyAboutBlankRestoredFromHistory is true
++PASS iframe.contentWindow.location.href is "about:blank"
++PASS successfullyParsed is true
++
++TEST COMPLETE
++
+diff --git a/LayoutTests/http/tests/site-isolation/history/about-blank-iframe-history-back-preserves-inherited-origin.html b/LayoutTests/http/tests/site-isolation/history/about-blank-iframe-history-back-preserves-inherited-origin.html
+new file mode 100644
+index 0000000000000..4d8b97ea26549
+--- /dev/null
++++ b/LayoutTests/http/tests/site-isolation/history/about-blank-iframe-history-back-preserves-inherited-origin.html
+@@ -0,0 +1,72 @@
++<!-- webkit-test-runner [ SiteIsolationEnabled=true ] -->
++<!DOCTYPE html>
++<html>
++<head>
++<script src="/js-test-resources/js-test.js"></script>
++</head>
++<body>
++<script>
++description("An about:blank iframe that inherited its parent's origin is still modifiable by the parent after going back to it from a cross-site document.");
++jsTestIsAsync = true;
++
++const crossSiteURL = "http://localhost:8000/site-isolation/resources/history-back-when-asked.html";
++
++let iframe;
++let initialHistoryLength;
++let historyEntriesAddedAfterAboutBlank;
++let historyEntriesAddedAfterCrossSiteNavigation;
++let parentCanModifyInheritedAboutBlank;
++let parentCanModifyCrossSiteIframe;
++let parentCanModifyAboutBlankRestoredFromHistory;
++
++function parentCanModifyIframeDOM()
++{
++    try {
++        iframe.contentDocument.body.setAttribute("data-modified-by-parent", "yes");
++        return iframe.contentDocument.body.getAttribute("data-modified-by-parent") === "yes";
++    } catch (e) {
++        return false;
++    }
++}
++
++function iframeLoaded()
++{
++    return new Promise(resolve => iframe.addEventListener("load", () => setTimeout(resolve, 0), { once: true }));
++}
++
++(async () => {
++    iframe = document.createElement("iframe");
++    let loaded = iframeLoaded();
++    iframe.src = crossSiteURL;
++    document.body.appendChild(iframe);
++    await loaded;
++    initialHistoryLength = history.length;
++
++    loaded = iframeLoaded();
++    iframe.contentWindow.location = "about:blank";
++    await loaded;
++    historyEntriesAddedAfterAboutBlank = history.length - initialHistoryLength;
++    shouldBe("historyEntriesAddedAfterAboutBlank", "1");
++    parentCanModifyInheritedAboutBlank = parentCanModifyIframeDOM();
++    shouldBeTrue("parentCanModifyInheritedAboutBlank");
++
++    loaded = iframeLoaded();
++    iframe.contentWindow.location = crossSiteURL;
++    await loaded;
++    historyEntriesAddedAfterCrossSiteNavigation = history.length - initialHistoryLength;
++    shouldBe("historyEntriesAddedAfterCrossSiteNavigation", "2");
++    parentCanModifyCrossSiteIframe = parentCanModifyIframeDOM();
++    shouldBeFalse("parentCanModifyCrossSiteIframe");
++
++    loaded = iframeLoaded();
++    iframe.contentWindow.postMessage("go-back", "*");
++    await loaded;
++    parentCanModifyAboutBlankRestoredFromHistory = parentCanModifyIframeDOM();
++    shouldBeTrue("parentCanModifyAboutBlankRestoredFromHistory");
++    shouldBeEqualToString("iframe.contentWindow.location.href", "about:blank");
++
++    finishJSTest();
++})();
++</script>
++</body>
++</html>
+diff --git a/LayoutTests/http/tests/site-isolation/history/about-blank-popup-navigated-by-opener-is-not-initial-about-blank-expected.txt b/LayoutTests/http/tests/site-isolation/history/about-blank-popup-navigated-by-opener-is-not-initial-about-blank-expected.txt
+new file mode 100644
+index 0000000000000..80a16358bed96
+--- /dev/null
++++ b/LayoutTests/http/tests/site-isolation/history/about-blank-popup-navigated-by-opener-is-not-initial-about-blank-expected.txt
+@@ -0,0 +1,12 @@
++A popup that its opener navigates from a cross-site document to about:blank is not showing its initial about:blank, so the about:blank has a Navigation API entry and pushState adds a history entry.
++
++On success, you will see a series of "PASS" messages, followed by "TEST COMPLETE".
++
++
++PASS popupShowsLoadedAboutBlank() became true
++PASS popup.navigation.entries().length is 1
++PASS popup.history.length is historyLengthBeforePushState + 1
++PASS successfullyParsed is true
++
++TEST COMPLETE
++
+diff --git a/LayoutTests/http/tests/site-isolation/history/about-blank-popup-navigated-by-opener-is-not-initial-about-blank.html b/LayoutTests/http/tests/site-isolation/history/about-blank-popup-navigated-by-opener-is-not-initial-about-blank.html
+new file mode 100644
+index 0000000000000..0f7ccf77e8570
+--- /dev/null
++++ b/LayoutTests/http/tests/site-isolation/history/about-blank-popup-navigated-by-opener-is-not-initial-about-blank.html
+@@ -0,0 +1,47 @@
++<!-- webkit-test-runner [ SiteIsolationEnabled=true ] -->
++<!DOCTYPE html>
++<html>
++<head>
++<script src="/js-test-resources/js-test.js"></script>
++</head>
++<body>
++<script>
++description("A popup that its opener navigates from a cross-site document to about:blank is not showing its initial about:blank, so the about:blank has a Navigation API entry and pushState adds a history entry.");
++jsTestIsAsync = true;
++
++let popup;
++let historyLengthBeforePushState;
++
++function popupShowsLoadedAboutBlank()
++{
++    try {
++        return popup.location.href === "about:blank" && popup.document.readyState === "complete";
++    } catch (e) {
++        return false;
++    }
++}
++
++(async () => {
++    let ready = new Promise(resolve => window.addEventListener("message", function handler(event) {
++        if (event.data === "initial ping") {
++            window.removeEventListener("message", handler);
++            resolve();
++        }
++    }));
++    popup = window.open("http://localhost:8000/site-isolation/resources/post-message-to-opener.html");
++    await ready;
++
++    popup.location = "about:blank";
++    await shouldBecomeEqual("popupShowsLoadedAboutBlank()", "true");
++    shouldBe("popup.navigation.entries().length", "1");
++
++    historyLengthBeforePushState = popup.history.length;
++    popup.history.pushState(null, "");
++    shouldBe("popup.history.length", "historyLengthBeforePushState + 1");
++
++    popup.close();
++    finishJSTest();
++})();
++</script>
++</body>
++</html>
+diff --git a/LayoutTests/platform/ios-site-isolation/TestExpectations b/LayoutTests/platform/ios-site-isolation/TestExpectations
+index cc9031b5b58e5..59f6514975190 100644
+--- a/LayoutTests/platform/ios-site-isolation/TestExpectations
++++ b/LayoutTests/platform/ios-site-isolation/TestExpectations
+@@ -28,7 +28,6 @@ imported/w3c/web-platform-tests/html/interaction/focus/focus-input-type-switch.h
+ imported/w3c/web-platform-tests/html/semantics/interactive-elements/the-details-element/details-toggle-source.html [ Failure ]
+ imported/w3c/web-platform-tests/webcodecs/videoFrame-serialization.crossAgentCluster.https.html [ Failure ]
+ media/audio-play-with-video-element-interrupted.html [ Pass Failure Timeout ]
+-webkit.org/b/327859 imported/w3c/web-platform-tests/content-security-policy/inheritance/history-iframe.sub.html [ Failure ]
+ imported/w3c/web-platform-tests/webrtc/RTCPeerConnection-getStats.https.html?rest [ Pass Failure ]
+ imported/w3c/web-platform-tests/webrtc/RTCRtpReceiver-getSynchronizationSources.https.html [ Pass Failure ]
+ webaudio/MediaElementAudioSource/mediaelementaudiosourcenode-channel-count.html [ Pass Failure ]
+diff --git a/LayoutTests/platform/mac-site-isolation/TestExpectations b/LayoutTests/platform/mac-site-isolation/TestExpectations
+index d9c86d8b9acc3..b23e4ab5d5a18 100644
+--- a/LayoutTests/platform/mac-site-isolation/TestExpectations
++++ b/LayoutTests/platform/mac-site-isolation/TestExpectations
+@@ -53,7 +53,6 @@ http/tests/storageAccess/grant-storage-access-under-opener-at-popup-user-gesture
+ http/tests/storageAccess/grant-storage-access-under-opener-at-popup-user-gesture.https.html [ Failure ]
+ http/wpt/webrtc/third-party-frame-ice-candidate-filtering.html [ Failure ]
+ imported/w3c/web-platform-tests/cookies/partitioned-cookies/partitioned-cookies.tentative.https.html [ Failure ]
+-webkit.org/b/327859 imported/w3c/web-platform-tests/content-security-policy/inheritance/history-iframe.sub.html [ Failure ]
+ imported/w3c/web-platform-tests/html/semantics/embedded-content/media-elements/event_pause_noautoplay.html [ Pass Failure ]
+ imported/w3c/web-platform-tests/html/semantics/embedded-content/media-elements/event_play_noautoplay.html [ Pass Failure ]
+ imported/w3c/web-platform-tests/html/semantics/embedded-content/media-elements/track/track-element/track-cues-pause-on-exit.html [ Pass Failure ]
+diff --git a/Source/WebCore/loader/DocumentLoader.cpp b/Source/WebCore/loader/DocumentLoader.cpp
+index a7952670c1f50..d261601752664 100644
+--- a/Source/WebCore/loader/DocumentLoader.cpp
++++ b/Source/WebCore/loader/DocumentLoader.cpp
+@@ -2180,7 +2180,7 @@ bool DocumentLoader::maybeLoadEmpty()
+     }
+ 
+     SetForScope isInFinishedLoadingOfEmptyDocument { m_isInFinishedLoadingOfEmptyDocument, true };
+-    m_isInitialAboutBlank = isDisplayingInitialEmptyDocument ? IsInitialAboutBlank::Yes : IsInitialAboutBlank::No;
++    m_isInitialAboutBlank = isDisplayingInitialEmptyDocument && m_isContinuingLoad == ShouldTreatAsContinuingLoad::No ? IsInitialAboutBlank::Yes : IsInitialAboutBlank::No;
+     finishedLoading();
+     return true;
+ }
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm
+index e7047d3d9b69d..fe50e626c25b1 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm
+@@ -9385,6 +9385,35 @@ static bool waitForFirstChildFrameToLoadAboutBlank(TestWKWebView *webView)
+     return waitUntilFirstChildFrameEvaluatesToTrue(webView, @"location.href == 'about:blank' && document.readyState == 'complete'");
+ }
+ 
++TEST(SiteIsolation, AboutBlankIframeHistoryBackReturnsToInitiatorProcess)
++{
++    HTTPServer server({
++        { "/example"_s, { "<iframe id='iframe1' src='https://webkit.org/webkit'></iframe>"_s } },
++        { "/webkit"_s, { "<script>alert('webkit')</script>"_s } },
++        { "/apple"_s, { "<script>alert('apple')</script>"_s } }
++    }, HTTPServer::Protocol::HttpsProxy);
++    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(server);
++    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
++    EXPECT_WK_STREQ([webView _test_waitForAlert], "webkit");
++
++    auto childFramePID = [webView = RetainPtr { webView }] {
++        return [webView mainFrame].childFrames.firstObject.info._processIdentifier;
++    };
++    pid_t mainFramePID = [webView mainFrame].info._processIdentifier;
++
++    [webView evaluateJavaScript:@"iframe1.src = 'about:blank'" completionHandler:nil];
++    EXPECT_TRUE(waitForFirstChildFrameToLoadAboutBlank(webView.get()));
++    EXPECT_EQ(childFramePID(), mainFramePID);
++
++    [webView evaluateJavaScript:@"location.href = 'https://apple.com/apple'" inFrame:[webView firstChildFrame] completionHandler:nil];
++    EXPECT_WK_STREQ([webView _test_waitForAlert], "apple");
++    EXPECT_NE(childFramePID(), mainFramePID);
++
++    [webView evaluateJavaScript:@"history.back()" inFrame:[webView firstChildFrame] completionHandler:nil];
++    EXPECT_TRUE(waitForFirstChildFrameToLoadAboutBlank(webView.get()));
++    EXPECT_EQ(childFramePID(), mainFramePID);
++}
++
+ TEST(SiteIsolation, SelfInitiatedAboutBlankIframeHistoryBackReturnsToInitiatorProcess)
+ {
+     // The second webkit.org iframe keeps a webkit.org process in the browsing context group for the first one to return to.

@@ -1,0 +1,102 @@
+From d81663f50d51c77f14cff01e9b1644ee1d7fd66f Mon Sep 17 00:00:00 2001
+From: Etienne Segonzac <sgz@apple.com>
+Date: Wed, 4 Nov 2026 03:12:08 -0800
+Subject: [PATCH] [Site Isolation] [visionOS] Rendering a <model> in an OOP
+ iframe crashes https://bugs.webkit.org/show_bug.cgi?id=329985
+ <rdar://183059539>
+
+Reviewed by Abrar Rahman Protyasha and Mike Wyrzykowski.
+
+When creating the ModelProcess connection we do a MESSAGE_CHECK to see
+if ModelElement is actually enabled anywhere.
+
+This check wasn't iterating on remote pages, causing it to fail in this
+scenario (model process spin up to display a <model> in an oop iframe).
+
+Test: http/tests/security/model-element/model-element-in-cross-site-iframe.html
+
+* LayoutTests/http/tests/security/model-element/model-element-in-cross-site-iframe-expected.txt: Added.
+* LayoutTests/http/tests/security/model-element/model-element-in-cross-site-iframe.html: Added.
+* LayoutTests/http/tests/security/model-element/resources/model-in-iframe.html: Added.
+Introduce a new test for OOP iframe model loading.
+
+* Source/WebKit/UIProcess/WebProcessProxy.cpp:
+(WebKit::WebProcessProxy::createModelProcessConnection):
+(WebKit::WebProcessProxy::modelProcessDidFinishLaunching):
+(WebKit::WebProcessProxy::modelProcessExited):
+Iterate on `pages()` instead of `m_pageMap.values()` in model process
+related methods.
+
+Canonical link: https://commits.webkit.org/325710@main
+---
+ .../model-element-in-cross-site-iframe-expected.txt    |  2 ++
+ .../model-element-in-cross-site-iframe.html            | 10 ++++++++++
+ .../model-element/resources/model-in-iframe.html       | 10 ++++++++++
+ Source/WebKit/UIProcess/WebProcessProxy.cpp            |  4 ++--
+ 4 files changed, 24 insertions(+), 2 deletions(-)
+ create mode 100644 LayoutTests/http/tests/security/model-element/model-element-in-cross-site-iframe-expected.txt
+ create mode 100644 LayoutTests/http/tests/security/model-element/model-element-in-cross-site-iframe.html
+ create mode 100644 LayoutTests/http/tests/security/model-element/resources/model-in-iframe.html
+
+diff --git a/LayoutTests/http/tests/security/model-element/model-element-in-cross-site-iframe-expected.txt b/LayoutTests/http/tests/security/model-element/model-element-in-cross-site-iframe-expected.txt
+new file mode 100644
+index 0000000000000..5b9cbfc2c2eb8
+--- /dev/null
++++ b/LayoutTests/http/tests/security/model-element/model-element-in-cross-site-iframe-expected.txt
+@@ -0,0 +1,2 @@
++ALERT: postMessage received: ready
++ This test passes if the model in the cross-site iframe becomes ready.
+diff --git a/LayoutTests/http/tests/security/model-element/model-element-in-cross-site-iframe.html b/LayoutTests/http/tests/security/model-element/model-element-in-cross-site-iframe.html
+new file mode 100644
+index 0000000000000..288485f1b86fc
+--- /dev/null
++++ b/LayoutTests/http/tests/security/model-element/model-element-in-cross-site-iframe.html
+@@ -0,0 +1,10 @@
++<!-- webkit-test-runner [ SiteIsolationEnabled=true ModelElementEnabled=true ModelProcessEnabled=true ] -->
++<script>
++    if (window.testRunner) { testRunner.waitUntilDone(); testRunner.dumpAsText() }
++    addEventListener("message", (e) => {
++        alert("postMessage received: " + e.data);
++        testRunner.notifyDone();
++    });
++</script>
++<iframe src="http://localhost:8000/security/model-element/resources/model-in-iframe.html"></iframe>
++This test passes if the model in the cross-site iframe becomes ready.
+diff --git a/LayoutTests/http/tests/security/model-element/resources/model-in-iframe.html b/LayoutTests/http/tests/security/model-element/resources/model-in-iframe.html
+new file mode 100644
+index 0000000000000..4f79fe839477f
+--- /dev/null
++++ b/LayoutTests/http/tests/security/model-element/resources/model-in-iframe.html
+@@ -0,0 +1,10 @@
++<model id="model">
++    <source src="../../resources/cube.usdz"/>
++</model>
++<script>
++    document.getElementById("model").ready.then(() => {
++        window.parent.postMessage("ready", "*");
++    }, (error) => {
++        window.parent.postMessage("error: " + error, "*");
++    });
++</script>
+diff --git a/Source/WebKit/UIProcess/WebProcessProxy.cpp b/Source/WebKit/UIProcess/WebProcessProxy.cpp
+index 15cf6b7b3bdb8..a415a378c4603 100644
+--- a/Source/WebKit/UIProcess/WebProcessProxy.cpp
++++ b/Source/WebKit/UIProcess/WebProcessProxy.cpp
+@@ -1718,7 +1718,7 @@ void WebProcessProxy::createModelProcessConnection(IPC::Connection::Handle&& con
+ 
+ void WebProcessProxy::modelProcessDidFinishLaunching()
+ {
+-    for (auto& page : m_pageMap.values())
++    for (Ref page : pages())
+         page->modelProcessDidFinishLaunching();
+ }
+ 
+@@ -1726,7 +1726,7 @@ void WebProcessProxy::modelProcessExited(ProcessTerminationReason reason)
+ {
+     WEBPROCESSPROXY_RELEASE_LOG_ERROR(Process, "modelProcessExited: reason=%" PUBLIC_LOG_STRING, processTerminationReasonToString(reason).characters());
+ 
+-    for (auto& page : m_pageMap.values())
++    for (Ref page : pages())
+         page->modelProcessExited(reason);
+ }
+ 

@@ -1,0 +1,128 @@
+From c8c1ea2d4b17d55b7a71cd74459eda313538d7f6 Mon Sep 17 00:00:00 2001
+From: Timothy Hatcher <timothy@apple.com>
+Date: Mon, 16 Nov 2026 11:44:47 -0800
+Subject: [PATCH] protocol source matches for CSP of extensions.
+ https://webkit.org/b/246615 rdar://problem/73143960
+
+Reviewed by Elijah Sawyers.
+
+The report asked for scheme-only sources such as `img-src https:` in an extension's
+content_security_policy. WebExtension passes the manifest policy to WebCore unchanged and WebCore
+already matches scheme-only sources, but no test covered it. Add tests that a scheme source allows
+a request over that scheme and blocks a request over another scheme.
+
+This matches Chromium and Firefox, which only restrict the script-related directives of an
+extension's policy and leave others such as img-src as written.
+
+* Tools/TestWebKitAPI/Tests/WebKit/WKWebView/WKWebExtensionController.swift:
+(WKWebExtensionControllerTests.contentSecurityPolicyV3SchemeSourceAllowsImageLoad): Added.
+(WKWebExtensionControllerTests.contentSecurityPolicyV3SchemeSourceBlocksOtherSchemeImageLoad): Ditto.
+
+Canonical link: https://commits.webkit.org/326904@main
+---
+ .../WKWebView/WKWebExtensionController.swift  | 92 +++++++++++++++++++
+ 1 file changed, 92 insertions(+)
+
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/WKWebExtensionController.swift b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/WKWebExtensionController.swift
+index 31ac6c487db17..3980071805a3e 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/WKWebExtensionController.swift
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/WKWebExtensionController.swift
+@@ -765,6 +765,98 @@ struct WKWebExtensionControllerTests {
+         }
+     }
+ 
++    @Test
++    func contentSecurityPolicyV3SchemeSourceAllowsImageLoad() async throws {
++        var server = try HTTPServer(protocol: .http) {
++            Route("/image.svg", headerFields: ["Content-Type": "image/svg+xml"]) {
++                "<svg xmlns='http://www.w3.org/2000/svg'></svg>"
++            }
++        }
++
++        let manifest: [String: Any] = [
++            "manifest_version": 3,
++            "name": "Test",
++            "description": "Test",
++            "version": "1.0",
++
++            "background": [
++                "scripts": ["background.js"],
++                "type": "module",
++                "persistent": false,
++            ],
++
++            "content_security_policy": [
++                "extension_pages": "script-src 'self'; img-src http:"
++            ],
++        ]
++
++        try await server.run { configuration in
++            let backgroundScript = """
++                var img = document.createElement('img')
++                img.src = '\(configuration.localhostAddress.absoluteString)image.svg'
++
++                img.onload = () => {
++                  browser.test.notifyPass()
++                }
++
++                img.onerror = () => {
++                  browser.test.notifyFail('The image should load')
++                }
++
++                document.body.appendChild(img)
++                """
++
++            let manager = try loadWebExtension(manifest: manifest, resources: ["background.js": backgroundScript])
++            try await manager.run()
++        }
++    }
++
++    @Test
++    func contentSecurityPolicyV3SchemeSourceBlocksOtherSchemeImageLoad() async throws {
++        var server = try HTTPServer(protocol: .http) {
++            Route("/image.svg", headerFields: ["Content-Type": "image/svg+xml"]) {
++                "<svg xmlns='http://www.w3.org/2000/svg'></svg>"
++            }
++        }
++
++        let manifest: [String: Any] = [
++            "manifest_version": 3,
++            "name": "Test",
++            "description": "Test",
++            "version": "1.0",
++
++            "background": [
++                "scripts": ["background.js"],
++                "type": "module",
++                "persistent": false,
++            ],
++
++            "content_security_policy": [
++                "extension_pages": "script-src 'self'; img-src https:"
++            ],
++        ]
++
++        try await server.run { configuration in
++            let backgroundScript = """
++                var img = document.createElement('img')
++                img.src = '\(configuration.localhostAddress.absoluteString)image.svg'
++
++                img.onerror = () => {
++                  browser.test.notifyPass()
++                }
++
++                img.onload = () => {
++                  browser.test.notifyFail('The image should not load')
++                }
++
++                document.body.appendChild(img)
++                """
++
++            let manager = try loadWebExtension(manifest: manifest, resources: ["background.js": backgroundScript])
++            try await manager.run()
++        }
++    }
++
+     @Test
+     func webAccessibleResources() async throws {
+         var server = try HTTPServer(protocol: .http) {

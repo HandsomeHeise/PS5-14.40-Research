@@ -1,0 +1,1024 @@
+From c952a5450f0d037d648831050df8a667f83e9c73 Mon Sep 17 00:00:00 2001
+From: Claudio Saavedra <csaavedra@igalia.com>
+Date: Tue, 13 Oct 2026 11:39:48 -0700
+Subject: [PATCH] [GLib] Add port-specific baselines for tests that fail on one
+ port only
+
+Unreviewed gardening.
+
+These tests fail on the bots of one port only and pass on the other, so the
+output cannot go to the shared files. For each, the failing port's output is
+stable across its last three builds and either matches another platform's
+baseline, differs from the baseline in use only in text metrics, or differs
+only in known GLib layer dump traits (Cocoa tiling lines absent, root layer
+anchor printed, non-overlay scrollbar layers). It goes under
+platform/gtk or platform/wpe, or under platform/glib where GTK skips the
+test but produces the same output. Four port overrides whose port now
+matches the generic baseline are removed.
+
+Added under platform/glib:
+* LayoutTests/platform/glib/compositing/visible-rect/backing-change-height-from-zero-expected.txt: Added.
+* LayoutTests/platform/glib/compositing/visible-rect/clipped-by-viewport-expected.txt: Added.
+* LayoutTests/platform/glib/compositing/visible-rect/coverage-scrolling-expected.txt: Added.
+* LayoutTests/platform/glib/compositing/visible-rect/iframe-with-layers-outside-viewport-expected.txt: Added.
+* LayoutTests/platform/glib/compositing/visible-rect/scrolled-expected.txt: Added.
+
+Added under platform/gtk:
+* LayoutTests/platform/gtk/fast/block/positioning/016-expected.txt: Added.
+* LayoutTests/platform/gtk/fast/block/positioning/025-expected.txt: Added.
+* LayoutTests/platform/gtk/fast/block/positioning/fixed-position-stacking-context-expected.txt: Added.
+* LayoutTests/platform/gtk/fast/forms/auto-fill-button/input-credit-card-auto-fill-button-expected.txt: Added.
+* LayoutTests/platform/gtk/fast/inline/inline-content-with-float-and-margin-expected.txt: Added.
+* LayoutTests/platform/gtk/fast/xsl/sort-locale-expected.txt: Added.
+* LayoutTests/platform/gtk/svg/W3C-SVG-1.1/fonts-desc-02-t-expected.txt: Added.
+* LayoutTests/platform/gtk/svg/custom/object-sizing-explicit-width-expected.txt: Added.
+
+Added under platform/wpe:
+* LayoutTests/platform/wpe/compositing/rtl/rtl-overflow-scrolling-expected.txt: Added.
+* LayoutTests/platform/wpe/compositing/tile-coverage-subpixel-empty-rect-expected.txt: Added.
+* LayoutTests/platform/wpe/compositing/tiling/tiled-layers-limit-contents-scale-expected.txt: Added.
+* LayoutTests/platform/wpe/http/tests/security/xss-DENIED-xsl-external-entity-expected.txt: Added.
+* LayoutTests/platform/wpe/imported/w3c/web-platform-tests/html/semantics/forms/the-input-element/valueMode-expected.txt: Added.
+* LayoutTests/platform/wpe/imported/w3c/web-platform-tests/mimesniff/media/media-sniff.window-expected.txt: Added.
+
+Overrides made redundant:
+* LayoutTests/platform/gtk/imported/w3c/web-platform-tests/html/semantics/embedded-content/the-img-element/image-loading-lazy-in-scroller-nested-4-expected.txt: Removed.
+* LayoutTests/platform/gtk/imported/w3c/web-platform-tests/workers/SharedWorker_dataUrl-expected.txt: Removed.
+* LayoutTests/platform/wpe/http/tests/cache/iframe-304-crash-expected.txt: Removed.
+* LayoutTests/platform/wpe/imported/w3c/web-platform-tests/html/browsers/history/the-history-interface/history_forward_cross_realm_method-expected.txt: Removed.
+
+Expectations:
+* LayoutTests/platform/gtk/TestExpectations:
+* LayoutTests/platform/wpe/TestExpectations:
+
+Canonical link: https://commits.webkit.org/323615@main
+---
+ ...cking-change-height-from-zero-expected.txt | 20 +++++
+ .../clipped-by-viewport-expected.txt          | 25 ++++++
+ .../coverage-scrolling-expected.txt           | 76 +++++++++++++++++++
+ ...-with-layers-outside-viewport-expected.txt | 71 +++++++++++++++++
+ .../visible-rect/scrolled-expected.txt        | 19 +++++
+ LayoutTests/platform/gtk/TestExpectations     |  8 --
+ .../fast/block/positioning/016-expected.txt   | 13 ++++
+ .../fast/block/positioning/025-expected.txt   | 10 +++
+ ...xed-position-stacking-context-expected.txt | 13 ++++
+ ...-credit-card-auto-fill-button-expected.txt | 44 +++++++++++
+ ...content-with-float-and-margin-expected.txt | 59 ++++++++++++++
+ .../gtk/fast/xsl/sort-locale-expected.txt     | 19 +++++
+ ...ing-lazy-in-scroller-nested-4-expected.txt |  4 -
+ .../workers/SharedWorker_dataUrl-expected.txt | 12 ---
+ .../W3C-SVG-1.1/fonts-desc-02-t-expected.txt  | 47 ++++++++++++
+ .../object-sizing-explicit-width-expected.txt | 75 ++++++++++++++++++
+ LayoutTests/platform/wpe/TestExpectations     | 11 ---
+ .../rtl/rtl-overflow-scrolling-expected.txt   |  8 ++
+ ...-coverage-subpixel-empty-rect-expected.txt | 35 +++++++++
+ ...d-layers-limit-contents-scale-expected.txt | 21 +++++
+ .../tests/cache/iframe-304-crash-expected.txt |  8 --
+ ...ss-DENIED-xsl-external-entity-expected.txt |  5 ++
+ ...ry_forward_cross_realm_method-expected.txt |  6 --
+ .../the-input-element/valueMode-expected.txt  | 42 ++++++++++
+ .../media/media-sniff.window-expected.txt     | 44 +++++++++++
+ 25 files changed, 646 insertions(+), 49 deletions(-)
+ create mode 100644 LayoutTests/platform/glib/compositing/visible-rect/backing-change-height-from-zero-expected.txt
+ create mode 100644 LayoutTests/platform/glib/compositing/visible-rect/clipped-by-viewport-expected.txt
+ create mode 100644 LayoutTests/platform/glib/compositing/visible-rect/coverage-scrolling-expected.txt
+ create mode 100644 LayoutTests/platform/glib/compositing/visible-rect/iframe-with-layers-outside-viewport-expected.txt
+ create mode 100644 LayoutTests/platform/glib/compositing/visible-rect/scrolled-expected.txt
+ create mode 100644 LayoutTests/platform/gtk/fast/block/positioning/016-expected.txt
+ create mode 100644 LayoutTests/platform/gtk/fast/block/positioning/025-expected.txt
+ create mode 100644 LayoutTests/platform/gtk/fast/block/positioning/fixed-position-stacking-context-expected.txt
+ create mode 100644 LayoutTests/platform/gtk/fast/forms/auto-fill-button/input-credit-card-auto-fill-button-expected.txt
+ create mode 100644 LayoutTests/platform/gtk/fast/inline/inline-content-with-float-and-margin-expected.txt
+ create mode 100644 LayoutTests/platform/gtk/fast/xsl/sort-locale-expected.txt
+ delete mode 100644 LayoutTests/platform/gtk/imported/w3c/web-platform-tests/html/semantics/embedded-content/the-img-element/image-loading-lazy-in-scroller-nested-4-expected.txt
+ delete mode 100644 LayoutTests/platform/gtk/imported/w3c/web-platform-tests/workers/SharedWorker_dataUrl-expected.txt
+ create mode 100644 LayoutTests/platform/gtk/svg/W3C-SVG-1.1/fonts-desc-02-t-expected.txt
+ create mode 100644 LayoutTests/platform/gtk/svg/custom/object-sizing-explicit-width-expected.txt
+ create mode 100644 LayoutTests/platform/wpe/compositing/rtl/rtl-overflow-scrolling-expected.txt
+ create mode 100644 LayoutTests/platform/wpe/compositing/tile-coverage-subpixel-empty-rect-expected.txt
+ create mode 100644 LayoutTests/platform/wpe/compositing/tiling/tiled-layers-limit-contents-scale-expected.txt
+ delete mode 100644 LayoutTests/platform/wpe/http/tests/cache/iframe-304-crash-expected.txt
+ create mode 100644 LayoutTests/platform/wpe/http/tests/security/xss-DENIED-xsl-external-entity-expected.txt
+ delete mode 100644 LayoutTests/platform/wpe/imported/w3c/web-platform-tests/html/browsers/history/the-history-interface/history_forward_cross_realm_method-expected.txt
+ create mode 100644 LayoutTests/platform/wpe/imported/w3c/web-platform-tests/html/semantics/forms/the-input-element/valueMode-expected.txt
+ create mode 100644 LayoutTests/platform/wpe/imported/w3c/web-platform-tests/mimesniff/media/media-sniff.window-expected.txt
+
+diff --git a/LayoutTests/platform/glib/compositing/visible-rect/backing-change-height-from-zero-expected.txt b/LayoutTests/platform/glib/compositing/visible-rect/backing-change-height-from-zero-expected.txt
+new file mode 100644
+index 0000000000000..c263f889e8412
+--- /dev/null
++++ b/LayoutTests/platform/glib/compositing/visible-rect/backing-change-height-from-zero-expected.txt
+@@ -0,0 +1,20 @@
++Content
++(GraphicsLayer
++  (anchor 0.00 0.00)
++  (bounds 800.00 600.00)
++  (children 1
++    (GraphicsLayer
++      (bounds 800.00 600.00)
++      (contentsOpaque 1)
++      (children 1
++        (GraphicsLayer
++          (position 28.00 20.00)
++          (bounds 100.00 100.00)
++          (contentsOpaque 1)
++          (drawsContent 1)
++        )
++      )
++    )
++  )
++)
++
+diff --git a/LayoutTests/platform/glib/compositing/visible-rect/clipped-by-viewport-expected.txt b/LayoutTests/platform/glib/compositing/visible-rect/clipped-by-viewport-expected.txt
+new file mode 100644
+index 0000000000000..23460bcecf68a
+--- /dev/null
++++ b/LayoutTests/platform/glib/compositing/visible-rect/clipped-by-viewport-expected.txt
+@@ -0,0 +1,25 @@
++(GraphicsLayer
++  (anchor 0.00 0.00)
++  (bounds 800.00 600.00)
++  (children 1
++    (GraphicsLayer
++      (bounds 800.00 600.00)
++      (contentsOpaque 1)
++      (children 2
++        (GraphicsLayer
++          (position -100.00 -120.00)
++          (bounds 200.00 200.00)
++          (contentsOpaque 1)
++          (transform [1.00 0.00 0.00 0.00] [0.00 1.00 0.00 0.00] [0.00 0.00 1.00 0.00] [0.00 0.00 1.00 1.00])
++        )
++        (GraphicsLayer
++          (position -100.00 200.00)
++          (bounds 200.00 200.00)
++          (contentsOpaque 1)
++          (transform [1.00 0.00 0.00 0.00] [0.00 1.00 0.00 0.00] [0.00 0.00 1.00 0.00] [0.00 0.00 1.00 1.00])
++        )
++      )
++    )
++  )
++)
++
+diff --git a/LayoutTests/platform/glib/compositing/visible-rect/coverage-scrolling-expected.txt b/LayoutTests/platform/glib/compositing/visible-rect/coverage-scrolling-expected.txt
+new file mode 100644
+index 0000000000000..c874184491ddd
+--- /dev/null
++++ b/LayoutTests/platform/glib/compositing/visible-rect/coverage-scrolling-expected.txt
+@@ -0,0 +1,76 @@
++(GraphicsLayer
++  (anchor 0.00 0.00)
++  (bounds 785.00 4208.00)
++  (children 1
++    (GraphicsLayer
++      (bounds 785.00 4208.00)
++      (contentsOpaque 1)
++      (children 9
++        (GraphicsLayer
++          (offsetFromRenderer width=-32 height=-14)
++          (position 116.00 186.00)
++          (anchor 0.53 0.50)
++          (bounds 346.00 228.00)
++          (drawsContent 1)
++        )
++        (GraphicsLayer
++          (offsetFromRenderer width=-32 height=-14)
++          (position 116.00 586.00)
++          (anchor 0.53 0.50)
++          (bounds 346.00 228.00)
++          (drawsContent 1)
++        )
++        (GraphicsLayer
++          (offsetFromRenderer width=-32 height=-14)
++          (position 116.00 986.00)
++          (anchor 0.53 0.50)
++          (bounds 346.00 228.00)
++          (drawsContent 1)
++        )
++        (GraphicsLayer
++          (offsetFromRenderer width=-32 height=-14)
++          (position 116.00 1386.00)
++          (anchor 0.53 0.50)
++          (bounds 346.00 228.00)
++          (drawsContent 1)
++        )
++        (GraphicsLayer
++          (offsetFromRenderer width=-32 height=-14)
++          (position 116.00 1786.00)
++          (anchor 0.53 0.50)
++          (bounds 346.00 228.00)
++          (drawsContent 1)
++        )
++        (GraphicsLayer
++          (offsetFromRenderer width=-32 height=-14)
++          (position 116.00 2186.00)
++          (anchor 0.53 0.50)
++          (bounds 346.00 228.00)
++          (drawsContent 1)
++        )
++        (GraphicsLayer
++          (offsetFromRenderer width=-32 height=-14)
++          (position 116.00 2586.00)
++          (anchor 0.53 0.50)
++          (bounds 346.00 228.00)
++          (drawsContent 1)
++        )
++        (GraphicsLayer
++          (offsetFromRenderer width=-32 height=-14)
++          (position 116.00 2986.00)
++          (anchor 0.53 0.50)
++          (bounds 346.00 228.00)
++          (drawsContent 1)
++        )
++        (GraphicsLayer
++          (offsetFromRenderer width=-32 height=-14)
++          (position 116.00 3386.00)
++          (anchor 0.53 0.50)
++          (bounds 346.00 228.00)
++          (drawsContent 1)
++        )
++      )
++    )
++  )
++)
++
+diff --git a/LayoutTests/platform/glib/compositing/visible-rect/iframe-with-layers-outside-viewport-expected.txt b/LayoutTests/platform/glib/compositing/visible-rect/iframe-with-layers-outside-viewport-expected.txt
+new file mode 100644
+index 0000000000000..bd0cca50449e4
+--- /dev/null
++++ b/LayoutTests/platform/glib/compositing/visible-rect/iframe-with-layers-outside-viewport-expected.txt
+@@ -0,0 +1,71 @@
++
++(GraphicsLayer
++  (anchor 0.00 0.00)
++  (bounds 1508.00 3154.00)
++  (children 1
++    (GraphicsLayer
++      (bounds 1508.00 3154.00)
++      (contentsOpaque 1)
++      (children 1
++        (GraphicsLayer
++          (position 8.00 3000.00)
++          (bounds 304.00 154.00)
++          (drawsContent 1)
++          (children 1
++            (GraphicsLayer
++              (position 2.00 2.00)
++              (children 4
++                (GraphicsLayer
++                  (anchor 0.00 0.00)
++                  (bounds 285.00 135.00)
++                  (children 1
++                    (GraphicsLayer
++                      (anchor 0.00 0.00)
++                      (children 1
++                        (GraphicsLayer
++                          (anchor 0.00 0.00)
++                          (bounds 1508.00 1516.00)
++                          (children 1
++                            (GraphicsLayer
++                              (bounds 1508.00 1516.00)
++                              (drawsContent 1)
++                              (children 1
++                                (GraphicsLayer
++                                  (position 8.00 8.00)
++                                  (bounds 100.00 300.00)
++                                  (contentsOpaque 1)
++                                  (drawsContent 1)
++                                  (transform [1.00 0.00 0.00 0.00] [0.00 1.00 0.00 0.00] [0.00 0.00 1.00 0.00] [0.00 0.00 1.00 1.00])
++                                )
++                              )
++                            )
++                          )
++                        )
++                      )
++                    )
++                  )
++                )
++                (GraphicsLayer
++                  (position 285.00 0.00)
++                  (bounds 15.00 135.00)
++                  (drawsContent 1)
++                )
++                (GraphicsLayer
++                  (position 0.00 135.00)
++                  (bounds 285.00 15.00)
++                  (drawsContent 1)
++                )
++                (GraphicsLayer
++                  (position 285.00 135.00)
++                  (bounds 15.00 15.00)
++                  (drawsContent 1)
++                )
++              )
++            )
++          )
++        )
++      )
++    )
++  )
++)
++
+diff --git a/LayoutTests/platform/glib/compositing/visible-rect/scrolled-expected.txt b/LayoutTests/platform/glib/compositing/visible-rect/scrolled-expected.txt
+new file mode 100644
+index 0000000000000..15b2e8dd790d8
+--- /dev/null
++++ b/LayoutTests/platform/glib/compositing/visible-rect/scrolled-expected.txt
+@@ -0,0 +1,19 @@
++(GraphicsLayer
++  (anchor 0.00 0.00)
++  (bounds 1508.00 2008.00)
++  (children 1
++    (GraphicsLayer
++      (bounds 1508.00 2008.00)
++      (contentsOpaque 1)
++      (children 1
++        (GraphicsLayer
++          (position 8.00 0.00)
++          (bounds 200.00 500.00)
++          (contentsOpaque 1)
++          (transform [1.00 0.00 0.00 0.00] [0.00 1.00 0.00 0.00] [0.00 0.00 1.00 0.00] [0.00 0.00 1.00 1.00])
++        )
++      )
++    )
++  )
++)
++
+diff --git a/LayoutTests/platform/gtk/TestExpectations b/LayoutTests/platform/gtk/TestExpectations
+index d21bda7566e2b..27d8c373f7974 100644
+--- a/LayoutTests/platform/gtk/TestExpectations
++++ b/LayoutTests/platform/gtk/TestExpectations
+@@ -747,7 +747,6 @@ webkit.org/b/73766 css3/unicode-bidi-isolate-aharon-failing.html [ ImageOnlyFail
+ 
+ webkit.org/b/183328 fast/events/blur-focus-window-should-blur-focus-element.html [ Failure ]
+ 
+-webkit.org/b/30620 fast/xsl/sort-locale.xml [ Failure ]
+ 
+ webkit.org/b/53986 svg/text/caret-in-svg-text.xhtml [ Failure ]
+ 
+@@ -840,7 +839,6 @@ webkit.org/b/160251 fast/text/font-kerning.html [ ImageOnlyFailure ]
+ 
+ webkit.org/b/161587 css3/font-feature-settings-rendering.html [ ImageOnlyFailure ]
+ 
+-webkit.org/b/163829 svg/W3C-SVG-1.1/fonts-desc-02-t.svg [ Failure ]
+ 
+ webkit.org/b/168188 fast/events/ime-compositionend-on-selection-change.html [ Failure ]
+ 
+@@ -887,9 +885,7 @@ webkit.org/b/190991 http/tests/navigation/page-cache-mediakeysession.html [ Skip
+ 
+ webkit.org/b/208052 imported/w3c/web-platform-tests/intersection-observer/text-target.html [ Failure ]
+ 
+-webkit.org/b/191882 fast/forms/auto-fill-button/input-credit-card-auto-fill-button.html [ Failure ]
+ 
+-webkit.org/b/192434 fast/inline/inline-content-with-float-and-margin.html [ Failure ]
+ 
+ webkit.org/b/196061 editing/pasteboard/smart-paste-paragraph-001.html [ Failure ]
+ webkit.org/b/196061 editing/pasteboard/smart-paste-paragraph-002.html [ Failure ]
+@@ -949,9 +945,6 @@ webkit.org/b/321074 http/tests/inspector/dom/disconnect-dom-tree-after-main-fram
+ # compositor introduced timeouts.
+ webkit.org/b/160119 [ Release ] editing/selection/caret-at-bidi-boundary.html [ Failure Pass Timeout ]
+ 
+-webkit.org/b/160119 fast/block/positioning/016.html [ Failure ]
+-webkit.org/b/160119 fast/block/positioning/025.html [ Failure ]
+-webkit.org/b/160119 fast/block/positioning/fixed-position-stacking-context.html [ Failure ]
+ 
+ #////////////////////////////////////////////////////////////////////////////////////////
+ # End of tests failing due to THREADED COMPOSITOR enablement.
+@@ -1050,7 +1043,6 @@ webkit.org/b/278719 fast/events/touch/touch-stale-node-crash.html [ Timeout ]
+ webkit.org/b/278719 imported/w3c/web-platform-tests/touch-events/idlharness.window.html [ Failure ]
+ webkit.org/b/278719 imported/w3c/web-platform-tests/touch-events/touch-globaleventhandler-interface.html [ Failure ]
+ 
+-webkit.org/b/213782 svg/custom/object-sizing-explicit-width.xhtml [ Failure Pass ]
+ 
+ webkit.org/b/255101 imported/w3c/web-platform-tests/css/css-backgrounds/background-clip-content-box-002.html [ ImageOnlyFailure ]
+ 
+diff --git a/LayoutTests/platform/gtk/fast/block/positioning/016-expected.txt b/LayoutTests/platform/gtk/fast/block/positioning/016-expected.txt
+new file mode 100644
+index 0000000000000..ca3d1e98796ad
+--- /dev/null
++++ b/LayoutTests/platform/gtk/fast/block/positioning/016-expected.txt
+@@ -0,0 +1,13 @@
++layer at (0,0) size 800x600
++  RenderView at (0,0) size 800x600
++layer at (0,0) size 800x8
++  RenderBlock {HTML} at (0,0) size 800x8
++    RenderBody {BODY} at (8,8) size 784x0
++layer at (0,0) size 100x100
++  RenderBlock (positioned) {DIV} at (0,0) size 100x100
++layer at (0,0) size 100x100
++  RenderBlock (positioned) zI: 1 {DIV} at (0,0) size 100x100 [bgcolor=#FF0000]
++layer at (0,0) size 100x100
++  RenderBlock (positioned) zI: 2 {DIV} at (0,0) size 100x100 [bgcolor=#008000]
++layer at (0,0) size 100x100
++  RenderBlock (positioned) zI: 1 {DIV} at (0,0) size 100x100 [bgcolor=#FF0000]
+diff --git a/LayoutTests/platform/gtk/fast/block/positioning/025-expected.txt b/LayoutTests/platform/gtk/fast/block/positioning/025-expected.txt
+new file mode 100644
+index 0000000000000..a2711cca2f2f4
+--- /dev/null
++++ b/LayoutTests/platform/gtk/fast/block/positioning/025-expected.txt
+@@ -0,0 +1,10 @@
++layer at (0,0) size 800x600
++  RenderView at (0,0) size 800x600
++layer at (0,0) size 800x8
++  RenderBlock {HTML} at (0,0) size 800x8
++    RenderBody {BODY} at (8,8) size 784x0
++layer at (0,0) size 100x100 layerType: background only
++layer at (0,0) size 100x100
++  RenderBlock (positioned) zI: -1 {DIV} at (0,0) size 100x100 [bgcolor=#FF0000]
++layer at (0,0) size 100x100 layerType: foreground only
++  RenderBlock (positioned) {DIV} at (0,0) size 100x100 [bgcolor=#008000]
+diff --git a/LayoutTests/platform/gtk/fast/block/positioning/fixed-position-stacking-context-expected.txt b/LayoutTests/platform/gtk/fast/block/positioning/fixed-position-stacking-context-expected.txt
+new file mode 100644
+index 0000000000000..ca3d1e98796ad
+--- /dev/null
++++ b/LayoutTests/platform/gtk/fast/block/positioning/fixed-position-stacking-context-expected.txt
+@@ -0,0 +1,13 @@
++layer at (0,0) size 800x600
++  RenderView at (0,0) size 800x600
++layer at (0,0) size 800x8
++  RenderBlock {HTML} at (0,0) size 800x8
++    RenderBody {BODY} at (8,8) size 784x0
++layer at (0,0) size 100x100
++  RenderBlock (positioned) {DIV} at (0,0) size 100x100
++layer at (0,0) size 100x100
++  RenderBlock (positioned) zI: 1 {DIV} at (0,0) size 100x100 [bgcolor=#FF0000]
++layer at (0,0) size 100x100
++  RenderBlock (positioned) zI: 2 {DIV} at (0,0) size 100x100 [bgcolor=#008000]
++layer at (0,0) size 100x100
++  RenderBlock (positioned) zI: 1 {DIV} at (0,0) size 100x100 [bgcolor=#FF0000]
+diff --git a/LayoutTests/platform/gtk/fast/forms/auto-fill-button/input-credit-card-auto-fill-button-expected.txt b/LayoutTests/platform/gtk/fast/forms/auto-fill-button/input-credit-card-auto-fill-button-expected.txt
+new file mode 100644
+index 0000000000000..551474b6c174f
+--- /dev/null
++++ b/LayoutTests/platform/gtk/fast/forms/auto-fill-button/input-credit-card-auto-fill-button-expected.txt
+@@ -0,0 +1,44 @@
++layer at (0,0) size 800x600
++  RenderView at (0,0) size 800x600
++layer at (0,0) size 800x82
++  RenderBlock {HTML} at (0,0) size 800x82
++    RenderBody {BODY} at (8,16) size 784x58
++      RenderBlock {P} at (0,0) size 784x18
++        RenderText {#text} at (0,0) size 568x18
++          text run at (0,0) width 191: "This tests that the Credit Card "
++          text run at (191,0) width 377: "AutoFill button renders. It can only be tested in the test tool."
++      RenderBlock {DIV} at (0,34) size 784x24
++        RenderTextControl {INPUT} at (0,0) size 192x24 [bgcolor=#FFFFFF] [border: (2px inset #808080)]
++          RenderFlexibleBox {DIV} at (3,3) size 186x18
++            RenderBlock {DIV} at (0,0) size 159x18
++        RenderText {#text} at (192,3) size 4x18
++          text run at (192,3) width 4: " "
++        RenderTextControl {INPUT} at (196,0) size 192x24 [bgcolor=#FFFFFF] [border: (2px inset #808080)]
++          RenderFlexibleBox {DIV} at (3,3) size 186x18
++            RenderBlock {DIV} at (0,0) size 159x18
++        RenderText {#text} at (388,3) size 4x18
++          text run at (388,3) width 4: " "
++        RenderTextControl {INPUT} at (392,0) size 192x24 [bgcolor=#FFFFFF] [border: (2px inset #808080)]
++          RenderFlexibleBox {DIV} at (3,3) size 186x18
++            RenderBlock {DIV} at (0,0) size 159x18
++        RenderText {#text} at (584,3) size 4x18
++          text run at (584,3) width 4: " "
++        RenderTextControl {INPUT} at (588,0) size 192x24 [bgcolor=#FFFFFF] [border: (2px inset #808080)]
++          RenderFlexibleBox {DIV} at (3,3) size 186x18
++            RenderBlock {DIV} at (0,0) size 159x18
++layer at (11,53) size 159x18
++  RenderBlock {DIV} at (0,0) size 159x18
++layer at (207,53) size 159x18
++  RenderBlock {DIV} at (0,0) size 159x18
++layer at (403,53) size 159x18
++  RenderBlock {DIV} at (0,0) size 159x18
++layer at (599,53) size 159x18
++  RenderBlock {DIV} at (0,0) size 159x18
++layer at (173,56) size 22x12
++  RenderBlock {DIV} at (162,3) size 22x12 [bgcolor=#000000]
++layer at (369,56) size 22x12
++  RenderBlock {DIV} at (162,3) size 22x12 [bgcolor=#000000]
++layer at (565,56) size 22x12
++  RenderBlock {DIV} at (162,3) size 22x12 [bgcolor=#000000]
++layer at (761,56) size 22x12
++  RenderBlock {DIV} at (162,3) size 22x12 [bgcolor=#000000]
+diff --git a/LayoutTests/platform/gtk/fast/inline/inline-content-with-float-and-margin-expected.txt b/LayoutTests/platform/gtk/fast/inline/inline-content-with-float-and-margin-expected.txt
+new file mode 100644
+index 0000000000000..93119773b4c84
+--- /dev/null
++++ b/LayoutTests/platform/gtk/fast/inline/inline-content-with-float-and-margin-expected.txt
+@@ -0,0 +1,59 @@
++layer at (0,0) size 800x600
++  RenderView at (0,0) size 800x600
++layer at (0,0) size 800x600
++  RenderBlock {HTML} at (0,0) size 800x600
++    RenderBody {BODY} at (8,8) size 784x584
++layer at (8,8) size 102x52 clip at (9,9) size 100x50
++  RenderBlock {DIV} at (0,0) size 102x52 [border: (1px solid #008000)]
++    RenderText {#text} at (29,1) size 65x15
++      text run at (29,1) width 65: "foobar foobar"
++    RenderBlock (floating) {SPAN} at (11,11) size 8x22 [border: (1px solid #0000FF)]
++      RenderText {#text} at (1,1) size 6x15
++        text run at (1,1) width 6: "2"
++    RenderText {#text} at (29,16) size 65x15
++      text run at (29,16) width 65: "foobar foobar"
++layer at (8,60) size 102x52 clip at (9,61) size 100x50
++  RenderBlock {DIV} at (0,52) size 102x52 [border: (1px solid #008000)]
++    RenderText {#text} at (19,1) size 65x15
++      text run at (19,1) width 65: "foobar foobar"
++    RenderBlock (floating) {SPAN} at (11,1) size 8x22 [border: (1px solid #0000FF)]
++      RenderText {#text} at (1,1) size 6x15
++        text run at (1,1) width 6: "2"
++    RenderText {#text} at (19,16) size 65x15
++      text run at (19,16) width 65: "foobar foobar"
++layer at (8,112) size 102x52 clip at (9,113) size 100x50
++  RenderBlock {DIV} at (0,104) size 102x52 [border: (1px solid #008000)]
++    RenderText {#text} at (19,1) size 65x15
++      text run at (19,1) width 65: "foobar foobar"
++    RenderBlock (floating) {SPAN} at (1,1) size 8x22 [border: (1px solid #0000FF)]
++      RenderText {#text} at (1,1) size 6x15
++        text run at (1,1) width 6: "2"
++    RenderText {#text} at (19,16) size 65x15
++      text run at (19,16) width 65: "foobar foobar"
++layer at (8,164) size 102x52 clip at (9,165) size 100x50
++  RenderBlock {DIV} at (0,156) size 102x52 [border: (1px solid #008000)]
++    RenderText {#text} at (1,1) size 65x15
++      text run at (1,1) width 65: "foobar foobar"
++    RenderBlock (floating) {SPAN} at (83,11) size 8x22 [border: (1px solid #0000FF)]
++      RenderText {#text} at (1,1) size 6x15
++        text run at (1,1) width 6: "2"
++    RenderText {#text} at (1,16) size 65x15
++      text run at (1,16) width 65: "foobar foobar"
++layer at (8,216) size 102x52 clip at (9,217) size 100x50
++  RenderBlock {DIV} at (0,208) size 102x52 [border: (1px solid #008000)]
++    RenderText {#text} at (1,1) size 65x15
++      text run at (1,1) width 65: "foobar foobar"
++    RenderBlock (floating) {SPAN} at (93,1) size 8x22 [border: (1px solid #0000FF)]
++      RenderText {#text} at (1,1) size 6x15
++        text run at (1,1) width 6: "2"
++    RenderText {#text} at (1,16) size 65x15
++      text run at (1,16) width 65: "foobar foobar"
++layer at (8,268) size 102x52 clip at (9,269) size 100x50
++  RenderBlock {DIV} at (0,260) size 102x52 [border: (1px solid #008000)]
++    RenderText {#text} at (1,1) size 65x15
++      text run at (1,1) width 65: "foobar foobar"
++    RenderBlock (floating) {SPAN} at (83,1) size 8x22 [border: (1px solid #0000FF)]
++      RenderText {#text} at (1,1) size 6x15
++        text run at (1,1) width 6: "2"
++    RenderText {#text} at (1,16) size 65x15
++      text run at (1,16) width 65: "foobar foobar"
+diff --git a/LayoutTests/platform/gtk/fast/xsl/sort-locale-expected.txt b/LayoutTests/platform/gtk/fast/xsl/sort-locale-expected.txt
+new file mode 100644
+index 0000000000000..798278ae9558f
+--- /dev/null
++++ b/LayoutTests/platform/gtk/fast/xsl/sort-locale-expected.txt
+@@ -0,0 +1,19 @@
++CONSOLE MESSAGE: XSLT is deprecated and will be removed in a future version of WebKit.
++en
++
++peach
++péché
++pêche
++sin
++fr
++
++peach
++péché
++pêche
++sin
++fr-CA
++
++peach
++pêche
++péché
++sin
+diff --git a/LayoutTests/platform/gtk/imported/w3c/web-platform-tests/html/semantics/embedded-content/the-img-element/image-loading-lazy-in-scroller-nested-4-expected.txt b/LayoutTests/platform/gtk/imported/w3c/web-platform-tests/html/semantics/embedded-content/the-img-element/image-loading-lazy-in-scroller-nested-4-expected.txt
+deleted file mode 100644
+index cf833ab41fa7c..0000000000000
+--- a/LayoutTests/platform/gtk/imported/w3c/web-platform-tests/html/semantics/embedded-content/the-img-element/image-loading-lazy-in-scroller-nested-4-expected.txt
++++ /dev/null
+@@ -1,4 +0,0 @@
+-
+-
+-FAIL Test that lazy-loaded images load when near viewport. assert_unreached: Timed out while waiting for image to load. Reached unreachable code
+-
+diff --git a/LayoutTests/platform/gtk/imported/w3c/web-platform-tests/workers/SharedWorker_dataUrl-expected.txt b/LayoutTests/platform/gtk/imported/w3c/web-platform-tests/workers/SharedWorker_dataUrl-expected.txt
+deleted file mode 100644
+index e0a8a3d7f1945..0000000000000
+--- a/LayoutTests/platform/gtk/imported/w3c/web-platform-tests/workers/SharedWorker_dataUrl-expected.txt
++++ /dev/null
+@@ -1,12 +0,0 @@
+-
+-
+-Harness Error (FAIL), message = Error: assert_equals: expected 2 but got 1
+-
+-PASS Data URL not shared by cross-origin SharedWorkers
+-TIMEOUT Data URLs shared by same-origin SharedWorkers Test timed out
+-
+-Harness Error (FAIL), message = Error: assert_equals: expected 2 but got 1
+-
+-PASS Data URL not shared by cross-origin SharedWorkers
+-TIMEOUT Data URLs shared by same-origin SharedWorkers Test timed out
+-
+diff --git a/LayoutTests/platform/gtk/svg/W3C-SVG-1.1/fonts-desc-02-t-expected.txt b/LayoutTests/platform/gtk/svg/W3C-SVG-1.1/fonts-desc-02-t-expected.txt
+new file mode 100644
+index 0000000000000..56f9eb6b60537
+--- /dev/null
++++ b/LayoutTests/platform/gtk/svg/W3C-SVG-1.1/fonts-desc-02-t-expected.txt
+@@ -0,0 +1,47 @@
++layer at (0,0) size 480x360
++  RenderView at (0,0) size 480x360
++layer at (0,0) size 480x360
++  RenderSVGRoot {svg} at (0,0) size 480x360
++    RenderSVGContainer {g} at (50,26) size 160x180
++      RenderSVGHiddenContainer {defs} at (0,0) size 0x0
++      RenderSVGContainer {g} at (50,26) size 160x180
++        RenderSVGText {text} at (50,26) size 15x30 contains 1 chunk(s)
++          RenderSVGInlineText {#text} at (0,0) size 15x30
++            chunk 1 text run 1 at (50.00,50.00) startOffset 0 endOffset 1 width 15.00: "a"
++        RenderSVGText {text} at (100,26) size 10x30 contains 1 chunk(s)
++          RenderSVGInlineText {#text} at (0,0) size 10x30
++            chunk 1 text run 1 at (100.00,50.00) startOffset 0 endOffset 1 width 10.00: "a"
++        RenderSVGText {text} at (50,76) size 15x30 contains 1 chunk(s)
++          RenderSVGInlineText {#text} at (0,0) size 15x30
++            chunk 1 text run 1 at (50.00,100.00) startOffset 0 endOffset 1 width 15.00: "a"
++        RenderSVGText {text} at (100,76) size 10x30 contains 1 chunk(s)
++          RenderSVGInlineText {#text} at (0,0) size 10x30
++            chunk 1 text run 1 at (100.00,100.00) startOffset 0 endOffset 1 width 10.00: "a"
++        RenderSVGText {text} at (50,126) size 15x30 contains 1 chunk(s)
++          RenderSVGInlineText {#text} at (0,0) size 15x30
++            chunk 1 text run 1 at (50.00,150.00) startOffset 0 endOffset 1 width 15.00: "a"
++        RenderSVGText {text} at (100,126) size 10x30 contains 1 chunk(s)
++          RenderSVGInlineText {#text} at (0,0) size 10x30
++            chunk 1 text run 1 at (100.00,150.00) startOffset 0 endOffset 1 width 10.00: "a"
++        RenderSVGText {text} at (150,126) size 15x30 contains 1 chunk(s)
++          RenderSVGInlineText {#text} at (0,0) size 15x30
++            chunk 1 text run 1 at (150.00,150.00) startOffset 0 endOffset 1 width 15.00: "a"
++        RenderSVGText {text} at (200,126) size 10x30 contains 1 chunk(s)
++          RenderSVGInlineText {#text} at (0,0) size 10x30
++            chunk 1 text run 1 at (200.00,150.00) startOffset 0 endOffset 1 width 10.00: "a"
++        RenderSVGText {text} at (50,176) size 15x30 contains 1 chunk(s)
++          RenderSVGInlineText {#text} at (0,0) size 15x30
++            chunk 1 text run 1 at (50.00,200.00) startOffset 0 endOffset 1 width 15.00: "a"
++        RenderSVGText {text} at (100,176) size 10x30 contains 1 chunk(s)
++          RenderSVGInlineText {#text} at (0,0) size 10x30
++            chunk 1 text run 1 at (100.00,200.00) startOffset 0 endOffset 1 width 10.00: "a"
++        RenderSVGText {text} at (150,176) size 15x30 contains 1 chunk(s)
++          RenderSVGInlineText {#text} at (0,0) size 15x30
++            chunk 1 text run 1 at (150.00,200.00) startOffset 0 endOffset 1 width 15.00: "a"
++        RenderSVGText {text} at (200,176) size 10x30 contains 1 chunk(s)
++          RenderSVGInlineText {#text} at (0,0) size 10x30
++            chunk 1 text run 1 at (200.00,200.00) startOffset 0 endOffset 1 width 10.00: "a"
++    RenderSVGText {text} at (10,304) size 264x45 contains 1 chunk(s)
++      RenderSVGInlineText {#text} at (0,0) size 264x45
++        chunk 1 text run 1 at (10.00,340.00) startOffset 0 endOffset 16 width 264.00: "$Revision: 1.4 $"
++    RenderSVGRect {rect} at (0,0) size 480x360 [stroke={[type=SOLID] [color=#000000]}] [x=1.00] [y=1.00] [width=478.00] [height=358.00]
+diff --git a/LayoutTests/platform/gtk/svg/custom/object-sizing-explicit-width-expected.txt b/LayoutTests/platform/gtk/svg/custom/object-sizing-explicit-width-expected.txt
+new file mode 100644
+index 0000000000000..03988b0937d5d
+--- /dev/null
++++ b/LayoutTests/platform/gtk/svg/custom/object-sizing-explicit-width-expected.txt
+@@ -0,0 +1,75 @@
++layer at (0,0) size 800x600
++  RenderView at (0,0) size 800x600
++layer at (0,0) size 800x373
++  RenderBlock {html} at (0,0) size 800x373
++    RenderBody {body} at (8,8) size 784x357
++      RenderEmbeddedObject {object} at (0,0) size 175x175
++        layer at (0,0) size 175x175
++          RenderView at (0,0) size 175x175
++        layer at (0,0) size 175x175
++          RenderSVGRoot {svg} at (0,0) size 175x175
++            RenderSVGRect {rect} at (0,0) size 175x175 [fill={[type=SOLID] [color=#0000FF]}] [x=0.00] [y=0.00] [width=300.00] [height=300.00]
++            RenderSVGEllipse {circle} at (70,70) size 35x35 [fill={[type=SOLID] [color=#008000]}] [cx=150.00] [cy=150.00] [r=30.00]
++      RenderText {#text} at (175,161) size 4x17
++        text run at (175,161) width 4: " "
++      RenderEmbeddedObject {object} at (179,0) size 175x175
++        layer at (0,0) size 175x175
++          RenderView at (0,0) size 175x175
++        layer at (0,0) size 175x175
++          RenderSVGRoot {svg} at (0,0) size 175x175
++            RenderSVGRect {rect} at (0,0) size 175x175 [fill={[type=SOLID] [color=#0000FF]}] [x=0.00] [y=0.00] [width=300.00] [height=300.00]
++            RenderSVGEllipse {circle} at (70,70) size 35x35 [fill={[type=SOLID] [color=#008000]}] [cx=150.00] [cy=150.00] [r=30.00]
++      RenderText {#text} at (354,161) size 4x17
++        text run at (354,161) width 4: " "
++      RenderEmbeddedObject {object} at (358,0) size 175x175
++        layer at (0,0) size 175x175
++          RenderView at (0,0) size 175x175
++        layer at (0,0) size 175x175
++          RenderSVGRoot {svg} at (0,0) size 175x175
++            RenderSVGRect {rect} at (0,0) size 175x175 [fill={[type=SOLID] [color=#0000FF]}] [x=0.00] [y=0.00] [width=300.00] [height=300.00]
++            RenderSVGEllipse {circle} at (70,70) size 35x35 [fill={[type=SOLID] [color=#008000]}] [cx=150.00] [cy=150.00] [r=30.00]
++      RenderText {#text} at (533,161) size 4x17
++        text run at (533,161) width 4: " "
++      RenderEmbeddedObject {object} at (537,0) size 175x175
++        layer at (0,0) size 175x175
++          RenderView at (0,0) size 175x175
++        layer at (0,0) size 175x175
++          RenderSVGRoot {svg} at (0,0) size 175x175
++            RenderSVGRect {rect} at (0,0) size 175x175 [fill={[type=SOLID] [color=#0000FF]}] [x=0.00] [y=0.00] [width=300.00] [height=300.00]
++            RenderSVGEllipse {circle} at (70,70) size 35x35 [fill={[type=SOLID] [color=#008000]}] [cx=150.00] [cy=150.00] [r=30.00]
++      RenderText {#text} at (0,0) size 0x0
++      RenderEmbeddedObject {object} at (0,178) size 175x176
++        layer at (0,0) size 175x175
++          RenderView at (0,0) size 175x175
++        layer at (0,0) size 175x175
++          RenderSVGRoot {svg} at (0,0) size 175x175
++            RenderSVGRect {rect} at (0,0) size 175x175 [fill={[type=SOLID] [color=#0000FF]}] [x=0.00] [y=0.00] [width=300.00] [height=300.00]
++            RenderSVGEllipse {circle} at (70,70) size 35x35 [fill={[type=SOLID] [color=#008000]}] [cx=150.00] [cy=150.00] [r=30.00]
++      RenderText {#text} at (175,339) size 4x18
++        text run at (175,339) width 4: " "
++      RenderEmbeddedObject {object} at (179,178) size 175x176
++        layer at (0,0) size 175x175
++          RenderView at (0,0) size 175x175
++        layer at (0,0) size 175x175
++          RenderSVGRoot {svg} at (0,0) size 175x175
++            RenderSVGRect {rect} at (0,0) size 175x175 [fill={[type=SOLID] [color=#0000FF]}] [x=0.00] [y=0.00] [width=300.00] [height=300.00]
++            RenderSVGEllipse {circle} at (70,70) size 35x35 [fill={[type=SOLID] [color=#008000]}] [cx=150.00] [cy=150.00] [r=30.00]
++      RenderText {#text} at (354,339) size 4x18
++        text run at (354,339) width 4: " "
++      RenderEmbeddedObject {object} at (358,178) size 175x176
++        layer at (0,0) size 175x175
++          RenderView at (0,0) size 175x175
++        layer at (0,0) size 175x175
++          RenderSVGRoot {svg} at (0,0) size 175x175
++            RenderSVGRect {rect} at (0,0) size 175x175 [fill={[type=SOLID] [color=#0000FF]}] [x=0.00] [y=0.00] [width=300.00] [height=300.00]
++            RenderSVGEllipse {circle} at (70,70) size 35x35 [fill={[type=SOLID] [color=#008000]}] [cx=150.00] [cy=150.00] [r=30.00]
++      RenderText {#text} at (533,339) size 4x18
++        text run at (533,339) width 4: " "
++      RenderEmbeddedObject {object} at (537,178) size 175x176
++        layer at (0,0) size 175x175
++          RenderView at (0,0) size 175x175
++        layer at (0,0) size 175x175
++          RenderSVGRoot {svg} at (0,0) size 175x175
++            RenderSVGRect {rect} at (0,0) size 175x175 [fill={[type=SOLID] [color=#0000FF]}] [x=0.00] [y=0.00] [width=300.00] [height=300.00]
++            RenderSVGEllipse {circle} at (70,70) size 35x35 [fill={[type=SOLID] [color=#008000]}] [cx=150.00] [cy=150.00] [r=30.00]
++      RenderText {#text} at (0,0) size 0x0
+diff --git a/LayoutTests/platform/wpe/TestExpectations b/LayoutTests/platform/wpe/TestExpectations
+index 5be5dc917a2d0..166d908a3670b 100644
+--- a/LayoutTests/platform/wpe/TestExpectations
++++ b/LayoutTests/platform/wpe/TestExpectations
+@@ -177,7 +177,6 @@ imported/w3c/web-platform-tests/fetch/metadata/generated/css-font-face.sub.tenta
+ imported/w3c/web-platform-tests/fetch/metadata/generated/element-a.https.sub.html [ Failure ]
+ imported/w3c/web-platform-tests/fetch/metadata/generated/element-area.https.sub.html [ Failure ]
+ imported/w3c/web-platform-tests/fetch/metadata/generated/window-location.https.sub.html [ Failure ]
+-imported/w3c/web-platform-tests/mimesniff/media/media-sniff.window.html [ Failure ]
+ imported/w3c/web-platform-tests/xhr/xmlhttprequest-timeout-worker-overridesexpires.html [ Skip ]
+ 
+ # Ping attribute
+@@ -411,7 +410,6 @@ http/tests/security/local-video-src-from-remote.html [ Failure ]
+ http/tests/security/module-no-mime-type.html [ Failure ]
+ http/tests/security/video-cross-origin-accessfailure.html [ Failure ]
+ http/tests/security/xss-DENIED-xsl-external-entity-redirect.xml [ Failure ]
+-http/tests/security/xss-DENIED-xsl-external-entity.xml [ Failure ]
+ 
+ Bug(WPE) fast/dom/Geolocation/page-reload-cancel-permission-requests.html [ Skip ]
+ Bug(WPE) fast/dom/Geolocation/requestQueuingForHiddenPage.html [ Skip ]
+@@ -598,7 +596,6 @@ imported/w3c/web-platform-tests/css/css-multicol/multicol-fill-balance-021.html
+ webkit.org/b/186262 imported/w3c/web-platform-tests/css/css-text/word-break/word-break-break-all-007.html [ ImageOnlyFailure ]
+ webkit.org/b/186262 imported/w3c/web-platform-tests/css/css-text/word-break/word-break-normal-lo-000.html [ ImageOnlyFailure ]
+ 
+-webkit.org/b/180645 imported/w3c/web-platform-tests/html/semantics/forms/the-input-element/valueMode.html [ Failure ]
+ 
+ webkit.org/b/127676 imported/w3c/web-platform-tests/xhr/send-redirect-bogus.sub.htm [ Skip ]
+ webkit.org/b/127676 imported/w3c/web-platform-tests/xhr/send-redirect-to-cors.htm [ Skip ]
+@@ -812,9 +809,6 @@ webkit.org/b/273396 imported/w3c/web-platform-tests/css/css-masking/clip-path/cl
+ 
+ compositing/geometry/composited-in-columns.html [ Failure ]
+ compositing/layer-creation/overlap-animation-container.html [ Failure ]
+-compositing/rtl/rtl-overflow-scrolling.html [ Failure ]
+-compositing/tile-coverage-subpixel-empty-rect.html [ Failure ]
+-compositing/tiling/tiled-layers-limit-contents-scale.html [ Failure ]
+ webkit.org/b/309572 compositing/video/video-object-fit.html [ Failure Timeout ]
+ webkit.org/b/309572 compositing/video/video-object-view-box-dynamic-change.html [ Failure ]
+ webkit.org/b/309572 compositing/video/video-object-view-box-no-poster.html [ Failure ]
+@@ -825,18 +819,13 @@ compositing/visible-rect/3d-transform-style.html [ Failure ]
+ compositing/visible-rect/3d-transformed.html [ Failure ]
+ compositing/visible-rect/animated-from-none.html [ Failure ]
+ compositing/visible-rect/animated.html [ Failure ]
+-compositing/visible-rect/backing-change-height-from-zero.html [ Failure ]
+-compositing/visible-rect/clipped-by-viewport.html [ Failure ]
+ compositing/visible-rect/clipped-visible-rect.html [ Failure ]
+ compositing/visible-rect/coverage-clipped.html [ Failure ]
+-compositing/visible-rect/coverage-scrolling.html [ Failure ]
+ compositing/visible-rect/flipped-preserve-3d.html [ Failure ]
+ compositing/visible-rect/iframe-and-layers.html [ Failure ]
+ compositing/visible-rect/iframe-no-layers.html [ Failure ]
+-compositing/visible-rect/iframe-with-layers-outside-viewport.html [ Failure ]
+ compositing/visible-rect/mask-layer-coverage.html [ Failure ]
+ compositing/visible-rect/nested-transform.html [ Failure ]
+-compositing/visible-rect/scrolled.html [ Failure ]
+ 
+ media/media-source/media-detachablemse-append.html [ Timeout Pass ]
+ 
+diff --git a/LayoutTests/platform/wpe/compositing/rtl/rtl-overflow-scrolling-expected.txt b/LayoutTests/platform/wpe/compositing/rtl/rtl-overflow-scrolling-expected.txt
+new file mode 100644
+index 0000000000000..6b692b3a5991b
+--- /dev/null
++++ b/LayoutTests/platform/wpe/compositing/rtl/rtl-overflow-scrolling-expected.txt
+@@ -0,0 +1,8 @@
++layer at (0,0) size 800x600
++  RenderView at (0,0) size 800x600
++layer at (0,0) size 800x600
++  RenderBlock {HTML} at (0,0) size 800x600
++    RenderBody {BODY} at (8,8) size 784x584
++layer at (8,8) size 300x300 clip at (23,8) size 285x285 scrollWidth 1000 scrollHeight 1000
++  RenderBlock {DIV} at (0,0) size 300x300
++    RenderBlock {DIV} at (-700,0) size 1000x1000 [bgcolor=#008000]
+diff --git a/LayoutTests/platform/wpe/compositing/tile-coverage-subpixel-empty-rect-expected.txt b/LayoutTests/platform/wpe/compositing/tile-coverage-subpixel-empty-rect-expected.txt
+new file mode 100644
+index 0000000000000..fd28fdda0a009
+--- /dev/null
++++ b/LayoutTests/platform/wpe/compositing/tile-coverage-subpixel-empty-rect-expected.txt
+@@ -0,0 +1,35 @@
++(GraphicsLayer
++  (anchor 0.00 0.00)
++  (bounds 3001.00 5100.00)
++  (children 1
++    (GraphicsLayer
++      (bounds 3001.00 5100.00)
++      (contentsOpaque 1)
++      (children 1
++        (GraphicsLayer
++          (position 1.00 2000.00)
++          (bounds 3000.00 3100.00)
++          (children 1
++            (GraphicsLayer
++              (position -1.00 0.00)
++              (anchor 0.50 0.50)
++              (bounds 3001.00 3101.00)
++              (drawsContent 1)
++              (transform [1.00 0.00 0.00 0.00] [0.00 1.00 0.00 0.00] [0.00 0.00 1.00 0.00] [-1.00 0.00 0.00 1.00])
++              (children 1
++                (GraphicsLayer
++                  (position 0.00 3000.00)
++                  (anchor 0.50 0.50)
++                  (bounds 101.00 101.00)
++                  (transform [1.00 0.00 0.00 0.00] [0.00 1.00 0.00 0.00] [0.00 0.00 1.00 0.00] [0.00 0.00 1.00 1.00])
++                )
++              )
++            )
++          )
++        )
++      )
++    )
++  )
++)
++Offscreen, but large, content
++
+diff --git a/LayoutTests/platform/wpe/compositing/tiling/tiled-layers-limit-contents-scale-expected.txt b/LayoutTests/platform/wpe/compositing/tiling/tiled-layers-limit-contents-scale-expected.txt
+new file mode 100644
+index 0000000000000..43930081e8ac9
+--- /dev/null
++++ b/LayoutTests/platform/wpe/compositing/tiling/tiled-layers-limit-contents-scale-expected.txt
+@@ -0,0 +1,21 @@
++Layer with backing store
++(GraphicsLayer
++  (anchor 0.00 0.00)
++  (bounds 785.00 10243.00)
++  (children 1
++    (GraphicsLayer
++      (bounds 785.00 10243.00)
++      (contentsOpaque 1)
++      (children 1
++        (GraphicsLayer
++          (position 18.00 10.00)
++          (anchor 0.00 0.00)
++          (bounds 10220.00 10220.00)
++          (drawsContent 1)
++          (transform [0.05 0.00 0.00 0.00] [0.00 0.05 0.00 0.00] [0.00 0.00 1.00 0.00] [0.00 0.00 0.00 1.00])
++        )
++      )
++    )
++  )
++)
++
+diff --git a/LayoutTests/platform/wpe/http/tests/cache/iframe-304-crash-expected.txt b/LayoutTests/platform/wpe/http/tests/cache/iframe-304-crash-expected.txt
+deleted file mode 100644
+index 725e9d0f27af9..0000000000000
+--- a/LayoutTests/platform/wpe/http/tests/cache/iframe-304-crash-expected.txt
++++ /dev/null
+@@ -1,8 +0,0 @@
+-http://127.0.0.1:8000/cache/iframe-304-crash.html - didFinishLoading
+-http://127.0.0.1:8000/cache/resources/iframe304.py - willSendRequest <NSURLRequest URL http://127.0.0.1:8000/cache/resources/iframe304.py, main document URL http://127.0.0.1:8000/cache/iframe-304-crash.html, http method GET> redirectResponse (null)
+-http://127.0.0.1:8000/cache/resources/iframe304.py - didReceiveResponse <NSURLResponse http://127.0.0.1:8000/cache/resources/iframe304.py, http status code 200>
+-http://127.0.0.1:8000/cache/resources/iframe304.py - didFinishLoading
+-http://127.0.0.1:8000/cache/resources/iframe304.py - willSendRequest <NSURLRequest URL http://127.0.0.1:8000/cache/resources/iframe304.py, main document URL http://127.0.0.1:8000/cache/iframe-304-crash.html, http method GET> redirectResponse (null)
+-http://127.0.0.1:8000/cache/resources/iframe304.py - didReceiveResponse <NSURLResponse http://127.0.0.1:8000/cache/resources/iframe304.py, http status code 304>
+-http://127.0.0.1:8000/cache/resources/iframe304.py - didFinishLoading
+-
+diff --git a/LayoutTests/platform/wpe/http/tests/security/xss-DENIED-xsl-external-entity-expected.txt b/LayoutTests/platform/wpe/http/tests/security/xss-DENIED-xsl-external-entity-expected.txt
+new file mode 100644
+index 0000000000000..4711c3b3de67e
+--- /dev/null
++++ b/LayoutTests/platform/wpe/http/tests/security/xss-DENIED-xsl-external-entity-expected.txt
+@@ -0,0 +1,5 @@
++CONSOLE MESSAGE: Unsafe attempt to load URL http://localhost:8000/security/resources/target.xml from origin http://127.0.0.1:8000. Domains, protocols and ports must match.
++
++CONSOLE MESSAGE: XSLT is deprecated and will be removed in a future version of WebKit.
++This test includes a cross-origin external entity. It passes if the load fails and thus there is no text below this line.
++
+diff --git a/LayoutTests/platform/wpe/imported/w3c/web-platform-tests/html/browsers/history/the-history-interface/history_forward_cross_realm_method-expected.txt b/LayoutTests/platform/wpe/imported/w3c/web-platform-tests/html/browsers/history/the-history-interface/history_forward_cross_realm_method-expected.txt
+deleted file mode 100644
+index ec255a37903b2..0000000000000
+--- a/LayoutTests/platform/wpe/imported/w3c/web-platform-tests/html/browsers/history/the-history-interface/history_forward_cross_realm_method-expected.txt
++++ /dev/null
+@@ -1,6 +0,0 @@
+-
+-
+-Harness Error (TIMEOUT), message = null
+-
+-PASS history.forward() uses this's associated document's browsing context to determine if navigation is allowed
+-
+diff --git a/LayoutTests/platform/wpe/imported/w3c/web-platform-tests/html/semantics/forms/the-input-element/valueMode-expected.txt b/LayoutTests/platform/wpe/imported/w3c/web-platform-tests/html/semantics/forms/the-input-element/valueMode-expected.txt
+new file mode 100644
+index 0000000000000..69c032ff90f64
+--- /dev/null
++++ b/LayoutTests/platform/wpe/imported/w3c/web-platform-tests/html/semantics/forms/the-input-element/valueMode-expected.txt
+@@ -0,0 +1,42 @@
++
++PASS value IDL attribute of input type hidden without value attribute
++PASS value IDL attribute of input type hidden with value attribute
++PASS value IDL attribute of input type submit without value attribute
++PASS value IDL attribute of input type submit with value attribute
++PASS value IDL attribute of input type image without value attribute
++PASS value IDL attribute of input type image with value attribute
++PASS value IDL attribute of input type reset without value attribute
++PASS value IDL attribute of input type reset with value attribute
++PASS value IDL attribute of input type button without value attribute
++PASS value IDL attribute of input type button with value attribute
++PASS value IDL attribute of input type checkbox without value attribute
++PASS value IDL attribute of input type checkbox with value attribute
++PASS value IDL attribute of input type radio without value attribute
++PASS value IDL attribute of input type radio with value attribute
++PASS value IDL attribute of input type text without value attribute
++PASS value IDL attribute of input type text with value attribute
++PASS value IDL attribute of input type search without value attribute
++PASS value IDL attribute of input type search with value attribute
++PASS value IDL attribute of input type tel without value attribute
++PASS value IDL attribute of input type tel with value attribute
++PASS value IDL attribute of input type url without value attribute
++PASS value IDL attribute of input type url with value attribute
++PASS value IDL attribute of input type email without value attribute
++PASS value IDL attribute of input type email with value attribute
++PASS value IDL attribute of input type password without value attribute
++PASS value IDL attribute of input type password with value attribute
++PASS value IDL attribute of input type datetime-local without value attribute
++PASS value IDL attribute of input type datetime-local with value attribute
++PASS value IDL attribute of input type date without value attribute
++PASS value IDL attribute of input type date with value attribute
++PASS value IDL attribute of input type time without value attribute
++PASS value IDL attribute of input type time with value attribute
++PASS value IDL attribute of input type number without value attribute
++PASS value IDL attribute of input type number with value attribute
++PASS value IDL attribute of input type range without value attribute
++PASS value IDL attribute of input type range with value attribute
++PASS value IDL attribute of input type color without value attribute
++PASS value IDL attribute of input type color with value attribute
++PASS value IDL attribute of input type file without value attribute
++PASS value IDL attribute of input type file with value attribute
++
+diff --git a/LayoutTests/platform/wpe/imported/w3c/web-platform-tests/mimesniff/media/media-sniff.window-expected.txt b/LayoutTests/platform/wpe/imported/w3c/web-platform-tests/mimesniff/media/media-sniff.window-expected.txt
+new file mode 100644
+index 0000000000000..570cca6bd4efa
+--- /dev/null
++++ b/LayoutTests/platform/wpe/imported/w3c/web-platform-tests/mimesniff/media/media-sniff.window-expected.txt
+@@ -0,0 +1,44 @@
++
++PASS mp3-raw.mp3 loads when served with Content-Type
++PASS mp3-raw.mp3 loads when served with Content-Type bogus/mime
++PASS mp3-raw.mp3 loads when served with Content-Type application/octet-stream
++PASS mp3-raw.mp3 loads when served with Content-Type text/html
++PASS mp3-raw.mp3 loads when served with Content-Type audio/ogg; codec=vorbis
++PASS mp3-raw.mp3 loads when served with Content-Type application/pdf
++PASS mp3-with-id3.mp3 loads when served with Content-Type
++PASS mp3-with-id3.mp3 loads when served with Content-Type bogus/mime
++PASS mp3-with-id3.mp3 loads when served with Content-Type application/octet-stream
++PASS mp3-with-id3.mp3 loads when served with Content-Type text/html
++PASS mp3-with-id3.mp3 loads when served with Content-Type audio/ogg; codec=vorbis
++PASS mp3-with-id3.mp3 loads when served with Content-Type application/pdf
++PASS flac.flac loads when served with Content-Type
++PASS flac.flac loads when served with Content-Type bogus/mime
++PASS flac.flac loads when served with Content-Type application/octet-stream
++PASS flac.flac loads when served with Content-Type text/html
++PASS flac.flac loads when served with Content-Type audio/ogg; codec=vorbis
++PASS flac.flac loads when served with Content-Type application/pdf
++PASS ogg.ogg loads when served with Content-Type
++PASS ogg.ogg loads when served with Content-Type bogus/mime
++PASS ogg.ogg loads when served with Content-Type application/octet-stream
++PASS ogg.ogg loads when served with Content-Type text/html
++PASS ogg.ogg loads when served with Content-Type audio/ogg; codec=vorbis
++PASS ogg.ogg loads when served with Content-Type application/pdf
++PASS mp4.mp4 loads when served with Content-Type
++PASS mp4.mp4 loads when served with Content-Type bogus/mime
++PASS mp4.mp4 loads when served with Content-Type application/octet-stream
++PASS mp4.mp4 loads when served with Content-Type text/html
++PASS mp4.mp4 loads when served with Content-Type audio/ogg; codec=vorbis
++PASS mp4.mp4 loads when served with Content-Type application/pdf
++PASS wav.wav loads when served with Content-Type
++PASS wav.wav loads when served with Content-Type bogus/mime
++PASS wav.wav loads when served with Content-Type application/octet-stream
++PASS wav.wav loads when served with Content-Type text/html
++PASS wav.wav loads when served with Content-Type audio/ogg; codec=vorbis
++PASS wav.wav loads when served with Content-Type application/pdf
++PASS webm.webm loads when served with Content-Type
++PASS webm.webm loads when served with Content-Type bogus/mime
++PASS webm.webm loads when served with Content-Type application/octet-stream
++PASS webm.webm loads when served with Content-Type text/html
++PASS webm.webm loads when served with Content-Type audio/ogg; codec=vorbis
++PASS webm.webm loads when served with Content-Type application/pdf
++

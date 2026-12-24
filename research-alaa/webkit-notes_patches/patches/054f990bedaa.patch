@@ -1,0 +1,747 @@
+From 054f990bedaa4e8f27640a086ff7370137d863c1 Mon Sep 17 00:00:00 2001
+From: Anne van Kesteren <annevk@annevk.nl>
+Date: Tue, 17 Nov 2026 08:33:57 -0800
+Subject: [PATCH] Settle a frame's document's origin and CSP before it becomes
+ current https://bugs.webkit.org/show_bug.cgi?id=331796 rdar://192873408
+
+Reviewed by Ryosuke Niwa.
+
+A frame's document got most of its content security policy, and with a CSP
+sandbox or as an error document its opaque origin, only after
+LocalFrame::setDocument() had created its event loop, so anything that looked
+at the document before then saw an incomplete state. For instance,
+FrameLoader::clear() decided whether to keep window.name using the origin from
+before the CSP sandbox, so a same-origin navigation to a sandboxed response kept
+it, unlike in HTML. Settling both before setDocument() is also needed before
+event loops can be keyed by agent cluster, so assert that neither the origin nor
+the agent cluster identifier changes once a document has an event loop.
+
+The policy's effect on the frame's script state, such as disabling eval, now
+waits until the document is the frame's document, so that it can't affect the
+document being replaced.
+
+With site isolation, other processes learned that a frame's document was
+sandboxed only from its sandbox attribute, or from a separate message that the
+commit could overwrite, so they described access to a frame sandboxed by CSP or
+showing an error document as an ordinary cross-origin access. The document's
+security policy now says so at commit.
+
+Disowning an opener no longer reinitializes the document's security context,
+which could replace an opaque origin with a new one.
+
+Tests: http/tests/security/contentSecurityPolicy/sandbox-in-http-header-cross-site-access.html
+       imported/w3c/web-platform-tests/html/browsers/windows/clear-window-name-csp-sandbox.https.html
+       imported/w3c/web-platform-tests/secure-contexts/csp-sandbox.https.html
+
+Canonical link: https://commits.webkit.org/327009@main
+---
+ ...http-header-cross-site-access-expected.txt |   5 +
+ ...dbox-in-http-header-cross-site-access.html |  20 +++
+ ...window-name-csp-sandbox.https-expected.txt |   4 +
+ .../clear-window-name-csp-sandbox.https.html  |  42 +++++++
+ .../windows/resources/window-name.sub.html    |  12 +-
+ .../csp-sandbox.https-expected.txt            |   4 +
+ .../secure-contexts/csp-sandbox.https.html    |  32 +++++
+ ...sync-data-ui-owned-properties-expected.txt |   1 -
+ ...me-tree-sync-data-ui-owned-properties.html |   3 +-
+ .../WebCore/bindings/js/ScriptController.cpp  |   4 +-
+ Source/WebCore/dom/Document.cpp               |  30 ++---
+ Source/WebCore/dom/Document.h                 |   3 +-
+ Source/WebCore/dom/DocumentSecurityPolicy.h   |   1 +
+ Source/WebCore/loader/DocumentLoader.cpp      |   1 +
+ Source/WebCore/loader/DocumentLoader.h        |   2 +
+ Source/WebCore/loader/DocumentWriter.cpp      | 115 ++++++++++--------
+ Source/WebCore/loader/FrameLoader.cpp         |  20 +--
+ Source/WebCore/page/Frame.cpp                 |   2 -
+ Source/WebCore/page/FrameTreeSyncData.in      |   1 -
+ Source/WebCore/page/LocalFrame.cpp            |   2 +-
+ Source/WebCore/page/RemoteFrame.cpp           |   3 +-
+ .../WebCoreArgumentCoders.serialization.in    |   1 +
+ Source/WebKit/UIProcess/WebFrameProxy.cpp     |   6 +-
+ Source/WebKit/UIProcess/WebPageProxy.cpp      |   1 -
+ 24 files changed, 212 insertions(+), 103 deletions(-)
+ create mode 100644 LayoutTests/http/tests/security/contentSecurityPolicy/sandbox-in-http-header-cross-site-access-expected.txt
+ create mode 100644 LayoutTests/http/tests/security/contentSecurityPolicy/sandbox-in-http-header-cross-site-access.html
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/html/browsers/windows/clear-window-name-csp-sandbox.https-expected.txt
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/html/browsers/windows/clear-window-name-csp-sandbox.https.html
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/secure-contexts/csp-sandbox.https-expected.txt
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/secure-contexts/csp-sandbox.https.html
+
+diff --git a/LayoutTests/http/tests/security/contentSecurityPolicy/sandbox-in-http-header-cross-site-access-expected.txt b/LayoutTests/http/tests/security/contentSecurityPolicy/sandbox-in-http-header-cross-site-access-expected.txt
+new file mode 100644
+index 0000000000000..887cd5fa97fcc
+--- /dev/null
++++ b/LayoutTests/http/tests/security/contentSecurityPolicy/sandbox-in-http-header-cross-site-access-expected.txt
+@@ -0,0 +1,5 @@
++CONSOLE MESSAGE: Script executed in iframe.
++CONSOLE MESSAGE: SecurityError: Sandbox access violation: Blocked a frame at "http://127.0.0.1:8000" from accessing a cross-origin frame.  The frame being accessed is sandboxed and lacks the "allow-same-origin" flag.
++Accessing a cross-site iframe whose response has a CSP sandbox reports that the iframe is sandboxed.
++
++
+diff --git a/LayoutTests/http/tests/security/contentSecurityPolicy/sandbox-in-http-header-cross-site-access.html b/LayoutTests/http/tests/security/contentSecurityPolicy/sandbox-in-http-header-cross-site-access.html
+new file mode 100644
+index 0000000000000..a36f40ed5b7fe
+--- /dev/null
++++ b/LayoutTests/http/tests/security/contentSecurityPolicy/sandbox-in-http-header-cross-site-access.html
+@@ -0,0 +1,20 @@
++<!DOCTYPE html>
++<script>
++if (window.testRunner) {
++    testRunner.dumpAsText();
++    testRunner.waitUntilDone();
++}
++
++function checkAccess() {
++    try {
++        document.querySelector("iframe").contentWindow.location.href;
++        console.log("FAIL: Could read contentWindow.location.href");
++    } catch (e) {
++        console.log(e);
++    }
++    if (window.testRunner)
++        testRunner.notifyDone();
++}
++</script>
++<p>Accessing a cross-site iframe whose response has a CSP sandbox reports that the iframe is sandboxed.</p>
++<iframe src="http://localhost:8000/security/contentSecurityPolicy/resources/sandbox.py?sandbox=allow-scripts" onload="checkAccess()"></iframe>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/browsers/windows/clear-window-name-csp-sandbox.https-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/browsers/windows/clear-window-name-csp-sandbox.https-expected.txt
+new file mode 100644
+index 0000000000000..e5825a5008a09
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/browsers/windows/clear-window-name-csp-sandbox.https-expected.txt
+@@ -0,0 +1,4 @@
++
++PASS window.name is kept across a same-origin navigation
++PASS window.name is reset by a same-origin navigation to a response with a CSP sandbox
++
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/browsers/windows/clear-window-name-csp-sandbox.https.html b/LayoutTests/imported/w3c/web-platform-tests/html/browsers/windows/clear-window-name-csp-sandbox.https.html
+new file mode 100644
+index 0000000000000..3373a703997bb
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/browsers/windows/clear-window-name-csp-sandbox.https.html
+@@ -0,0 +1,42 @@
++<!doctype html>
++<meta charset=utf-8>
++<title>window.name is reset when a same-origin response has a CSP sandbox</title>
++<link rel=help href="https://html.spec.whatwg.org/multipage/browsing-the-web.html#finalize-a-cross-document-navigation">
++<meta name="timeout" content="long">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<script src="/common/utils.js"></script>
++<body>
++<script>
++function anchorClick(href) {
++  const hyperlink = document.body.appendChild(document.createElement("a"));
++  hyperlink.rel = "noopener";
++  hyperlink.target = "_blank";
++  hyperlink.href = href;
++  hyperlink.click();
++}
++
++async function pollResult(t, id) {
++  const stashURL = new URL("resources/window-name-stash.py", location);
++  stashURL.searchParams.set("id", id);
++
++  let result = "NONE";
++  while (result === "NONE") {
++    await new Promise(resolve => t.step_timeout(resolve, 100));
++    result = await (await fetch(stashURL)).text();
++  }
++  return result;
++}
++
++promise_test(async t => {
++  const id = token();
++  anchorClick(`resources/window-name.sub.html?set=${id}|same|report=${id}|close`);
++  assert_equals(await pollResult(t, id), id);
++}, "window.name is kept across a same-origin navigation");
++
++promise_test(async t => {
++  const id = token();
++  anchorClick(`resources/window-name.sub.html?set=${id}|sameCSPSandbox|report=${id}|close`);
++  assert_equals(await pollResult(t, id), "");
++}, "window.name is reset by a same-origin navigation to a response with a CSP sandbox");
++</script>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/browsers/windows/resources/window-name.sub.html b/LayoutTests/imported/w3c/web-platform-tests/html/browsers/windows/resources/window-name.sub.html
+index 9255ba340159b..9a72392950382 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/browsers/windows/resources/window-name.sub.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/browsers/windows/resources/window-name.sub.html
+@@ -2,7 +2,7 @@
+ <title>popup helper</title>
+ <script>
+ 
+-const search = decodeURIComponent(window.location.search.replace("?", ""));
++const search = decodeURIComponent(window.location.search.replace("?", "").split("&pipe=")[0]);
+ const steps = search.split("|");
+ 
+ async function proceedTest() {
+@@ -15,7 +15,7 @@
+       stashURL.searchParams.set('id', id);
+       stashURL.searchParams.set('value', window.name);
+ 
+-      await fetch(stashURL, { method: "POST" });
++      await fetch(stashURL, { method: "POST", mode: "no-cors" });
+       continue;
+     }
+ 
+@@ -40,6 +40,14 @@
+       break;
+     }
+ 
++    if (step === "sameCSPSandbox") {
++      const url = new URL(window.location);
++      url.host = "{{host}}:{{ports[https][0]}}";
++      url.search = "?" + steps.join("|") + "&pipe=header(Content-Security-Policy,sandbox allow-scripts)";
++      window.location = url.href;
++      break;
++    }
++
+     if (step === "sub") {
+       const url = new URL(window.location);
+       url.host = "{{hosts[][www]}}:{{ports[https][0]}}";
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/secure-contexts/csp-sandbox.https-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/secure-contexts/csp-sandbox.https-expected.txt
+new file mode 100644
+index 0000000000000..a0914b4917b28
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/secure-contexts/csp-sandbox.https-expected.txt
+@@ -0,0 +1,4 @@
++
++PASS An iframe whose response has a CSP sandbox is a secure context
++PASS A popup whose response has a CSP sandbox is a secure context
++
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/secure-contexts/csp-sandbox.https.html b/LayoutTests/imported/w3c/web-platform-tests/secure-contexts/csp-sandbox.https.html
+new file mode 100644
+index 0000000000000..f356fb63233b3
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/secure-contexts/csp-sandbox.https.html
+@@ -0,0 +1,32 @@
++<!DOCTYPE html>
++<meta charset=utf-8>
++<title>A document whose response has a CSP sandbox is a secure context if its URL is potentially trustworthy</title>
++<link rel=help href="https://html.spec.whatwg.org/multipage/webappapis.html#secure-context">
++<script src=/resources/testharness.js></script>
++<script src=/resources/testharnessreport.js></script>
++<body>
++<script>
++const helper = "postMessage-helper.https.html?pipe=header(Content-Security-Policy,sandbox allow-scripts)";
++
++function nextMessage() {
++  return new Promise(resolve => window.addEventListener("message", event => resolve(event.data), { once: true }));
++}
++
++promise_test(async t => {
++  const iframe = document.createElement("iframe");
++  iframe.src = helper;
++  const message = nextMessage();
++  document.body.append(iframe);
++  t.add_cleanup(() => iframe.remove());
++
++  assert_true(await message);
++}, "An iframe whose response has a CSP sandbox is a secure context");
++
++promise_test(async t => {
++  const message = nextMessage();
++  const popup = window.open(helper);
++  t.add_cleanup(() => popup.close());
++
++  assert_true(await message);
++}, "A popup whose response has a CSP sandbox is a secure context");
++</script>
+diff --git a/LayoutTests/ipc/broadcast-frame-tree-sync-data-ui-owned-properties-expected.txt b/LayoutTests/ipc/broadcast-frame-tree-sync-data-ui-owned-properties-expected.txt
+index 9747a54d74992..6588c7954c2a3 100644
+--- a/LayoutTests/ipc/broadcast-frame-tree-sync-data-ui-owned-properties-expected.txt
++++ b/LayoutTests/ipc/broadcast-frame-tree-sync-data-ui-owned-properties-expected.txt
+@@ -1,5 +1,4 @@
+ PASS: FrameCanCreatePaymentSession was rejected
+ PASS: FrameDocumentSecurityPolicy was rejected
+-PASS: FrameDocumentIsSandboxedOrigin was accepted
+ PASS: FrameURLProtocol was rejected
+ 
+diff --git a/LayoutTests/ipc/broadcast-frame-tree-sync-data-ui-owned-properties.html b/LayoutTests/ipc/broadcast-frame-tree-sync-data-ui-owned-properties.html
+index 0c2fbe1f08465..5b3f858fe3ded 100644
+--- a/LayoutTests/ipc/broadcast-frame-tree-sync-data-ui-owned-properties.html
++++ b/LayoutTests/ipc/broadcast-frame-tree-sync-data-ui-owned-properties.html
+@@ -12,8 +12,7 @@
+ const properties = [
+     { name: "FrameCanCreatePaymentSession", variantIndex: 0, variant: true, expectRejected: true },
+     { name: "FrameDocumentSecurityPolicy", variantIndex: 2, variant: { }, expectRejected: true },
+-    { name: "FrameDocumentIsSandboxedOrigin", variantIndex: 3, variant: false, expectRejected: false },
+-    { name: "FrameURLProtocol", variantIndex: 4, variant: "https", expectRejected: true },
++    { name: "FrameURLProtocol", variantIndex: 3, variant: "https", expectRejected: true },
+ ];
+ 
+ function log(s) { document.getElementById("log").textContent += s + "\n"; }
+diff --git a/Source/WebCore/bindings/js/ScriptController.cpp b/Source/WebCore/bindings/js/ScriptController.cpp
+index 1cb9d43ddb6f1..58b2959989f8f 100644
+--- a/Source/WebCore/bindings/js/ScriptController.cpp
++++ b/Source/WebCore/bindings/js/ScriptController.cpp
+@@ -522,8 +522,10 @@ void ScriptController::updateDocument()
+     for (auto& jsWindowProxy : protect(windowProxy())->jsWindowProxiesAsVector()) {
+         JSLockHolder lock(jsWindowProxy->world().vm());
+         downcast<JSDOMWindow>(jsWindowProxy->window())->updateDocument();
+-        if (document)
++        if (document) {
++            protect(document->contentSecurityPolicy())->didCreateWindowProxy(*jsWindowProxy.get());
+             document->addMicrotaskGlobalObject(jsWindowProxy->window());
++        }
+     }
+ }
+ 
+diff --git a/Source/WebCore/dom/Document.cpp b/Source/WebCore/dom/Document.cpp
+index e1342dd6b572c..a11a992d81a74 100644
+--- a/Source/WebCore/dom/Document.cpp
++++ b/Source/WebCore/dom/Document.cpp
+@@ -5053,7 +5053,7 @@ String Document::navigatorPlatform() const
+ void Document::disableEval(const String& errorMessage)
+ {
+     RefPtr frame = this->frame();
+-    if (!frame)
++    if (!frame || frame->document() != this)
+         return;
+ 
+     protect(frame->script())->setEvalEnabled(false, errorMessage);
+@@ -5062,7 +5062,7 @@ void Document::disableEval(const String& errorMessage)
+ void Document::disableWebAssembly(const String& errorMessage)
+ {
+     RefPtr frame = this->frame();
+-    if (!frame)
++    if (!frame || frame->document() != this)
+         return;
+ 
+     protect(frame->script())->setWebAssemblyEnabled(false, errorMessage);
+@@ -5077,7 +5077,8 @@ void Document::setTrustedTypesEnforcement(JSC::TrustedTypesEnforcement enforceme
+     if (!frame)
+         return;
+ 
+-    protect(frame->script())->setTrustedTypesEnforcement(enforcement);
++    if (frame->document() == this)
++        protect(frame->script())->setTrustedTypesEnforcement(enforcement);
+     m_requiresTrustedTypes = enforcement != JSC::TrustedTypesEnforcement::None;
+ }
+ 
+@@ -8778,6 +8779,7 @@ void Document::initContentSecurityPolicy()
+ {
+     if (!m_frame)
+         return;
++    ASSERT(m_frame->document() != this);
+     RefPtr parentFrame = dynamicDowncast<LocalFrame>(m_frame->tree().parent());
+     if (parentFrame)
+         protect(contentSecurityPolicy())->copyUpgradeInsecureRequestStateFrom(*protect(parentFrame->document()->contentSecurityPolicy()));
+@@ -8801,24 +8803,11 @@ void Document::initContentSecurityPolicy()
+ 
+ void Document::inheritPolicyContainerFrom(const PolicyContainer& policyContainer)
+ {
++    ASSERT(!m_frame || m_frame->document() != this);
+     setContentSecurityPolicy(makeUnique<ContentSecurityPolicy>(URL { m_url }, *this));
+     SecurityContext::inheritPolicyContainerFrom(policyContainer);
+ }
+ 
+-void Document::enforceSandboxFlags(SandboxFlags flags, SandboxFlagsSource source)
+-{
+-    bool wasSandboxedOrigin = isSandboxed(SandboxFlag::Origin);
+-    SecurityContext::enforceSandboxFlags(flags, source);
+-
+-    if (RefPtr page = this->page(); page && page->mainFrame().tree().containsRemoteFrame()) {
+-        bool sandboxedStateDidChange = wasSandboxedOrigin != isSandboxed(SandboxFlag::Origin);
+-        if (!sandboxedStateDidChange)
+-            return;
+-
+-        m_frame->loader().client().broadcastFrameDocumentIsSandboxedOriginToOtherProcesses(isSandboxed(SandboxFlag::Origin));
+-    }
+-}
+-
+ // https://html.spec.whatwg.org/#the-rules-for-choosing-a-browsing-context-given-a-browsing-context-name (Step 8.2)
+ bool Document::shouldForceNoOpenerBasedOnCOOP() const
+ {
+@@ -8893,6 +8882,12 @@ bool Document::crossOriginIsolated() const
+     return PermissionsPolicy::isFeatureEnabled(PermissionsPolicy::Feature::CrossOriginIsolated, *this, PermissionsPolicy::ShouldReportViolation::No);
+ }
+ 
++void Document::setAgentClusterIdentifier(std::optional<AgentClusterIdentifier> identifier)
++{
++    ASSERT(!m_eventLoop);
++    m_agentClusterIdentifier = identifier;
++}
++
+ String Document::agentClusterID() const
+ {
+     Ref origin = securityOrigin();
+@@ -12711,6 +12706,7 @@ PermissionsPolicy Document::permissionsPolicy() const
+ 
+ void Document::securityOriginDidChange()
+ {
++    ASSERT(!m_eventLoop);
+     m_syncData->documentSecurityOrigin = SecurityContext::securityOrigin();
+     m_permissionsPolicy = nullptr;
+     if (m_hasUnpartitionedStorageAccess) {
+diff --git a/Source/WebCore/dom/Document.h b/Source/WebCore/dom/Document.h
+index 8533c01ef6db9..81c4903298574 100644
+--- a/Source/WebCore/dom/Document.h
++++ b/Source/WebCore/dom/Document.h
+@@ -1487,7 +1487,6 @@ class Document
+     void initContentSecurityPolicy();
+ 
+     void inheritPolicyContainerFrom(const PolicyContainer&) final;
+-    void enforceSandboxFlags(SandboxFlags, SandboxFlagsSource = SandboxFlagsSource::Other) final;
+ 
+     WEBCORE_EXPORT void updateURLForPushOrReplaceState(const URL&);
+     void statePopped(Ref<SerializedScriptValue>&&);
+@@ -1772,7 +1771,7 @@ class Document
+     void setIsOriginKeyed(OriginKeyed value) { m_isOriginKeyed = value; }
+ 
+     std::optional<AgentClusterIdentifier> agentClusterIdentifier() const { return m_agentClusterIdentifier; }
+-    void setAgentClusterIdentifier(std::optional<AgentClusterIdentifier> identifier) { m_agentClusterIdentifier = identifier; }
++    void setAgentClusterIdentifier(std::optional<AgentClusterIdentifier>);
+ 
+     void willLoadScriptElement(const URL&);
+     void willLoadFrameElement(const URL&);
+diff --git a/Source/WebCore/dom/DocumentSecurityPolicy.h b/Source/WebCore/dom/DocumentSecurityPolicy.h
+index d370220ebba84..7a1dd8b0f3d63 100644
+--- a/Source/WebCore/dom/DocumentSecurityPolicy.h
++++ b/Source/WebCore/dom/DocumentSecurityPolicy.h
+@@ -37,6 +37,7 @@ struct DocumentSecurityPolicy {
+     CrossOriginOpenerPolicy crossOriginOpenerPolicy;
+     IsSecureContext isSecureContext;
+     std::optional<AgentClusterIdentifier> agentClusterIdentifier;
++    bool isSandboxedOrigin { false };
+ };
+ 
+ } // namespace WebCore
+diff --git a/Source/WebCore/loader/DocumentLoader.cpp b/Source/WebCore/loader/DocumentLoader.cpp
+index 1ecf3308aa139..9f368cbdbaac4 100644
+--- a/Source/WebCore/loader/DocumentLoader.cpp
++++ b/Source/WebCore/loader/DocumentLoader.cpp
+@@ -2191,6 +2191,7 @@ void DocumentLoader::loadErrorDocument()
+ {
+     m_response = ResourceResponse(URL { m_request.url() }, String { textHTMLContentTypeAtom() }, 0, "UTF-8"_s);
+     SetForScope isInFinishedLoadingOfEmptyDocument { m_isInFinishedLoadingOfEmptyDocument, true };
++    SetForScope isLoadingErrorDocument { m_isLoadingErrorDocument, true };
+ 
+     commitIfReady();
+     if (!frameLoader())
+diff --git a/Source/WebCore/loader/DocumentLoader.h b/Source/WebCore/loader/DocumentLoader.h
+index 61142367a1efc..6fb7662267ec5 100644
+--- a/Source/WebCore/loader/DocumentLoader.h
++++ b/Source/WebCore/loader/DocumentLoader.h
+@@ -528,6 +528,7 @@ class DocumentLoader
+     void setIsHandledByAboutSchemeHandler(bool isHandledByAboutSchemeHandler) { m_isHandledByAboutSchemeHandler = isHandledByAboutSchemeHandler; }
+ 
+     bool isInFinishedLoadingOfEmptyDocument() const { return m_isInFinishedLoadingOfEmptyDocument; }
++    bool isLoadingErrorDocument() const { return m_isLoadingErrorDocument; }
+ #if ENABLE(CONTENT_FILTERING)
+     bool contentFilterWillHandleProvisionalLoadFailure(const ResourceError&);
+     void contentFilterHandleProvisionalLoadFailure(const ResourceError&);
+@@ -824,6 +825,7 @@ class DocumentLoader
+     NavigationHistoryBehavior m_navigationHistoryBehavior { NavigationHistoryBehavior::Auto };
+     bool m_isLoadingMultipartContent { false };
+     bool m_isInFinishedLoadingOfEmptyDocument { false };
++    bool m_isLoadingErrorDocument { false };
+     IsInitialAboutBlank m_isInitialAboutBlank { IsInitialAboutBlank::No };
+ 
+     // FIXME: Document::m_processingLoadEvent and DocumentLoader::m_wasOnloadDispatched are roughly the same
+diff --git a/Source/WebCore/loader/DocumentWriter.cpp b/Source/WebCore/loader/DocumentWriter.cpp
+index 421a0d24801b6..ae28b0e68c37b 100644
+--- a/Source/WebCore/loader/DocumentWriter.cpp
++++ b/Source/WebCore/loader/DocumentWriter.cpp
+@@ -167,6 +167,70 @@ bool DocumentWriter::begin(const URL& urlReference, bool dispatch, Document* own
+     if (document->isPluginDocument() && document->isSandboxed(SandboxFlag::Plugins))
+         document = SinkDocument::create(frame, url);
+ 
++    // Keep the existing document alive through FrameLoader::clear(), as FrameLoader::didBeginDocument() still uses the previous window's document.
++    RefPtr existingDocument = frame->document();
++
++    if (ownerDocument) {
++        // |document| is the result of evaluating a JavaScript URL.
++        document->setCookieURL(ownerDocument->cookieURL());
++        document->setSecurityOriginPolicy(ownerDocument->securityOriginPolicy());
++        document->setCrossOriginEmbedderPolicy(ownerDocument->crossOriginEmbedderPolicy());
++        document->setDocumentIsolationPolicy(ownerDocument->documentIsolationPolicy());
++        document->setAgentClusterIdentifier(ownerDocument->agentClusterIdentifier());
++        document->setIPAddressSpace(ownerDocument->ipAddressSpace());
++
++        document->setContentSecurityPolicy(makeUnique<ContentSecurityPolicy>(URL { url }, document));
++        CheckedRef contentSecurityPolicy = *document->contentSecurityPolicy();
++        CheckedRef ownerContentSecurityPolicy = *ownerDocument->contentSecurityPolicy();
++        contentSecurityPolicy->copyStateFrom(ownerContentSecurityPolicy.ptr());
++        contentSecurityPolicy->setInsecureNavigationRequestsToUpgrade(ownerContentSecurityPolicy->takeNavigationRequestsToUpgrade());
++    } else if (url.protocolIsAbout() || url.protocolIsData()) {
++        // https://html.spec.whatwg.org/multipage/origin.html#determining-navigation-params-policy-container
++        RefPtr currentHistoryItem = frame->loader().history().currentItem();
++
++        auto isLoadingBrowserControlledHTML = [frameLoader] {
++            RefPtr documentLoader = frameLoader->documentLoader();
++            return documentLoader && documentLoader->substituteData().isValid();
++        };
++
++        if (triggeringAction && triggeringAction->type() == NavigationType::BackForward && currentHistoryItem && currentHistoryItem->policyContainer()) {
++            const auto& policyContainerFromHistory = currentHistoryItem->policyContainer();
++            ASSERT(policyContainerFromHistory);
++            document->inheritPolicyContainerFrom(*policyContainerFromHistory);
++        } else if (url == aboutSrcDocURL()) {
++            RefPtr parentFrame = dynamicDowncast<LocalFrame>(frame->tree().parent());
++            if (parentFrame && parentFrame->document()) {
++                document->inheritPolicyContainerFrom(parentFrame->document()->policyContainer());
++                protect(document->contentSecurityPolicy())->updateSourceSelf(protect(protect(parentFrame->document())->securityOrigin()));
++            }
++        } else if (triggeringAction && triggeringAction->requester() && !isLoadingBrowserControlledHTML()) {
++            document->inheritPolicyContainerFrom(triggeringAction->requester()->policyContainer);
++            protect(document->contentSecurityPolicy())->updateSourceSelf(triggeringAction->requester()->securityOrigin);
++        }
++
++        // https://html.spec.whatwg.org/multipage/origin.html#requires-storing-the-policy-container-in-history
++        if (triggeringAction && triggeringAction->type() != NavigationType::BackForward && currentHistoryItem)
++            currentHistoryItem->setPolicyContainer(document->policyContainer());
++    }
++
++    if (existingDocument && existingDocument->contentSecurityPolicy() && document->contentSecurityPolicy())
++        protect(document->contentSecurityPolicy())->setInsecureNavigationRequestsToUpgrade(existingDocument->contentSecurityPolicy()->takeNavigationRequestsToUpgrade());
++
++    document->initContentSecurityPolicy();
++    if (RefPtr documentLoader = frameLoader->documentLoader()) {
++        // The DocumentLoader may have already parsed the CSP header to do some checks. If so, reuse the already parsed version instead of parsing again.
++        if (CheckedPtr contentSecurityPolicy = documentLoader->contentSecurityPolicy())
++            protect(document->contentSecurityPolicy())->didReceiveHeaders(*contentSecurityPolicy, ContentSecurityPolicy::ReportParsingErrors::No);
++        else
++            protect(document->contentSecurityPolicy())->didReceiveHeaders(ContentSecurityPolicyResponseHeaders(documentLoader->response()), frameLoader->referrer(), ContentSecurityPolicy::ReportParsingErrors::No);
++
++        if (document->url().protocolIsBlob())
++            protect(document->contentSecurityPolicy())->updateSourceSelf(SecurityOrigin::create(document->url()));
++
++        if (documentLoader->isLoadingErrorDocument())
++            document->enforceSandboxFlags(SandboxFlag::Origin);
++    }
++
+     // FIXME: Do we need to consult the content security policy here about blocked plug-ins?
+ 
+     bool mayReuseDefaultView = frameLoader->stateMachine().isDisplayingInitialEmptyDocument()
+@@ -190,11 +254,6 @@ bool DocumentWriter::begin(const URL& urlReference, bool dispatch, Document* own
+ 
+     RefPtr previousWindow = mayReuseDefaultView ? nullptr : frame->window();
+ 
+-    // Temporarily extend the lifetime of the existing document so that FrameLoader::clear() doesn't destroy it as
+-    // we need to retain its ongoing set of upgraded requests in new navigation contexts per <http://www.w3.org/TR/upgrade-insecure-requests/>
+-    // and we may also need to inherit its Content Security Policy below.
+-    RefPtr existingDocument = frame->document();
+-
+     Function<void()> handleDOMWindowCreation = [document, frame, shouldReuseDefaultView] {
+         if (shouldReuseDefaultView)
+             document->takeDOMWindowFrom(*protect(frame->document()));
+@@ -217,21 +276,6 @@ bool DocumentWriter::begin(const URL& urlReference, bool dispatch, Document* own
+ 
+     if (m_decoder)
+         document->setDecoder(m_decoder.copyRef());
+-    if (ownerDocument) {
+-        // |document| is the result of evaluating a JavaScript URL.
+-        document->setCookieURL(ownerDocument->cookieURL());
+-        document->setSecurityOriginPolicy(ownerDocument->securityOriginPolicy());
+-        document->setCrossOriginEmbedderPolicy(ownerDocument->crossOriginEmbedderPolicy());
+-        document->setDocumentIsolationPolicy(ownerDocument->documentIsolationPolicy());
+-        document->setAgentClusterIdentifier(ownerDocument->agentClusterIdentifier());
+-        document->setIPAddressSpace(ownerDocument->ipAddressSpace());
+-
+-        document->setContentSecurityPolicy(makeUnique<ContentSecurityPolicy>(URL { url }, document));
+-        CheckedRef contentSecurityPolicy = *document->contentSecurityPolicy();
+-        CheckedRef ownerContentSecurityPolicy = *ownerDocument->contentSecurityPolicy();
+-        contentSecurityPolicy->copyStateFrom(ownerContentSecurityPolicy.ptr());
+-        contentSecurityPolicy->setInsecureNavigationRequestsToUpgrade(ownerContentSecurityPolicy->takeNavigationRequestsToUpgrade());
+-    }
+ 
+     // Documents that inherit their origin, such as about:blank, keep the identifier they inherited.
+     if (RefPtr documentLoader = frameLoader->documentLoader()) {
+@@ -241,37 +285,6 @@ bool DocumentWriter::begin(const URL& urlReference, bool dispatch, Document* own
+ 
+     frame->setDocument(document.copyRef());
+ 
+-    if (!ownerDocument && (url.protocolIsAbout() || url.protocolIsData())) {
+-        // https://html.spec.whatwg.org/multipage/origin.html#determining-navigation-params-policy-container
+-        RefPtr currentHistoryItem = frame->loader().history().currentItem();
+-
+-        auto isLoadingBrowserControlledHTML = [document] {
+-            return document->loader() && document->loader()->substituteData().isValid();
+-        };
+-
+-        if (triggeringAction && triggeringAction->type() == NavigationType::BackForward && currentHistoryItem && currentHistoryItem->policyContainer()) {
+-            const auto& policyContainerFromHistory = currentHistoryItem->policyContainer();
+-            ASSERT(policyContainerFromHistory);
+-            document->inheritPolicyContainerFrom(*policyContainerFromHistory);
+-        } else if (url == aboutSrcDocURL()) {
+-            RefPtr parentFrame = dynamicDowncast<LocalFrame>(frame->tree().parent());
+-            if (parentFrame && parentFrame->document()) {
+-                document->inheritPolicyContainerFrom(parentFrame->document()->policyContainer());
+-                protect(document->contentSecurityPolicy())->updateSourceSelf(protect(protect(parentFrame->document())->securityOrigin()));
+-            }
+-        } else if (triggeringAction && triggeringAction->requester() && !isLoadingBrowserControlledHTML()) {
+-            document->inheritPolicyContainerFrom(triggeringAction->requester()->policyContainer);
+-            protect(document->contentSecurityPolicy())->updateSourceSelf(triggeringAction->requester()->securityOrigin);
+-        }
+-
+-        // https://html.spec.whatwg.org/multipage/origin.html#requires-storing-the-policy-container-in-history
+-        if (triggeringAction && triggeringAction->type() != NavigationType::BackForward && currentHistoryItem)
+-            currentHistoryItem->setPolicyContainer(document->policyContainer());
+-    }
+-
+-    if (existingDocument && existingDocument->contentSecurityPolicy() && document->contentSecurityPolicy())
+-        protect(document->contentSecurityPolicy())->setInsecureNavigationRequestsToUpgrade(existingDocument->contentSecurityPolicy()->takeNavigationRequestsToUpgrade());
+-
+     frameLoader->didBeginDocument(dispatch, previousWindow);
+ 
+     document->implicitOpen();
+diff --git a/Source/WebCore/loader/FrameLoader.cpp b/Source/WebCore/loader/FrameLoader.cpp
+index 7c7a6a08af556..cfe141d0cdd8b 100644
+--- a/Source/WebCore/loader/FrameLoader.cpp
++++ b/Source/WebCore/loader/FrameLoader.cpp
+@@ -792,14 +792,6 @@ void FrameLoader::clear(RefPtr<Document>&& newDocument, bool clearWindowProperti
+     if (clearScriptObjects)
+         protect(frame->script())->clearScriptObjects();
+ 
+-    if (CheckedPtr newDocumentCSP = newDocument->contentSecurityPolicy()) {
+-        bool enableEvalValue = newDocumentCSP->evalErrorMessage().isNull();
+-        bool enableWASMValue = newDocumentCSP->webAssemblyErrorMessage().isNull();
+-        CheckedRef script = frame->script();
+-        script->setEvalEnabled(enableEvalValue, newDocumentCSP->evalErrorMessage());
+-        script->setWebAssemblyEnabled(enableWASMValue, newDocumentCSP->webAssemblyErrorMessage());
+-    }
+-
+     protect(frame->navigationScheduler())->clear();
+ 
+     m_checkTimer.stop();
+@@ -951,7 +943,6 @@ void FrameLoader::didBeginDocument(bool dispatch, LocalDOMWindow* previousWindow
+ 
+     document->updateHasUnpartitionedStorageAccess(protect(m_documentLoader).get());
+     updateFirstPartyForCookies();
+-    document->initContentSecurityPolicy();
+ 
+     Ref settings = frame->settings();
+     protect(document->cachedResourceLoader())->setImagesEnabled(settings->areImagesEnabled());
+@@ -960,15 +951,6 @@ void FrameLoader::didBeginDocument(bool dispatch, LocalDOMWindow* previousWindow
+     std::optional<NavigationNavigationType> navigationType;
+ 
+     if (RefPtr documentLoader = m_documentLoader) {
+-        // The DocumentLoader may have already parsed the CSP header to do some checks. If so, reuse the already parsed version instead of parsing again.
+-        if (CheckedPtr contentSecurityPolicy = documentLoader->contentSecurityPolicy())
+-            protect(document->contentSecurityPolicy())->didReceiveHeaders(*contentSecurityPolicy, ContentSecurityPolicy::ReportParsingErrors::No);
+-        else
+-            protect(document->contentSecurityPolicy())->didReceiveHeaders(ContentSecurityPolicyResponseHeaders(documentLoader->response()), referrer(), ContentSecurityPolicy::ReportParsingErrors::No);
+-
+-        if (document->url().protocolIsBlob())
+-            protect(document->contentSecurityPolicy())->updateSourceSelf(SecurityOrigin::create(document->url()));
+-
+         if (document->url().protocolIsInHTTPFamilyOrBlob()) {
+             auto isSecureContext = document->isSecureContext() ? IsSecureContext::Yes : IsSecureContext::No;
+             document->setCrossOriginEmbedderPolicy(obtainCrossOriginEmbedderPolicy(documentLoader->response(), isSecureContext, credentiallessSupport(document->settingsValues()), document.ptr()));
+@@ -2810,7 +2792,7 @@ void FrameLoader::commitProvisionalLoad()
+             cachedPage->cachedMainFrame()->wasPrivateRelayed(),
+             restoredDocument->identifier(),
+             restoredDocument->securityOrigin().data(),
+-            DocumentSecurityPolicy { restoredDocument->crossOriginEmbedderPolicy(), restoredDocument->crossOriginOpenerPolicy(), restoredDocument->isSecureContext() ? IsSecureContext::Yes : IsSecureContext::No, restoredDocument->agentClusterIdentifier() },
++            DocumentSecurityPolicy { restoredDocument->crossOriginEmbedderPolicy(), restoredDocument->crossOriginOpenerPolicy(), restoredDocument->isSecureContext() ? IsSecureContext::Yes : IsSecureContext::No, restoredDocument->agentClusterIdentifier(), restoredDocument->isSandboxed(SandboxFlag::Origin) },
+             restoredContentSecurityPolicy ? restoredContentSecurityPolicy->insecureNavigationRequestsToUpgrade() : HashSet<SecurityOriginData> { },
+             restoredDocument->isPluginDocument()
+         });
+diff --git a/Source/WebCore/page/Frame.cpp b/Source/WebCore/page/Frame.cpp
+index d65046c5d3c0f..61c999262c5e1 100644
+--- a/Source/WebCore/page/Frame.cpp
++++ b/Source/WebCore/page/Frame.cpp
+@@ -303,8 +303,6 @@ void Frame::disownOpener(NotifyUIProcess notifyUIProcess)
+     }
+ 
+     m_opener = nullptr;
+-
+-    reinitializeDocumentSecurityContext();
+ }
+ 
+ void Frame::setOpenerForWebKitLegacy(Frame* frame)
+diff --git a/Source/WebCore/page/FrameTreeSyncData.in b/Source/WebCore/page/FrameTreeSyncData.in
+index 32f83df010de8..3ad8eb79e16dd 100644
+--- a/Source/WebCore/page/FrameTreeSyncData.in
++++ b/Source/WebCore/page/FrameTreeSyncData.in
+@@ -29,7 +29,6 @@
+ FrameCanCreatePaymentSession : bool
+ FrameDocumentSecurityOrigin : RefPtr<WebCore::SecurityOrigin> [Headers=<WebCore/SecurityOrigin.h>]
+ FrameDocumentSecurityPolicy : std::optional<WebCore::DocumentSecurityPolicy> [Headers=<WebCore/DocumentSecurityPolicy.h>]
+-FrameDocumentIsSandboxedOrigin : bool
+ FrameURLProtocol : String [Headers=<wtf/text/WTFString.h>]
+ FrameRect : WebCore::IntRect [Headers=<WebCore/IntRect.h>]
+ 
+diff --git a/Source/WebCore/page/LocalFrame.cpp b/Source/WebCore/page/LocalFrame.cpp
+index 034e86bbf0e06..44a384a8277f4 100644
+--- a/Source/WebCore/page/LocalFrame.cpp
++++ b/Source/WebCore/page/LocalFrame.cpp
+@@ -1838,7 +1838,7 @@ std::optional<DocumentSecurityPolicy> LocalFrame::frameDocumentSecurityPolicy()
+     if (!document)
+         return std::nullopt;
+ 
+-    return DocumentSecurityPolicy { document->crossOriginEmbedderPolicy(), document->crossOriginOpenerPolicy(), document->isSecureContext() ? IsSecureContext::Yes : IsSecureContext::No, document->agentClusterIdentifier() };
++    return DocumentSecurityPolicy { document->crossOriginEmbedderPolicy(), document->crossOriginOpenerPolicy(), document->isSecureContext() ? IsSecureContext::Yes : IsSecureContext::No, document->agentClusterIdentifier(), document->isSandboxed(SandboxFlag::Origin) };
+ }
+ 
+ std::optional<AgentClusterIdentifier> LocalFrame::frameAgentClusterIdentifier() const
+diff --git a/Source/WebCore/page/RemoteFrame.cpp b/Source/WebCore/page/RemoteFrame.cpp
+index b59b397e752f6..5905564b6b46c 100644
+--- a/Source/WebCore/page/RemoteFrame.cpp
++++ b/Source/WebCore/page/RemoteFrame.cpp
+@@ -260,7 +260,8 @@ std::optional<AgentClusterIdentifier> RemoteFrame::frameAgentClusterIdentifier()
+ 
+ bool RemoteFrame::frameDocumentIsSandboxedOrigin() const
+ {
+-    return frameTreeSyncData().frameDocumentIsSandboxedOrigin;
++    auto& securityPolicy = frameTreeSyncData().frameDocumentSecurityPolicy;
++    return securityPolicy && securityPolicy->isSandboxedOrigin;
+ }
+ 
+ String RemoteFrame::frameURLProtocol() const
+diff --git a/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in b/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in
+index 33210b8bcddce..e1280c56c824d 100644
+--- a/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in
++++ b/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in
+@@ -7388,6 +7388,7 @@ struct WebCore::DocumentSecurityPolicy {
+     WebCore::CrossOriginOpenerPolicy crossOriginOpenerPolicy;
+     WebCore::IsSecureContext isSecureContext;
+     std::optional<WebCore::AgentClusterIdentifier> agentClusterIdentifier;
++    bool isSandboxedOrigin;
+ };
+ 
+ struct WebCore::MessageForTesting {
+diff --git a/Source/WebKit/UIProcess/WebFrameProxy.cpp b/Source/WebKit/UIProcess/WebFrameProxy.cpp
+index e3fdf4d65d1cc..18a6cfaef0117 100644
+--- a/Source/WebKit/UIProcess/WebFrameProxy.cpp
++++ b/Source/WebKit/UIProcess/WebFrameProxy.cpp
+@@ -191,7 +191,7 @@ WebFrameProxy::WebFrameProxy(WebPageProxy& page, FrameProcess& process, FrameIde
+ 
+     // The initial about:blank document is as secure as its creator and in its agent cluster.
+     if (RefPtr creator = parent ? parent : opener; creator && creator->m_documentSecurityPolicy)
+-        m_documentSecurityPolicy = DocumentSecurityPolicy { { }, { }, creator->m_documentSecurityPolicy->isSecureContext, creator->m_documentSecurityPolicy->agentClusterIdentifier };
++        m_documentSecurityPolicy = DocumentSecurityPolicy { { }, { }, creator->m_documentSecurityPolicy->isSecureContext, creator->m_documentSecurityPolicy->agentClusterIdentifier, m_effectiveSandboxFlags.contains(WebCore::SandboxFlag::Origin) };
+ }
+ 
+ WebFrameProxy::~WebFrameProxy()
+@@ -404,6 +404,8 @@ void WebFrameProxy::didCommitLoad(const String& contentType, bool containsPlugin
+     m_hasPDFPlugin = false;
+ #endif
+     m_documentSecurityPolicy = WTF::move(documentSecurityPolicy);
++    if ((m_effectiveSandboxFlags | responseSandboxFlags).contains(WebCore::SandboxFlag::Origin))
++        m_documentSecurityPolicy->isSandboxedOrigin = true;
+     m_cspOriginsThatUpgradeInsecureNavigations = WTF::move(cspOriginsThatUpgradeInsecureNavigations);
+     m_lastActivationTimestamp = -MonotonicTime::infinity();
+ 
+@@ -914,7 +916,7 @@ Ref<FrameTreeSyncData> WebFrameProxy::calculateFrameTreeSyncData() const
+     bool isSecureForPaymentSession = false;
+ #endif
+ 
+-    return FrameTreeSyncData::create(isSecureForPaymentSession, securityOrigin(), m_documentSecurityPolicy, m_effectiveSandboxFlags.contains(WebCore::SandboxFlag::Origin), url().protocol().toString(), IntRect { }, FrameGeometrySyncData { m_frameGeometry }, FrameViewportInfo { m_frameViewportInfo });
++    return FrameTreeSyncData::create(isSecureForPaymentSession, securityOrigin(), m_documentSecurityPolicy, url().protocol().toString(), IntRect { }, FrameGeometrySyncData { m_frameGeometry }, FrameViewportInfo { m_frameViewportInfo });
+ }
+ 
+ Ref<SecurityOrigin> WebFrameProxy::securityOrigin() const
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
+index 4cac314f64bcf..f2f296f641392 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.cpp
++++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
+@@ -10894,7 +10894,6 @@ void WebPageProxy::applyDeferredTopDocumentSyncDataFromCommittedProcess(Ref<WebC
+ NODELETE static bool frameTreePropertyCanBeBroadcastByWebProcess(WebCore::FrameTreeSyncDataType property)
+ {
+     switch (property) {
+-    case WebCore::FrameTreeSyncDataType::FrameDocumentIsSandboxedOrigin:
+     case WebCore::FrameTreeSyncDataType::FrameRect:
+         return true;
+     case WebCore::FrameTreeSyncDataType::FrameCanCreatePaymentSession:

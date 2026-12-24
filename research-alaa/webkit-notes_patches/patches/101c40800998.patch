@@ -1,0 +1,302 @@
+From 101c40800998346e389181dbb90c537f6f81446a Mon Sep 17 00:00:00 2001
+From: Zak Ridouh <zakr@apple.com>
+Date: Wed, 7 Oct 2026 16:47:22 -0700
+Subject: [PATCH] [Site Isolation] Web Inspector: Network responses are missing
+ certificate information https://bugs.webkit.org/show_bug.cgi?id=326614
+ rdar://188760669
+
+Reviewed by Qianlang Chen.
+
+Under Site Isolation, ProxyingNetworkAgent builds Network.Response payloads in the UIProcess and never set
+`security`, so the Security tab showed no certificate. Move the certificate payload builder from
+InspectorNetworkAgent into ResourceUtilities and use it from both agents.
+
+Tests: http/tests/site-isolation/inspector/network/resource-security-certificate.html
+
+* LayoutTests/http/tests/site-isolation/inspector/network/resource-security-certificate-expected.txt: Added.
+* LayoutTests/http/tests/site-isolation/inspector/network/resource-security-certificate.html: Added.
+* LayoutTests/platform/mac-site-isolation/TestExpectations:
+* Source/WebCore/inspector/InspectorResourceUtilities.cpp:
+* Source/WebCore/inspector/InspectorResourceUtilities.h:
+* Source/WebCore/inspector/agents/InspectorNetworkAgent.cpp:
+* Source/WebKit/UIProcess/Inspector/Agents/ProxyingNetworkAgent.cpp:
+
+Canonical link: https://commits.webkit.org/323040@main
+---
+ ...resource-security-certificate-expected.txt | 20 +++++
+ .../resource-security-certificate.html        | 78 +++++++++++++++++++
+ .../mac-site-isolation/TestExpectations       |  1 -
+ .../inspector/InspectorResourceUtilities.cpp  | 37 +++++++++
+ .../inspector/InspectorResourceUtilities.h    |  3 +
+ .../agents/InspectorNetworkAgent.cpp          | 36 +--------
+ .../Inspector/Agents/ProxyingNetworkAgent.cpp |  3 +
+ 7 files changed, 143 insertions(+), 35 deletions(-)
+ create mode 100644 LayoutTests/http/tests/site-isolation/inspector/network/resource-security-certificate-expected.txt
+ create mode 100644 LayoutTests/http/tests/site-isolation/inspector/network/resource-security-certificate.html
+
+diff --git a/LayoutTests/http/tests/site-isolation/inspector/network/resource-security-certificate-expected.txt b/LayoutTests/http/tests/site-isolation/inspector/network/resource-security-certificate-expected.txt
+new file mode 100644
+index 0000000000000..cbec82ccd0a11
+--- /dev/null
++++ b/LayoutTests/http/tests/site-isolation/inspector/network/resource-security-certificate-expected.txt
+@@ -0,0 +1,20 @@
++Tests that resources loaded over https have certificate information under Site Isolation, in the main frame and in a cross-origin iframe.
++
++
++== Running test suite: SiteIsolation.Network.Resource.Security.Certificate
++-- Running test case: SiteIsolation.Network.Resource.Security.Certificate.MainFrame
++PASS: Resource should belong to the main frame.
++PASS: Resource should have been loaded securely.
++PASS: Security information should include certificate information.
++Subject: WebKit Layout Tests
++PASS: Certificate should have a validFrom date.
++PASS: Certificate should have a validUntil date.
++
++-- Running test case: SiteIsolation.Network.Resource.Security.Certificate.CrossOriginIFrame
++PASS: Resource should not belong to the main frame.
++PASS: Resource should have been loaded securely.
++PASS: Security information should include certificate information.
++Subject: WebKit Layout Tests
++PASS: Certificate should have a validFrom date.
++PASS: Certificate should have a validUntil date.
++
+diff --git a/LayoutTests/http/tests/site-isolation/inspector/network/resource-security-certificate.html b/LayoutTests/http/tests/site-isolation/inspector/network/resource-security-certificate.html
+new file mode 100644
+index 0000000000000..25b529a13bfdb
+--- /dev/null
++++ b/LayoutTests/http/tests/site-isolation/inspector/network/resource-security-certificate.html
+@@ -0,0 +1,78 @@
++<!-- webkit-test-runner [ SiteIsolationEnabled=true ] -->
++<script src="../../../inspector/resources/inspector-test.js"></script>
++<script>
++function createSecureRequestInMainFrame() {
++    let img = document.createElement("img");
++    img.src = "https://localhost:8443/resources/square100.png?main-frame-" + Math.random();
++    document.body.appendChild(img);
++}
++
++function addSecureIFrame() {
++    let iframe = document.createElement("iframe");
++    iframe.src = "https://localhost:8443/site-isolation/inspector/network/resources/get-serialized-certificate-iframe.html";
++    iframe.addEventListener("load", () => iframe.contentWindow.postMessage({type: "TriggerLoads"}, "*"));
++    document.body.appendChild(iframe);
++}
++
++function test() {
++    function waitForResource(predicate) {
++        return new Promise((resolve) => {
++            function onResourceAdded(event) {
++                let resource = event.data.resource;
++                if (!resource?.url || !predicate(resource.url))
++                    return;
++                WI.Frame.removeEventListener(WI.Frame.Event.ResourceWasAdded, onResourceAdded);
++                resolve(resource);
++            }
++            WI.Frame.addEventListener(WI.Frame.Event.ResourceWasAdded, onResourceAdded);
++        });
++    }
++
++    async function resourceWithResponse(expression, predicate) {
++        let resourcePromise = waitForResource(predicate);
++        InspectorTest.evaluateInPage(expression);
++        let resource = await resourcePromise;
++        if (!resource.hasResponse())
++            await resource.awaitEvent(WI.Resource.Event.ResponseReceived);
++        return resource;
++    }
++
++    function checkCertificate(resource) {
++        InspectorTest.expectThat(resource.loadedSecurely, "Resource should have been loaded securely.");
++
++        let certificate = resource.security?.certificate;
++        InspectorTest.expectNotNull(certificate, "Security information should include certificate information.");
++        InspectorTest.log("Subject: " + certificate?.subject);
++        InspectorTest.expectGreaterThan(certificate?.validFrom, 0, "Certificate should have a validFrom date.");
++        InspectorTest.expectGreaterThan(certificate?.validUntil, 0, "Certificate should have a validUntil date.");
++    }
++
++    let suite = InspectorTest.createAsyncSuite("SiteIsolation.Network.Resource.Security.Certificate");
++
++    suite.addTestCase({
++        name: "SiteIsolation.Network.Resource.Security.Certificate.MainFrame",
++        description: "A resource loaded over https by the main frame should have certificate information.",
++        async test() {
++            let resource = await resourceWithResponse("createSecureRequestInMainFrame()", (url) => url.includes("square100.png?main-frame-"));
++            InspectorTest.expectEqual(resource.parentFrame, WI.networkManager.mainFrame, "Resource should belong to the main frame.");
++            checkCertificate(resource);
++        }
++    });
++
++    suite.addTestCase({
++        name: "SiteIsolation.Network.Resource.Security.Certificate.CrossOriginIFrame",
++        description: "A resource loaded over https by a cross-origin iframe should have certificate information.",
++        async test() {
++            let resource = await resourceWithResponse("addSecureIFrame()", (url) => url.includes("square100.png") && !url.includes("main-frame-"));
++            InspectorTest.expectThat(resource.parentFrame !== WI.networkManager.mainFrame, "Resource should not belong to the main frame.");
++            checkCertificate(resource);
++        }
++    });
++
++    suite.runTestCasesAndFinish();
++}
++</script>
++
++<body onload="runTest()">
++<p>Tests that resources loaded over https have certificate information under Site Isolation, in the main frame and in a cross-origin iframe.</p>
++</body>
+diff --git a/LayoutTests/platform/mac-site-isolation/TestExpectations b/LayoutTests/platform/mac-site-isolation/TestExpectations
+index f286d51b1f15c..759f9f772ba63 100644
+--- a/LayoutTests/platform/mac-site-isolation/TestExpectations
++++ b/LayoutTests/platform/mac-site-isolation/TestExpectations
+@@ -25,7 +25,6 @@ imported/w3c/web-platform-tests/css/compositing/mix-blend-mode/mix-blend-mode-vi
+ ########################
+ http/tests/inspector/network/resource-sizes-network.html [ Pass Failure Timeout ]
+ http/tests/inspector/network/fetch-response-body-304.html [ Failure ]
+-http/tests/inspector/network/resource-certificate-subject-format.html [ Failure ]
+ webkit.org/b/318430 http/tests/inspector/network/clear-non-buffered-resource-data-on-navigate.html [ Failure ]
+ http/tests/media/media-stream/speech-recognition-iframe-allow-attribute.html [ Failure ]
+ http/tests/site-isolation/inspector/page/override-setting-cross-origin-iframe.html [ Failure ]
+diff --git a/Source/WebCore/inspector/InspectorResourceUtilities.cpp b/Source/WebCore/inspector/InspectorResourceUtilities.cpp
+index b517b6c96860c..f3d73dd3faf3a 100644
+--- a/Source/WebCore/inspector/InspectorResourceUtilities.cpp
++++ b/Source/WebCore/inspector/InspectorResourceUtilities.cpp
+@@ -29,6 +29,8 @@
+ #include "CachedCSSStyleSheet.h"
+ #include "CachedResourceLoader.h"
+ #include "CachedScript.h"
++#include "CertificateInfo.h"
++#include "CertificateSummary.h"
+ #include "DocumentInlines.h"
+ #include "DocumentLoader.h"
+ #include "DocumentPage.h"
+@@ -603,6 +605,41 @@ Ref<Inspector::Protocol::Network::ResourceTiming> buildObjectForTiming(const Net
+         .release();
+ }
+ 
++Ref<Inspector::Protocol::Security::Security> buildObjectForSecurity(const CertificateInfo& certificateInfo)
++{
++    auto securityPayload = Inspector::Protocol::Security::Security::create()
++        .release();
++
++    if (auto certificateSummaryInfo = certificateInfo.summary()) {
++        auto certificatePayload = Inspector::Protocol::Security::Certificate::create()
++            .release();
++
++        certificatePayload->setSubject(certificateSummaryInfo.value().subject);
++
++        if (auto validFrom = certificateSummaryInfo.value().validFrom)
++            certificatePayload->setValidFrom(validFrom.seconds());
++
++        if (auto validUntil = certificateSummaryInfo.value().validUntil)
++            certificatePayload->setValidUntil(validUntil.seconds());
++
++        auto dnsNamesPayload = JSON::ArrayOf<String>::create();
++        for (auto& dnsName : certificateSummaryInfo.value().dnsNames)
++            dnsNamesPayload->addItem(dnsName);
++        if (dnsNamesPayload->length())
++            certificatePayload->setDnsNames(WTF::move(dnsNamesPayload));
++
++        auto ipAddressesPayload = JSON::ArrayOf<String>::create();
++        for (auto& ipAddress : certificateSummaryInfo.value().ipAddresses)
++            ipAddressesPayload->addItem(ipAddress);
++        if (ipAddressesPayload->length())
++            certificatePayload->setIpAddresses(WTF::move(ipAddressesPayload));
++
++        securityPayload->setCertificate(WTF::move(certificatePayload));
++    }
++
++    return securityPayload;
++}
++
+ static Vector<InitiatorCallFrame> copyCallFrames(const ScriptCallStack& callStack)
+ {
+     Vector<InitiatorCallFrame> callFrames;
+diff --git a/Source/WebCore/inspector/InspectorResourceUtilities.h b/Source/WebCore/inspector/InspectorResourceUtilities.h
+index 2de57847a9d16..fb349b796c2fd 100644
+--- a/Source/WebCore/inspector/InspectorResourceUtilities.h
++++ b/Source/WebCore/inspector/InspectorResourceUtilities.h
+@@ -43,6 +43,7 @@
+ #include <wtf/text/WTFString.h>
+ 
+ namespace WebCore {
++class CertificateInfo;
+ class DocumentLoader;
+ class FragmentedSharedBuffer;
+ class HTTPHeaderMap;
+@@ -206,6 +207,8 @@ WEBCORE_EXPORT Ref<Inspector::Protocol::Network::Metrics> buildObjectForMetrics(
+ // remaining fields are milliseconds relative to fetchStart and need no conversion.
+ WEBCORE_EXPORT Ref<Inspector::Protocol::Network::ResourceTiming> buildObjectForTiming(const WebCore::NetworkLoadMetrics&, MonotonicTime loadStartTime, NOESCAPE const Function<double(MonotonicTime)>& monotonicToProtocolSeconds);
+ 
++WEBCORE_EXPORT Ref<Inspector::Protocol::Security::Security> buildObjectForSecurity(const WebCore::CertificateInfo&);
++
+ // Captures what caused the load being started right now. Must be called synchronously from the
+ // load-initiating instrumentation hook, since it reads the live JS stack to decide whether a script
+ // is responsible.
+diff --git a/Source/WebCore/inspector/agents/InspectorNetworkAgent.cpp b/Source/WebCore/inspector/agents/InspectorNetworkAgent.cpp
+index 9cd306abdcf51..114a463bb7ea8 100644
+--- a/Source/WebCore/inspector/agents/InspectorNetworkAgent.cpp
++++ b/Source/WebCore/inspector/agents/InspectorNetworkAgent.cpp
+@@ -38,7 +38,6 @@
+ #include "CachedResourceRequestInitiatorTypes.h"
+ #include "CachedScript.h"
+ #include "CertificateInfo.h"
+-#include "CertificateSummary.h"
+ #include "CookieJar.h"
+ #include "DocumentInlines.h"
+ #include "DocumentLoader.h"
+@@ -194,39 +193,8 @@ RefPtr<Inspector::Protocol::Network::Response> InspectorNetworkAgent::buildObjec
+         responseObject->setTiming(buildObjectForTiming(metrics ? *metrics : NetworkLoadMetrics::emptyMetrics(), *resourceLoader));
+     }
+ 
+-    if (auto& certificateInfo = response.certificateInfo()) {
+-        auto securityPayload = Inspector::Protocol::Security::Security::create()
+-            .release();
+-
+-        if (auto certificateSummaryInfo = certificateInfo.value().summary()) {
+-            auto certificatePayload = Inspector::Protocol::Security::Certificate::create()
+-                .release();
+-
+-            certificatePayload->setSubject(certificateSummaryInfo.value().subject);
+-
+-            if (auto validFrom = certificateSummaryInfo.value().validFrom)
+-                certificatePayload->setValidFrom(validFrom.seconds());
+-
+-            if (auto validUntil = certificateSummaryInfo.value().validUntil)
+-                certificatePayload->setValidUntil(validUntil.seconds());
+-
+-            auto dnsNamesPayload = JSON::ArrayOf<String>::create();
+-            for (auto& dnsName : certificateSummaryInfo.value().dnsNames)
+-                dnsNamesPayload->addItem(dnsName);
+-            if (dnsNamesPayload->length())
+-                certificatePayload->setDnsNames(WTF::move(dnsNamesPayload));
+-
+-            auto ipAddressesPayload = JSON::ArrayOf<String>::create();
+-            for (auto& ipAddress : certificateSummaryInfo.value().ipAddresses)
+-                ipAddressesPayload->addItem(ipAddress);
+-            if (ipAddressesPayload->length())
+-                certificatePayload->setIpAddresses(WTF::move(ipAddressesPayload));
+-
+-            securityPayload->setCertificate(WTF::move(certificatePayload));
+-        }
+-
+-        responseObject->setSecurity(WTF::move(securityPayload));
+-    }
++    if (auto& certificateInfo = response.certificateInfo())
++        responseObject->setSecurity(ResourceUtilities::buildObjectForSecurity(*certificateInfo));
+ 
+     return responseObject;
+ }
+diff --git a/Source/WebKit/UIProcess/Inspector/Agents/ProxyingNetworkAgent.cpp b/Source/WebKit/UIProcess/Inspector/Agents/ProxyingNetworkAgent.cpp
+index d90b71e0c5ba3..4451662d91634 100644
+--- a/Source/WebKit/UIProcess/Inspector/Agents/ProxyingNetworkAgent.cpp
++++ b/Source/WebKit/UIProcess/Inspector/Agents/ProxyingNetworkAgent.cpp
+@@ -144,6 +144,9 @@ static RefPtr<Protocol::Network::Response> buildObjectForResourceResponse(const
+         responseObject->setTiming(ResourceUtilities::buildObjectForTiming(metrics ? *metrics : NetworkLoadMetrics::emptyMetrics(), *resourceLoadStartTime, monotonicTimeToProtocolSeconds));
+     }
+ 
++    if (auto& certificateInfo = response.certificateInfo())
++        responseObject->setSecurity(ResourceUtilities::buildObjectForSecurity(*certificateInfo));
++
+     return responseObject;
+ }
+ 

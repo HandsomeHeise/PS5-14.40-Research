@@ -1,0 +1,134 @@
+From 5955a87e92059dd7205d0ce1b0b17257f4815838 Mon Sep 17 00:00:00 2001
+From: Ahmad Saleem <ahmad.saleem792+github@gmail.com>
+Date: Thu, 8 Oct 2026 23:59:16 -0700
+Subject: [PATCH] External scripts blocked by 'strict-dynamic' do not fire an
+ error event https://bugs.webkit.org/show_bug.cgi?id=326655 rdar://189386852
+
+Reviewed by Chris Dumez.
+
+This patch aligns WebKit with Gecko / Firefox and Blink / Chromium.
+
+When a CSP policy contains 'strict-dynamic', WebKit checks external scripts
+early via ContentSecurityPolicy::allowScriptForStrictDynamic(). If that check
+failed, requestClassicScript() and requestModuleScript() returned without
+firing an error event at the script element.
+
+Per "prepare the script element" [1], a script blocked by CSP is a network
+error, so el's result is null and "execute the script element" says:
+
+    "If el's result is null, then fire an event named error at el, and
+    return."
+
+This is also what WebKit already does when CSP blocks a script without
+'strict-dynamic', since the fetch is refused in the loader. For classic
+scripts, fall through to the existing queued error event; for module
+scripts, queue one on the DOM manipulation task source. Blocked inline
+scripts are unchanged, as the spec returns without firing an error event
+for those.
+
+[1] https://html.spec.whatwg.org/multipage/scripting.html#prepare-the-script-element
+
+Test: imported/w3c/web-platform-tests/content-security-policy/script-src/script-src-strict_dynamic_parser_inserted_error_event.html
+
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/script-src/script-src-strict_dynamic_parser_inserted_error_event-expected.txt: Added.
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/script-src/script-src-strict_dynamic_parser_inserted_error_event.html: Added.
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/script-src/script-src-strict_dynamic_parser_inserted_error_event.html.headers: Added.
+* Source/WebCore/dom/ScriptElement.cpp:
+(WebCore::ScriptElement::requestClassicScript):
+(WebCore::ScriptElement::requestModuleScript):
+
+Canonical link: https://commits.webkit.org/323191@main
+---
+ ...c_parser_inserted_error_event-expected.txt |  4 +++
+ ...t_dynamic_parser_inserted_error_event.html | 30 +++++++++++++++++++
+ ...c_parser_inserted_error_event.html.headers |  1 +
+ Source/WebCore/dom/ScriptElement.cpp          | 12 ++++----
+ 4 files changed, 42 insertions(+), 5 deletions(-)
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/content-security-policy/script-src/script-src-strict_dynamic_parser_inserted_error_event-expected.txt
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/content-security-policy/script-src/script-src-strict_dynamic_parser_inserted_error_event.html
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/content-security-policy/script-src/script-src-strict_dynamic_parser_inserted_error_event.html.headers
+
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/script-src/script-src-strict_dynamic_parser_inserted_error_event-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/script-src/script-src-strict_dynamic_parser_inserted_error_event-expected.txt
+new file mode 100644
+index 0000000000000..86585a20ab012
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/script-src/script-src-strict_dynamic_parser_inserted_error_event-expected.txt
+@@ -0,0 +1,4 @@
++
++PASS Parser-inserted classic script blocked by `strict-dynamic` fires an error event.
++PASS Parser-inserted module script blocked by `strict-dynamic` fires an error event.
++
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/script-src/script-src-strict_dynamic_parser_inserted_error_event.html b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/script-src/script-src-strict_dynamic_parser_inserted_error_event.html
+new file mode 100644
+index 0000000000000..4eecc95b3cc48
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/script-src/script-src-strict_dynamic_parser_inserted_error_event.html
+@@ -0,0 +1,30 @@
++<!DOCTYPE HTML>
++<html>
++<head>
++    <title>Parser-inserted external scripts blocked by `strict-dynamic` fire an error event.</title>
++    <script src='/resources/testharness.js' nonce='dummy'></script>
++    <script src='/resources/testharnessreport.js' nonce='dummy'></script>
++</head>
++<body>
++    <div id='log'></div>
++    <script nonce='dummy'>
++        for (const type of ['classic', 'module']) {
++            async_test(t => {
++                const id = 'documentWrite-' + type;
++                window.addEventListener('message', t.step_func(e => {
++                    if (e.data === id)
++                        assert_unreached('Blocked script should not execute.');
++                }));
++                window.addEventListener('error', t.step_func(e => {
++                    if (e.target.id !== id)
++                        return;
++                    assert_equals(e.type, 'error');
++                    t.done();
++                }), true);
++                const typeAttribute = type === 'module' ? ' type="module"' : '';
++                document.write('<scr' + 'ipt id="' + id + '"' + typeAttribute + ' src="simpleSourcedScript.js?' + id + '"></scr' + 'ipt>');
++            }, `Parser-inserted ${type} script blocked by \`strict-dynamic\` fires an error event.`);
++        }
++    </script>
++</body>
++</html>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/script-src/script-src-strict_dynamic_parser_inserted_error_event.html.headers b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/script-src/script-src-strict_dynamic_parser_inserted_error_event.html.headers
+new file mode 100644
+index 0000000000000..43a37ffeb28a6
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/script-src/script-src-strict_dynamic_parser_inserted_error_event.html.headers
+@@ -0,0 +1 @@
++Content-Security-Policy: script-src 'strict-dynamic' 'nonce-dummy'
+diff --git a/Source/WebCore/dom/ScriptElement.cpp b/Source/WebCore/dom/ScriptElement.cpp
+index 7ef28709ae170..e1ad44550d3dd 100644
+--- a/Source/WebCore/dom/ScriptElement.cpp
++++ b/Source/WebCore/dom/ScriptElement.cpp
+@@ -387,10 +387,8 @@ bool ScriptElement::requestClassicScript(const String& sourceURL)
+         auto scriptURL = document->encodingParseURL(sourceURL);
+         document->willLoadScriptElement(scriptURL);
+ 
+-        if (!protect(document->contentSecurityPolicy())->allowScriptForStrictDynamic(scriptURL, URL(), m_startPosition.m_line, element->nonce(), script->integrity(), String(), m_parserInserted))
+-            return false;
+-
+-        if (script->load(document, scriptURL)) {
++        if (protect(document->contentSecurityPolicy())->allowScriptForStrictDynamic(scriptURL, URL(), m_startPosition.m_line, element->nonce(), script->integrity(), String(), m_parserInserted)
++            && script->load(document, scriptURL)) {
+             m_loadableScript = WTF::move(script);
+             m_isExternalScript = true;
+         }
+@@ -450,8 +448,12 @@ bool ScriptElement::requestModuleScript(const String& sourceText, const TextPosi
+             scriptCharset(), element->localName(), element->isInUserAgentShadowTree());
+ 
+         auto effectiveParserInserted = effectiveParserInsertedForModule(document, moduleScriptRootURL);
+-        if (!protect(document->contentSecurityPolicy())->allowScriptForStrictDynamic(moduleScriptRootURL, URL(), m_startPosition.m_line, nonce, String(integrity), String(), effectiveParserInserted))
++        if (!protect(document->contentSecurityPolicy())->allowScriptForStrictDynamic(moduleScriptRootURL, URL(), m_startPosition.m_line, nonce, String(integrity), String(), effectiveParserInserted)) {
++            queueTaskKeepingObjectAlive(*this, TaskSource::DOMManipulation, [](auto& element) {
++                element.dispatchErrorEvent();
++            });
+             return false;
++        }
+ 
+         m_loadableScript = script.copyRef();
+         if (RefPtr frame = element->document().frame())

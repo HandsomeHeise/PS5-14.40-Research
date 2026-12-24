@@ -1,0 +1,256 @@
+From 39a4b3b397266e974081325d5e45bb454af22755 Mon Sep 17 00:00:00 2001
+From: Ahmad Saleem <ahmad.saleem792+github@gmail.com>
+Date: Wed, 11 Nov 2026 07:19:03 -0800
+Subject: [PATCH] Crash in DataTransfer::updateFileList() because the dragstart
+ DataTransfer stays writable after dispatch
+ https://bugs.webkit.org/show_bug.cgi?id=330861 rdar://192329623
+
+Reviewed by Ryosuke Niwa.
+
+EventHandler::handleDrag() dispatches dragstart with a separate
+read/write DataTransfer, then calls moveDragState() to move its state
+into dragState().dataTransfer. Only dragState().dataTransfer was then
+made invalid for security. The DataTransfer that script can see stayed
+in read/write mode for as long as script kept a reference to it.
+
+moveDragState() also moves m_fileList away from that object. If script
+used dataTransfer.items during dragstart and later, for example in a
+setTimeout, called items.add(file) and then items.remove(0), add()
+succeeded, didAddFileToItemList() returned early because m_fileList was
+null, and remove() called updateFileList(), which dereferenced the null
+m_fileList.
+
+Per the HTML spec, once a DND event has been dispatched the DataTransfer
+is no longer associated with the drag data store, so its item list is in
+disabled mode: add() must return null and remove() must throw an
+InvalidStateError.
+
+Fix this by making the dragstart DataTransfer invalid for security
+before moving its state. Also make updateFileList() return early when
+m_fileList is null, matching didAddFileToItemList().
+
+Tests: imported/w3c/web-platform-tests/html/editing/dnd/datastore/datatransferitemlist-dragstart-after-dispatch.html
+       imported/w3c/web-platform-tests/html/editing/dnd/datastore/datatransferitemlist-remove-file.html
+
+* LayoutTests/imported/w3c/web-platform-tests/html/editing/dnd/datastore/datatransferitemlist-dragstart-after-dispatch-expected.txt: Added.
+* LayoutTests/imported/w3c/web-platform-tests/html/editing/dnd/datastore/datatransferitemlist-dragstart-after-dispatch.html: Added.
+* LayoutTests/imported/w3c/web-platform-tests/html/editing/dnd/datastore/datatransferitemlist-remove-file-expected.txt: Added.
+* LayoutTests/imported/w3c/web-platform-tests/html/editing/dnd/datastore/datatransferitemlist-remove-file.html: Added.
+* LayoutTests/platform/ios/TestExpectations:
+* Source/WebCore/dom/DataTransfer.cpp:
+(WebCore::DataTransfer::updateFileList):
+* Source/WebCore/page/EventHandler.cpp:
+(WebCore::EventHandler::handleDrag):
+
+Canonical link: https://commits.webkit.org/326392@main
+---
+ ...list-dragstart-after-dispatch-expected.txt |  5 ++
+ ...sferitemlist-dragstart-after-dispatch.html | 82 +++++++++++++++++++
+ ...atransferitemlist-remove-file-expected.txt |  5 ++
+ .../datatransferitemlist-remove-file.html     | 44 ++++++++++
+ LayoutTests/platform/ios/TestExpectations     |  1 +
+ Source/WebCore/dom/DataTransfer.cpp           |  2 +
+ Source/WebCore/page/EventHandler.cpp          |  1 +
+ 7 files changed, 140 insertions(+)
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/html/editing/dnd/datastore/datatransferitemlist-dragstart-after-dispatch-expected.txt
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/html/editing/dnd/datastore/datatransferitemlist-dragstart-after-dispatch.html
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/html/editing/dnd/datastore/datatransferitemlist-remove-file-expected.txt
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/html/editing/dnd/datastore/datatransferitemlist-remove-file.html
+
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/editing/dnd/datastore/datatransferitemlist-dragstart-after-dispatch-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/editing/dnd/datastore/datatransferitemlist-dragstart-after-dispatch-expected.txt
+new file mode 100644
+index 0000000000000..f903dbf56e6ae
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/editing/dnd/datastore/datatransferitemlist-dragstart-after-dispatch-expected.txt
+@@ -0,0 +1,5 @@
++Drag me
++Drop here
++
++PASS add() and remove() on a dragstart DataTransfer after the event has been dispatched
++
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/editing/dnd/datastore/datatransferitemlist-dragstart-after-dispatch.html b/LayoutTests/imported/w3c/web-platform-tests/html/editing/dnd/datastore/datatransferitemlist-dragstart-after-dispatch.html
+new file mode 100644
+index 0000000000000..270a3212f787c
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/editing/dnd/datastore/datatransferitemlist-dragstart-after-dispatch.html
+@@ -0,0 +1,82 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<title>DataTransferItemList of a dragstart DataTransfer is not writable after dispatch</title>
++<link rel="help" href="https://html.spec.whatwg.org/multipage/dnd.html#dom-datatransferitemlist-add">
++<link rel="help" href="https://html.spec.whatwg.org/multipage/dnd.html#dom-datatransferitemlist-remove">
++<link rel="help" href="https://html.spec.whatwg.org/multipage/dnd.html#the-drag-data-store">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<script src="/resources/testdriver.js"></script>
++<script src="/resources/testdriver-actions.js"></script>
++<script src="/resources/testdriver-vendor.js"></script>
++<style>
++  #source { width: 80px; height: 80px; background: cornflowerblue; }
++  #target { width: 120px; height: 120px; background: lightgreen; }
++</style>
++
++<div id="source" draggable="true">Drag me</div>
++<div id="target">Drop here</div>
++
++<script>
++function centerOf(elem) {
++    const r = elem.getBoundingClientRect();
++    return { x: Math.round(r.left + r.width / 2),
++             y: Math.round(r.top + r.height / 2) };
++}
++
++promise_test(async t => {
++    const source = document.getElementById('source');
++    const target = document.getElementById('target');
++
++    let dragStartDataTransfer;
++    const result = {};
++
++    const afterDispatch = new Promise(resolve => {
++        source.addEventListener('dragstart', e => {
++            assert_equals(e.dataTransfer.items.length, 0);
++            dragStartDataTransfer = e.dataTransfer;
++            t.step_timeout(() => {
++                const items = dragStartDataTransfer.items;
++                try {
++                    result.added = items.add(new File(['a'], 'a.txt', { type: 'text/plain' }));
++                } catch (exception) {
++                    result.addException = exception;
++                }
++                try {
++                    items.remove(0);
++                } catch (exception) {
++                    result.removeException = exception;
++                }
++                resolve();
++            }, 0);
++        });
++    });
++
++    target.addEventListener('dragenter', e => e.preventDefault());
++    target.addEventListener('dragover', e => e.preventDefault());
++    target.addEventListener('drop', e => e.preventDefault());
++
++    const from = centerOf(source);
++    const to = centerOf(target);
++
++    await new test_driver.Actions()
++        .addPointer('mouse', 'mouse')
++        .pointerMove(from.x, from.y)
++        .pointerDown()
++        .pause(200)
++        .pointerMove(to.x, to.y)
++        .pause(50)
++        .pointerMove(to.x, to.y + 1)
++        .pause(50)
++        .pointerUp()
++        .send();
++
++    await afterDispatch;
++
++    assert_not_equals(dragStartDataTransfer, undefined, 'dragstart fired on the source');
++    assert_equals(result.addException, undefined, 'add() after dispatch should not throw');
++    assert_equals(result.added, null, 'add() after dispatch should return null');
++    assert_true(result.removeException instanceof DOMException, 'remove() after dispatch should throw');
++    assert_equals(result.removeException.name, 'InvalidStateError', 'remove() after dispatch should throw InvalidStateError');
++}, 'add() and remove() on a dragstart DataTransfer after the event has been dispatched');
++</script>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/editing/dnd/datastore/datatransferitemlist-remove-file-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/editing/dnd/datastore/datatransferitemlist-remove-file-expected.txt
+new file mode 100644
+index 0000000000000..8a03f5b8b2dee
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/editing/dnd/datastore/datatransferitemlist-remove-file-expected.txt
+@@ -0,0 +1,5 @@
++
++PASS remove()ing a File item before accessing files
++PASS clear()ing a File item before accessing files
++PASS remove()ing a File item after accessing files
++
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/editing/dnd/datastore/datatransferitemlist-remove-file.html b/LayoutTests/imported/w3c/web-platform-tests/html/editing/dnd/datastore/datatransferitemlist-remove-file.html
+new file mode 100644
+index 0000000000000..4ad398cb1d2ba
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/editing/dnd/datastore/datatransferitemlist-remove-file.html
+@@ -0,0 +1,44 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<title>DataTransferItemList remove() and clear() of a File item</title>
++<link rel="help" href="https://html.spec.whatwg.org/multipage/dnd.html#dom-datatransferitemlist-remove">
++<link rel="help" href="https://html.spec.whatwg.org/multipage/dnd.html#dom-datatransferitemlist-clear">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++
++<script>
++"use strict";
++
++test(() => {
++  const dt = new DataTransfer();
++  dt.items.add(new File(["a"], "a.txt", { type: "text/plain" }));
++  assert_equals(dt.items.length, 1);
++
++  dt.items.remove(0);
++  assert_equals(dt.items.length, 0);
++  assert_equals(dt.files.length, 0);
++}, "remove()ing a File item before accessing files");
++
++test(() => {
++  const dt = new DataTransfer();
++  dt.items.add(new File(["a"], "a.txt", { type: "text/plain" }));
++  assert_equals(dt.items.length, 1);
++
++  dt.items.clear();
++  assert_equals(dt.items.length, 0);
++  assert_equals(dt.files.length, 0);
++}, "clear()ing a File item before accessing files");
++
++test(() => {
++  const dt = new DataTransfer();
++  assert_equals(dt.files.length, 0);
++  dt.items.add(new File(["a"], "a.txt", { type: "text/plain" }));
++  dt.items.add(new File(["b"], "b.txt", { type: "text/plain" }));
++  assert_equals(dt.files.length, 2);
++
++  dt.items.remove(0);
++  assert_equals(dt.items.length, 1);
++  assert_equals(dt.files.length, 1);
++  assert_equals(dt.files[0].name, "b.txt");
++}, "remove()ing a File item after accessing files");
++</script>
+diff --git a/LayoutTests/platform/ios/TestExpectations b/LayoutTests/platform/ios/TestExpectations
+index 2e678f65f70b6..5b5a834f64a2a 100644
+--- a/LayoutTests/platform/ios/TestExpectations
++++ b/LayoutTests/platform/ios/TestExpectations
+@@ -7089,6 +7089,7 @@ imported/w3c/web-platform-tests/html/editing/focus/sequential-focus-navigation-a
+ # Drag-and-drop testdriver automation is not supported on iOS.
+ webkit.org/b/66547 imported/w3c/web-platform-tests/html/editing/dnd/events/dragenter-dragleave-related-target.html [ Skip ]
+ imported/w3c/web-platform-tests/html/editing/dnd/datastore/datatransferitemlist-clear-read-only.html [ Skip ]
++imported/w3c/web-platform-tests/html/editing/dnd/datastore/datatransferitemlist-dragstart-after-dispatch.html [ Skip ]
+ 
+ ######################################################
+ # Test failures from turning GPU Process on by default
+diff --git a/Source/WebCore/dom/DataTransfer.cpp b/Source/WebCore/dom/DataTransfer.cpp
+index 75c0543a4419c..c845441d448f8 100644
+--- a/Source/WebCore/dom/DataTransfer.cpp
++++ b/Source/WebCore/dom/DataTransfer.cpp
+@@ -351,6 +351,8 @@ void DataTransfer::setDataFromItemList(Document& document, const String& type, c
+ void DataTransfer::updateFileList(ScriptExecutionContext* context)
+ {
+     ASSERT(canWriteData());
++    if (!m_fileList)
++        return;
+ 
+     m_fileList->m_files = filesFromPasteboardAndItemList(context);
+ }
+diff --git a/Source/WebCore/page/EventHandler.cpp b/Source/WebCore/page/EventHandler.cpp
+index a3463d8aa668d..4b1b1b6d61fb5 100644
+--- a/Source/WebCore/page/EventHandler.cpp
++++ b/Source/WebCore/page/EventHandler.cpp
+@@ -5027,6 +5027,7 @@ bool EventHandler::handleDrag(const MouseEventWithHitTestResults& event, CheckDr
+         m_mouseDownMayStartDrag = dispatchDragStartEventOnSourceElement(dragStartDataTransfer);
+         if (downcast<StaticPasteboard>(dragStartDataTransfer->pasteboard()).hasNonDefaultData())
+             hasNonDefaultPasteboardData = HasNonDefaultPasteboardData::Yes;
++        dragStartDataTransfer->makeInvalidForSecurity();
+         protect(dragState().dataTransfer)->moveDragState(WTF::move(dragStartDataTransfer));
+ 
+         if (RefPtr draggedElement = this->draggedElement(); draggedElement && dragState().type == DragSourceAction::DHTML && !dragState().dataTransfer->hasDragImage()) {

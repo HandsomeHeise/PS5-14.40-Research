@@ -1,0 +1,796 @@
+From 06fac9b933a10bc5f7164cf34b1a965b11d2a38b Mon Sep 17 00:00:00 2001
+From: Anne van Kesteren <annevk@annevk.nl>
+Date: Wed, 18 Nov 2026 23:04:05 -0800
+Subject: [PATCH] Encode strings as UTF-8 at their exact size
+ https://bugs.webkit.org/show_bug.cgi?id=332159 rdar://193108808
+
+Reviewed by Geoffrey Garen.
+
+TextCodecUTF8::encodeUTF8(), which XMLHttpRequest, fetch, and Blob use for
+string bodies, allocated for the worst case: two bytes per Latin-1 character
+and three per UTF-16 code unit. A Vector holds at most 2^31 - 1 bytes, so the
+web process crashed once that worst case exceeded the limit, even when the
+actual UTF-8 would have fit. Sizing the UTF-8 exactly makes room for those
+strings. Strings whose UTF-8 does not fit in a Vector still crash.
+
+Replace encodeUTF8() with String::utf8Bytes() and StringView::utf8Bytes().
+These size their result exactly and convert with simdutf, which is also
+faster. They share their UTF-16 conversion with String::utf8(). Its common
+path is unchanged, but with unpaired surrogates it no longer allocates three
+bytes per code unit.
+
+In a standalone microbenchmark of the old and new code paths on an Apple M3
+Ultra, utf8Bytes() is 1.6 to 27 times as fast as encodeUTF8() for strings of
+32 or more code units and about as fast for shorter ones. Strings with
+unpaired surrogates, which callers had to replace before encodeUTF8() to get
+correct output, show the same pattern: about as fast for 8 code units and 1.5
+to 6.4 times as fast for 32 or more. String::utf8() is unchanged for
+well-formed strings and 1.25 to 5.4 times as fast with unpaired surrogates.
+
+encodeUTF8() also wrote an unpaired surrogate as its ill-formed three-byte
+sequence rather than as U+FFFD. Callers that web content reaches already
+replaced them, but page serialization and Web Inspector did not. With this,
+XMLHttpRequest no longer has to replace them before encoding a document.
+
+The new convertUTF16ToUTF8ReplacingUnpairedSurrogates() keeps the
+ASSERT_WITH_SECURITY_IMPLICATION of utf8ForCharactersIntoBuffer(), which it
+replaces, despite the style checker: a release assertion would cost another
+pass over the string.
+
+StrictConversionReplacingUnpairedSurrogatesWithFFFD did the same as
+LenientConversion, so remove it, and make ConversionMode an enum class.
+
+Tests: Tools/TestWebKitAPI/Tests/WTF/WTFString.cpp
+       Tools/TestWebKitAPI/Tests/WebCore/TextCodec.cpp
+
+Canonical link: https://commits.webkit.org/327272@main
+---
+ .../wasm/WasmModuleInformation.cpp            |  2 +-
+ Source/WTF/wtf/URLParser.cpp                  |  4 +-
+ Source/WTF/wtf/text/ConversionMode.h          |  9 +--
+ Source/WTF/wtf/text/StringImpl.cpp            | 35 ++++-------
+ Source/WTF/wtf/text/StringImpl.h              | 59 +++++++++++--------
+ Source/WTF/wtf/text/StringView.cpp            | 17 ++++++
+ Source/WTF/wtf/text/StringView.h              | 12 +++-
+ Source/WTF/wtf/text/WTFString.cpp             |  5 --
+ Source/WTF/wtf/text/WTFString.h               |  8 +--
+ Source/WebCore/Modules/fetch/FetchBody.cpp    | 15 +++--
+ .../WebCore/Modules/websockets/WebSocket.cpp  |  4 +-
+ .../PAL/pal/text/TextCodecReplacement.cpp     |  2 +-
+ .../PAL/pal/text/TextCodecReplacement.h       |  2 +-
+ Source/WebCore/PAL/pal/text/TextCodecUTF8.cpp | 18 +-----
+ Source/WebCore/PAL/pal/text/TextCodecUTF8.h   |  1 -
+ Source/WebCore/crypto/SubtleCrypto.cpp        |  2 +-
+ Source/WebCore/fileapi/BlobBuilder.cpp        |  3 +-
+ .../WebCore/html/MediaFragmentURIParser.cpp   |  4 +-
+ .../page/csp/ContentSecurityPolicy.cpp        |  2 +-
+ .../MediaPlayerPrivateAVFoundationObjC.mm     |  3 +-
+ Source/WebCore/xml/XMLHttpRequest.cpp         |  6 +-
+ Source/WebKit/UIProcess/StdlibExtras.swift    |  2 +-
+ Tools/TestWebKitAPI/Tests/WTF/WTFString.cpp   | 49 ++++++++++-----
+ .../TestWebKitAPI/Tests/WebCore/TextCodec.cpp | 33 +++++++++++
+ 24 files changed, 169 insertions(+), 128 deletions(-)
+
+diff --git a/Source/JavaScriptCore/wasm/WasmModuleInformation.cpp b/Source/JavaScriptCore/wasm/WasmModuleInformation.cpp
+index 608d0a09ac153..52419f48fe79e 100644
+--- a/Source/JavaScriptCore/wasm/WasmModuleInformation.cpp
++++ b/Source/JavaScriptCore/wasm/WasmModuleInformation.cpp
+@@ -151,7 +151,7 @@ void ModuleInformation::setNameSection(Ref<NameSection>&& section)
+ 
+ static std::optional<Name> encodeAsImportName(const String& string)
+ {
+-    auto utf8 = string.tryGetUTF8(StrictConversion);
++    auto utf8 = string.tryGetUTF8(ConversionMode::Strict);
+     if (!utf8)
+         return std::nullopt;
+     return Name(byteCast<char8_t>(utf8->span()));
+diff --git a/Source/WTF/wtf/URLParser.cpp b/Source/WTF/wtf/URLParser.cpp
+index a5d6322885dc9..24a8ba93845ab 100644
+--- a/Source/WTF/wtf/URLParser.cpp
++++ b/Source/WTF/wtf/URLParser.cpp
+@@ -2938,7 +2938,7 @@ std::optional<String> URLParser::formURLDecode(StringView input)
+     if (input.containsOnlyASCII() && input.find('%') == notFound)
+         return input.toString();
+ 
+-    auto utf8 = input.utf8(StrictConversion);
++    auto utf8 = input.utf8(ConversionMode::Strict);
+     if (utf8.isNull())
+         return std::nullopt;
+     auto percentDecoded = percentDecode(byteCast<Latin1Character>(utf8.span()));
+@@ -2974,7 +2974,7 @@ std::optional<KeyValuePair<String, String>> URLParser::parseQueryNameAndValue(St
+ 
+ static void serializeURLEncodedForm(const String& input, Vector<Latin1Character>& output)
+ {
+-    auto utf8 = input.utf8(StrictConversion);
++    auto utf8 = input.utf8(ConversionMode::Strict);
+     for (char byte : utf8.span()) {
+         if (byte == 0x20)
+             output.append(0x2B);
+diff --git a/Source/WTF/wtf/text/ConversionMode.h b/Source/WTF/wtf/text/ConversionMode.h
+index 77d51c2547938..4a037a77eb92b 100644
+--- a/Source/WTF/wtf/text/ConversionMode.h
++++ b/Source/WTF/wtf/text/ConversionMode.h
+@@ -27,15 +27,8 @@
+ 
+ namespace WTF {
+ 
+-typedef enum {
+-    LenientConversion,
+-    StrictConversion,
+-    StrictConversionReplacingUnpairedSurrogatesWithFFFD,
+-} ConversionMode;
++enum class ConversionMode : bool { Lenient, Strict };
+ 
+ } // namespace WTF
+ 
+ using WTF::ConversionMode;
+-using WTF::LenientConversion;
+-using WTF::StrictConversion;
+-using WTF::StrictConversionReplacingUnpairedSurrogatesWithFFFD;
+diff --git a/Source/WTF/wtf/text/StringImpl.cpp b/Source/WTF/wtf/text/StringImpl.cpp
+index a082787248c7b..aca317aa63994 100644
+--- a/Source/WTF/wtf/text/StringImpl.cpp
++++ b/Source/WTF/wtf/text/StringImpl.cpp
+@@ -1637,34 +1637,14 @@ std::expected<UTF8CString, UTF8ConversionError> StringImpl::utf8ForCharacters(st
+     }, characters, mode);
+ }
+ 
+-std::expected<size_t, UTF8ConversionError> StringImpl::utf8ForCharactersIntoBuffer(std::span<const char16_t> span, ConversionMode mode, Vector<char8_t, 1024>& bufferVector)
++size_t StringImpl::utf8LengthFromUTF16(std::span<const char16_t> characters)
+ {
+-    ASSERT_WITH_SECURITY_IMPLICATION(bufferVector.size() == span.size() * 3);
+-
+-    auto conversionResult = simdutf::convert_utf16le_to_utf8_with_errors(span, bufferVector.mutableSpan());
+-
+-    if (conversionResult.error == simdutf::error_code::SUCCESS)
+-        return conversionResult.count;
+-
+-    ConversionResult<char8_t> result;
+-    switch (mode) {
+-    case StrictConversion:
+-        result = Unicode::convert(span, bufferVector.mutableSpan());
+-        break;
+-    // FIXME: Lenient is exactly the same as "replacing unpaired surrogates with FFFD"; we don't need both.
+-    case StrictConversionReplacingUnpairedSurrogatesWithFFFD:
+-    case LenientConversion:
+-        result = Unicode::convertReplacingInvalidSequences(span, bufferVector.mutableSpan());
+-        break;
+-    }
+-    if (result.code == ConversionResultCode::SourceInvalid)
+-        return makeUnexpected(UTF8ConversionError::Invalid);
+-    return result.buffer.size();
++    return simdutf::utf8_length_from_utf16le(characters);
+ }
+ 
+-size_t StringImpl::utf8LengthFromUTF16(std::span<const char16_t> characters)
++size_t StringImpl::utf8LengthFromUTF16ReplacingUnpairedSurrogates(std::span<const char16_t> characters)
+ {
+-    return simdutf::utf8_length_from_utf16le(characters);
++    return simdutf::utf8_length_from_utf16le_with_replacement(characters).count;
+ }
+ 
+ size_t StringImpl::tryConvertUTF16ToUTF8(std::span<const char16_t> source, std::span<char8_t> destination)
+@@ -1675,6 +1655,13 @@ size_t StringImpl::tryConvertUTF16ToUTF8(std::span<const char16_t> source, std::
+     return notFound;
+ }
+ 
++void StringImpl::convertUTF16ToUTF8ReplacingUnpairedSurrogates(std::span<const char16_t> source, std::span<char8_t> destination)
++{
++    ASSERT_WITH_SECURITY_IMPLICATION(destination.size() == utf8LengthFromUTF16ReplacingUnpairedSurrogates(source));
++    auto written = simdutf::convert_utf16le_to_utf8_with_replacement(source, destination);
++    ASSERT_UNUSED(written, written == destination.size());
++}
++
+ std::expected<UTF8CString, UTF8ConversionError> StringImpl::tryGetUTF8(ConversionMode mode) const
+ {
+     if (is8Bit())
+diff --git a/Source/WTF/wtf/text/StringImpl.h b/Source/WTF/wtf/text/StringImpl.h
+index f9e603d2e2ea3..12d933b8bba7f 100644
+--- a/Source/WTF/wtf/text/StringImpl.h
++++ b/Source/WTF/wtf/text/StringImpl.h
+@@ -339,20 +339,23 @@ class StringImpl : private StringImplShape, public NoVirtualDestructorBase {
+     static WTF_EXPORT_PRIVATE ASCIICString asciiForCharacters(std::span<const char16_t> characters);
+ 
+     static WTF_EXPORT_PRIVATE std::expected<UTF8CString, UTF8ConversionError> utf8ForCharacters(std::span<const Latin1Character> characters);
+-    static WTF_EXPORT_PRIVATE std::expected<UTF8CString, UTF8ConversionError> utf8ForCharacters(std::span<const char16_t> characters, ConversionMode = LenientConversion);
+-    static WTF_EXPORT_PRIVATE std::expected<size_t, UTF8ConversionError> utf8ForCharactersIntoBuffer(std::span<const char16_t> characters, ConversionMode, Vector<char8_t, 1024>&);
++    static WTF_EXPORT_PRIVATE std::expected<UTF8CString, UTF8ConversionError> utf8ForCharacters(std::span<const char16_t> characters, ConversionMode = ConversionMode::Lenient);
+     static WTF_EXPORT_PRIVATE size_t utf8LengthFromUTF16(std::span<const char16_t> characters);
++    static WTF_EXPORT_PRIVATE size_t utf8LengthFromUTF16ReplacingUnpairedSurrogates(std::span<const char16_t> characters);
+     static WTF_EXPORT_PRIVATE size_t tryConvertUTF16ToUTF8(std::span<const char16_t> source, std::span<char8_t> destination);
++    static WTF_EXPORT_PRIVATE void convertUTF16ToUTF8ReplacingUnpairedSurrogates(std::span<const char16_t> source, std::span<char8_t> destination);
++    template<typename CharacterType, size_t inlineCapacity>
++    static std::expected<void, UTF8ConversionError> convertToUTF8(std::span<const char16_t>, Vector<CharacterType, inlineCapacity>&, ConversionMode);
+ 
+     template<typename Func>
+     static std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8ForCharacters(NOESCAPE const Func&, std::span<const Latin1Character> characters);
+     template<typename Func>
+-    static std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8ForCharacters(NOESCAPE const Func&, std::span<const char16_t> characters, ConversionMode = LenientConversion);
++    static std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8ForCharacters(NOESCAPE const Func&, std::span<const char16_t> characters, ConversionMode = ConversionMode::Lenient);
+ 
+     template<typename Func>
+-    std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8(NOESCAPE const Func&, ConversionMode = LenientConversion) const;
+-    WTF_EXPORT_PRIVATE std::expected<UTF8CString, UTF8ConversionError> tryGetUTF8(ConversionMode = LenientConversion) const;
+-    WTF_EXPORT_PRIVATE UTF8CString utf8(ConversionMode = LenientConversion) const;
++    std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8(NOESCAPE const Func&, ConversionMode = ConversionMode::Lenient) const;
++    WTF_EXPORT_PRIVATE std::expected<UTF8CString, UTF8ConversionError> tryGetUTF8(ConversionMode = ConversionMode::Lenient) const;
++    WTF_EXPORT_PRIVATE UTF8CString utf8(ConversionMode = ConversionMode::Lenient) const;
+ 
+ private:
+     // The high bits of 'hash' are always empty, but we prefer to store our flags
+@@ -1519,30 +1522,40 @@ inline std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8C
+ #endif
+ }
+ 
+-template<typename Func>
+-inline std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> StringImpl::tryGetUTF8ForCharacters(NOESCAPE const Func& function, std::span<const char16_t> characters, ConversionMode mode)
++template<typename CharacterType, size_t inlineCapacity>
++inline std::expected<void, UTF8ConversionError> StringImpl::convertToUTF8(std::span<const char16_t> characters, Vector<CharacterType, inlineCapacity>& buffer, ConversionMode mode)
+ {
+-    if (characters.empty())
+-        return function(nonNullEmptyUTF8Span());
+-
++    // Exact unless there are unpaired surrogates, which make the conversion fail.
+     size_t utf8Length = utf8LengthFromUTF16(characters);
+-    if (!isValidCapacityForVector<char8_t>(utf8Length)) [[unlikely]]
++    if (!isValidCapacityForVector<CharacterType>(utf8Length)) [[unlikely]]
+         return makeUnexpected(UTF8ConversionError::OutOfMemory);
+ 
+-    Vector<char8_t, 1024> bufferVector(utf8Length);
+-    size_t simdConvertedSize = tryConvertUTF16ToUTF8(characters, bufferVector.mutableSpan());
+-    if (simdConvertedSize != notFound)
+-        return function(bufferVector.span().first(simdConvertedSize));
++    buffer.resizeToFit(utf8Length);
++    if (tryConvertUTF16ToUTF8(characters, byteCast<char8_t>(buffer.mutableSpan())) != notFound)
++        return { };
++
++    if (mode == ConversionMode::Strict)
++        return makeUnexpected(UTF8ConversionError::Invalid);
+ 
+-    if (productOverflows<size_t>(characters.size(), 3) || !isValidCapacityForVector<char8_t>(characters.size() * 3)) [[unlikely]]
++    utf8Length = utf8LengthFromUTF16ReplacingUnpairedSurrogates(characters);
++    if (!isValidCapacityForVector<CharacterType>(utf8Length)) [[unlikely]]
+         return makeUnexpected(UTF8ConversionError::OutOfMemory);
+ 
+-    size_t bufferSize = characters.size() * 3;
+-    bufferVector.resize(bufferSize);
+-    auto convertedSize = utf8ForCharactersIntoBuffer(characters, mode, bufferVector);
+-    if (!convertedSize)
+-        return makeUnexpected(convertedSize.error());
+-    return function(bufferVector.span().first(*convertedSize));
++    buffer.resizeToFit(utf8Length);
++    convertUTF16ToUTF8ReplacingUnpairedSurrogates(characters, byteCast<char8_t>(buffer.mutableSpan()));
++    return { };
++}
++
++template<typename Func>
++inline std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> StringImpl::tryGetUTF8ForCharacters(NOESCAPE const Func& function, std::span<const char16_t> characters, ConversionMode mode)
++{
++    if (characters.empty())
++        return function(nonNullEmptyUTF8Span());
++
++    Vector<char8_t, 1024> bufferVector;
++    if (auto result = convertToUTF8(characters, bufferVector, mode); !result)
++        return makeUnexpected(result.error());
++    return function(bufferVector.span());
+ }
+ 
+ } // namespace WTF
+diff --git a/Source/WTF/wtf/text/StringView.cpp b/Source/WTF/wtf/text/StringView.cpp
+index f773db35bd0d8..296d22062cf12 100644
+--- a/Source/WTF/wtf/text/StringView.cpp
++++ b/Source/WTF/wtf/text/StringView.cpp
+@@ -30,8 +30,10 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ #include <unicode/ubrk.h>
+ #include <unicode/unorm2.h>
+ #include <wtf/ASCIICType.h>
++#include <wtf/Borrow.h>
+ #include <wtf/HashMap.h>
+ #include <wtf/Lock.h>
++#include <wtf/SIMDUTF.h>
+ #include <wtf/StdLibExtras.h>
+ #include <wtf/ZippedRange.h>
+ #include <wtf/text/AdaptiveStringSearcher.h>
+@@ -129,6 +131,21 @@ UTF8CString StringView::utf8(ConversionMode mode) const
+     return expectedString.value();
+ }
+ 
++Vector<uint8_t> StringView::utf8Bytes() const
++{
++    if (is8Bit()) {
++        auto characters = byteCast<uint8_t>(span8());
++        Vector<uint8_t> bytes(simdutf::utf8_length_from_latin1(characters));
++        auto bytesWritten = simdutf::convert_latin1_to_utf8(characters, borrow(bytes)->mutableSpan());
++        ASSERT_UNUSED(bytesWritten, bytesWritten == bytes.size());
++        return bytes;
++    }
++    Vector<uint8_t> bytes;
++    auto result = StringImpl::convertToUTF8(span16(), bytes, ConversionMode::Lenient);
++    RELEASE_ASSERT(result);
++    return bytes;
++}
++
+ size_t StringView::find(StringView matchString, unsigned start) const
+ {
+     return findCommon(*this, matchString, start);
+diff --git a/Source/WTF/wtf/text/StringView.h b/Source/WTF/wtf/text/StringView.h
+index ff5010a0d60f6..d34de1ee6c126 100644
+--- a/Source/WTF/wtf/text/StringView.h
++++ b/Source/WTF/wtf/text/StringView.h
+@@ -130,11 +130,12 @@ class StringView final {
+ 
+     WTF_EXPORT_PRIVATE ASCIICString ascii() const;
+ 
+-    WTF_EXPORT_PRIVATE std::expected<UTF8CString, UTF8ConversionError> tryGetUTF8(ConversionMode = LenientConversion) const;
+-    WTF_EXPORT_PRIVATE UTF8CString utf8(ConversionMode = LenientConversion) const;
++    WTF_EXPORT_PRIVATE std::expected<UTF8CString, UTF8ConversionError> tryGetUTF8(ConversionMode = ConversionMode::Lenient) const;
++    WTF_EXPORT_PRIVATE UTF8CString utf8(ConversionMode = ConversionMode::Lenient) const;
++    WTF_EXPORT_PRIVATE Vector<uint8_t> utf8Bytes() const;
+ 
+     template<typename Func>
+-    std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8(NOESCAPE const Func&, ConversionMode = LenientConversion) const;
++    std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8(NOESCAPE const Func&, ConversionMode = ConversionMode::Lenient) const;
+ 
+     template<size_t N>
+     class UpconvertedCharactersWithSize;
+@@ -1437,6 +1438,11 @@ NODELETE inline bool endsWithIgnoringASCIICase(StringView reference, StringView
+     return equalIgnoringASCIICaseWithLength(reference.span16().subspan(startOffset), suffix.span16(), suffix.length());
+ }
+ 
++inline Vector<uint8_t> String::utf8Bytes() const
++{
++    return StringView { *this }.utf8Bytes();
++}
++
+ inline size_t String::find(StringView string) const
+ {
+     return m_impl ? m_impl->find(string) : notFound;
+diff --git a/Source/WTF/wtf/text/WTFString.cpp b/Source/WTF/wtf/text/WTFString.cpp
+index e5d869557f8cc..506c60a156639 100644
+--- a/Source/WTF/wtf/text/WTFString.cpp
++++ b/Source/WTF/wtf/text/WTFString.cpp
+@@ -419,11 +419,6 @@ std::expected<UTF8CString, UTF8ConversionError> String::tryGetUTF8(ConversionMod
+     SUPPRESS_UNCOUNTED_ARG return m_impl ? m_impl->tryGetUTF8(mode) : UTF8CString { u8""_span };
+ }
+ 
+-std::expected<UTF8CString, UTF8ConversionError> String::tryGetUTF8() const
+-{
+-    return tryGetUTF8(LenientConversion);
+-}
+-
+ UTF8CString String::utf8(ConversionMode mode) const
+ {
+     auto expectedString = tryGetUTF8(mode);
+diff --git a/Source/WTF/wtf/text/WTFString.h b/Source/WTF/wtf/text/WTFString.h
+index fe536bd9300b3..526de8055c02b 100644
+--- a/Source/WTF/wtf/text/WTFString.h
++++ b/Source/WTF/wtf/text/WTFString.h
+@@ -129,12 +129,12 @@ class String final {
+     WTF_EXPORT_PRIVATE ASCIICString ascii() const;
+     WTF_EXPORT_PRIVATE Latin1CString latin1() const;
+ 
+-    WTF_EXPORT_PRIVATE UTF8CString utf8(ConversionMode = LenientConversion) const;
++    WTF_EXPORT_PRIVATE UTF8CString utf8(ConversionMode = ConversionMode::Lenient) const;
++    Vector<uint8_t> utf8Bytes() const;
+ 
+     template<typename Func>
+-    std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8(NOESCAPE const Func&, ConversionMode = LenientConversion) const;
+-    WTF_EXPORT_PRIVATE std::expected<UTF8CString, UTF8ConversionError> tryGetUTF8(ConversionMode) const;
+-    WTF_EXPORT_PRIVATE std::expected<UTF8CString, UTF8ConversionError> tryGetUTF8() const;
++    std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8(NOESCAPE const Func&, ConversionMode = ConversionMode::Lenient) const;
++    WTF_EXPORT_PRIVATE std::expected<UTF8CString, UTF8ConversionError> tryGetUTF8(ConversionMode = ConversionMode::Lenient) const;
+ 
+     char16_t codeUnitAt(unsigned index) const;
+     char16_t operator[](unsigned index) const { return codeUnitAt(index); }
+diff --git a/Source/WebCore/Modules/fetch/FetchBody.cpp b/Source/WebCore/Modules/fetch/FetchBody.cpp
+index e86412291f3f2..dbff9b96f2997 100644
+--- a/Source/WebCore/Modules/fetch/FetchBody.cpp
++++ b/Source/WebCore/Modules/fetch/FetchBody.cpp
+@@ -49,7 +49,6 @@
+ #include "TransformStream.h"
+ #include "WritableStream.h"
+ #include <JavaScriptCore/ArrayBufferView.h>
+-#include <pal/text/TextCodecUTF8.h>
+ #include <wtf/Borrow.h>
+ #include <wtf/text/MakeString.h>
+ 
+@@ -204,10 +203,10 @@ void FetchBody::consumeAsStream(FetchBodyOwner& owner, FetchBodySource& source)
+     else if (isArrayBufferView())
+         closeStream = source.enqueue(ArrayBuffer::tryCreate(protect(arrayBufferViewBody())->span()));
+     else if (isText()) {
+-        auto data = PAL::TextCodecUTF8::encodeUTF8(textBody());
++        auto data = textBody().utf8Bytes();
+         closeStream = source.enqueue(ArrayBuffer::tryCreate(borrow(data)->span()));
+     } else if (isURLSearchParams()) {
+-        auto data = PAL::TextCodecUTF8::encodeUTF8(protect(urlSearchParamsBody())->toString());
++        auto data = protect(urlSearchParamsBody())->toString().utf8Bytes();
+         closeStream = source.enqueue(ArrayBuffer::tryCreate(borrow(data)->span()));
+     } else if (isBlob())
+         owner.loadBlob(protect(blobBody()).get(), nullptr);
+@@ -236,7 +235,7 @@ void FetchBody::consumeArrayBufferView(FetchBodyOwner& owner, Ref<DeferredPromis
+ 
+ void FetchBody::consumeText(FetchBodyOwner& owner, Ref<DeferredPromise>&& promise, const String& text)
+ {
+-    auto data = PAL::TextCodecUTF8::encodeUTF8(text);
++    auto data = text.utf8Bytes();
+     protect(consumer())->resolveWithData(WTF::move(promise), owner.contentType(), borrow(data)->span());
+     m_data = nullptr;
+ }
+@@ -269,9 +268,9 @@ void FetchBody::loadingSucceeded(const String& contentType)
+ RefPtr<FormData> FetchBody::bodyAsFormData() const
+ {
+     if (isText())
+-        return FormData::create(PAL::TextCodecUTF8::encodeUTF8(textBody()));
++        return FormData::create(textBody().utf8Bytes());
+     if (isURLSearchParams())
+-        return FormData::create(PAL::TextCodecUTF8::encodeUTF8(protect(urlSearchParamsBody())->toString()));
++        return FormData::create(protect(urlSearchParamsBody())->toString().utf8Bytes());
+     if (isBlob()) {
+         auto body = FormData::create();
+         body->appendBlob(blobBody().url());
+@@ -386,9 +385,9 @@ FetchBody::TakenData FetchBody::take()
+         return formDataBody();
+ 
+     if (isText())
+-        return SharedBuffer::create(PAL::TextCodecUTF8::encodeUTF8(textBody()));
++        return SharedBuffer::create(textBody().utf8Bytes());
+     if (isURLSearchParams())
+-        return SharedBuffer::create(PAL::TextCodecUTF8::encodeUTF8(protect(urlSearchParamsBody())->toString()));
++        return SharedBuffer::create(protect(urlSearchParamsBody())->toString().utf8Bytes());
+ 
+     if (isArrayBuffer())
+         return SharedBuffer::create(protect(arrayBufferBody())->span());
+diff --git a/Source/WebCore/Modules/websockets/WebSocket.cpp b/Source/WebCore/Modules/websockets/WebSocket.cpp
+index d8843275b467f..e51911b9c2ef3 100644
+--- a/Source/WebCore/Modules/websockets/WebSocket.cpp
++++ b/Source/WebCore/Modules/websockets/WebSocket.cpp
+@@ -371,7 +371,7 @@ ExceptionOr<void> WebSocket::send(const String& message)
+     LOG_WITH_STREAM(Network, stream << "WebSocket "_s << this << " send() Sending String '"_s << message << "'"_s);
+     if (m_state == CONNECTING)
+         return Exception { ExceptionCode::InvalidStateError };
+-    auto utf8 = message.utf8(StrictConversionReplacingUnpairedSurrogatesWithFFFD);
++    auto utf8 = message.utf8();
+     // No exception is raised if the connection was once established but has subsequently been closed.
+     if (m_state == CLOSING || m_state == CLOSED) {
+         size_t payloadSize = utf8.length();
+@@ -451,7 +451,7 @@ ExceptionOr<void> WebSocket::close(std::optional<unsigned short> optionalCode, c
+         LOG_WITH_STREAM(Network, stream << "WebSocket "_s << this << " close() code="_s << code << " reason='"_s << reason << "'"_s);
+         if (!(code == ThreadableWebSocketChannel::CloseEventCodeNormalClosure || (ThreadableWebSocketChannel::CloseEventCodeMinimumUserDefined <= code && code <= ThreadableWebSocketChannel::CloseEventCodeMaximumUserDefined)))
+             return Exception { ExceptionCode::InvalidAccessError };
+-        auto utf8 = reason.utf8(StrictConversionReplacingUnpairedSurrogatesWithFFFD);
++        auto utf8 = reason.utf8();
+         if (utf8.length() > maxReasonSizeInBytes) {
+             protect(scriptExecutionContext())->addConsoleMessage(MessageSource::JS, MessageLevel::Error, "WebSocket close message is too long."_s);
+             return Exception { ExceptionCode::SyntaxError };
+diff --git a/Source/WebCore/PAL/pal/text/TextCodecReplacement.cpp b/Source/WebCore/PAL/pal/text/TextCodecReplacement.cpp
+index 92cc6fff90dce..7954c2a9f4750 100644
+--- a/Source/WebCore/PAL/pal/text/TextCodecReplacement.cpp
++++ b/Source/WebCore/PAL/pal/text/TextCodecReplacement.cpp
+@@ -64,7 +64,7 @@ String TextCodecReplacement::decode(std::span<const uint8_t>, bool, bool, bool&
+ 
+ Vector<uint8_t> TextCodecReplacement::encode(StringView string, UnencodableHandling) const
+ {
+-    return TextCodecUTF8::encodeUTF8(string);
++    return string.utf8Bytes();
+ }
+ 
+ } // namespace PAL
+diff --git a/Source/WebCore/PAL/pal/text/TextCodecReplacement.h b/Source/WebCore/PAL/pal/text/TextCodecReplacement.h
+index ca03e467317bf..5b915f39f76d4 100644
+--- a/Source/WebCore/PAL/pal/text/TextCodecReplacement.h
++++ b/Source/WebCore/PAL/pal/text/TextCodecReplacement.h
+@@ -25,7 +25,7 @@
+ 
+ #pragma once
+ 
+-#include "TextCodecUTF8.h"
++#include "TextCodec.h"
+ #include <wtf/TZoneMalloc.h>
+ 
+ namespace PAL {
+diff --git a/Source/WebCore/PAL/pal/text/TextCodecUTF8.cpp b/Source/WebCore/PAL/pal/text/TextCodecUTF8.cpp
+index ebb2ec450b3da..1d94bf2532b0a 100644
+--- a/Source/WebCore/PAL/pal/text/TextCodecUTF8.cpp
++++ b/Source/WebCore/PAL/pal/text/TextCodecUTF8.cpp
+@@ -478,25 +478,9 @@ String TextCodecUTF8::decode(std::span<const uint8_t> bytes, bool flush, bool st
+     return String::adopt(WTF::move(buffer16));
+ }
+ 
+-Vector<uint8_t> TextCodecUTF8::encodeUTF8(StringView string)
+-{
+-    // The buffer size is string.length() * maxBytesPerUnit, where maxBytesPerUnit is the
+-    // worst-case UTF-8 bytes per input code unit.
+-    // - 8-bit (Latin1) strings: max 2 UTF-8 bytes per character (for 0x80-0xFF).
+-    // - 16-bit strings: max 3 UTF-8 bytes per code unit (BMP characters use 1 code unit
+-    //   and up to 3 bytes; non-BMP use 2 code units and 4 bytes, i.e. only 2 per unit).
+-    size_t maxBytesPerUnit = string.is8Bit() ? 2 : 3;
+-    Vector<uint8_t> bytes(WTF::checkedProduct<size_t>(string.length(), maxBytesPerUnit));
+-    size_t bytesWritten = 0;
+-    for (auto character : string.codePoints())
+-        U8_APPEND_UNSAFE(bytes, bytesWritten, character);
+-    bytes.shrink(bytesWritten);
+-    return bytes;
+-}
+-
+ Vector<uint8_t> TextCodecUTF8::encode(StringView string, UnencodableHandling) const
+ {
+-    return encodeUTF8(string);
++    return string.utf8Bytes();
+ }
+ 
+ } // namespace PAL
+diff --git a/Source/WebCore/PAL/pal/text/TextCodecUTF8.h b/Source/WebCore/PAL/pal/text/TextCodecUTF8.h
+index e89fc53b34216..c4f8b175f648b 100644
+--- a/Source/WebCore/PAL/pal/text/TextCodecUTF8.h
++++ b/Source/WebCore/PAL/pal/text/TextCodecUTF8.h
+@@ -38,7 +38,6 @@ class TextCodecUTF8 final : public TextCodec {
+     static void registerEncodingNames(EncodingNameRegistrar);
+     static void registerCodecs(TextCodecRegistrar);
+ 
+-    static Vector<uint8_t> encodeUTF8(StringView);
+     static std::unique_ptr<TextCodecUTF8> codec();
+ 
+ private:
+diff --git a/Source/WebCore/crypto/SubtleCrypto.cpp b/Source/WebCore/crypto/SubtleCrypto.cpp
+index b75796bbb0305..0e98f7c1d5906 100644
+--- a/Source/WebCore/crypto/SubtleCrypto.cpp
++++ b/Source/WebCore/crypto/SubtleCrypto.cpp
+@@ -1083,7 +1083,7 @@ void SubtleCrypto::wrapKey(JSC::JSGlobalObject& state, KeyFormat format, CryptoK
+             // FIXME: Converting to JS just to JSON-Stringify seems inefficient. We should find a way to go directly from the struct to JSON.
+             auto jwk = toJS<IDLDictionary<JsonWebKey>>(*(promise->globalObject()), *(promise->globalObject()), WTF::move(std::get<JsonWebKey>(key)));
+             String jwkString = JSONStringify(promise->globalObject(), jwk, 0);
+-            bytes.append(jwkString.utf8(StrictConversion).span());
++            bytes.append(jwkString.utf8(ConversionMode::Strict).span());
+         }
+         }
+ 
+diff --git a/Source/WebCore/fileapi/BlobBuilder.cpp b/Source/WebCore/fileapi/BlobBuilder.cpp
+index 7437bdfd442df..4aa0771105594 100644
+--- a/Source/WebCore/fileapi/BlobBuilder.cpp
++++ b/Source/WebCore/fileapi/BlobBuilder.cpp
+@@ -35,7 +35,6 @@
+ #include "Blob.h"
+ #include <JavaScriptCore/ArrayBuffer.h>
+ #include <JavaScriptCore/ArrayBufferView.h>
+-#include <pal/text/TextCodecUTF8.h>
+ #include <wtf/text/CString.h>
+ #include <wtf/text/LineEnding.h>
+ 
+@@ -65,7 +64,7 @@ void BlobBuilder::append(Ref<Blob>&& blob)
+ 
+ void BlobBuilder::append(const String& text)
+ {
+-    auto bytes = PAL::TextCodecUTF8::encodeUTF8(text);
++    auto bytes = text.utf8Bytes();
+ 
+     if (m_endings == EndingType::Native)
+         bytes = normalizeLineEndingsToNative(WTF::move(bytes));
+diff --git a/Source/WebCore/html/MediaFragmentURIParser.cpp b/Source/WebCore/html/MediaFragmentURIParser.cpp
+index 409db935a2355..41b91a1d3f16c 100644
+--- a/Source/WebCore/html/MediaFragmentURIParser.cpp
++++ b/Source/WebCore/html/MediaFragmentURIParser.cpp
+@@ -140,11 +140,11 @@ void MediaFragmentURIParser::parseFragments()
+         //     name or value are not valid UTF-8 strings, then remove the name-value pair from the list.
+         bool validUTF8 = false;
+         if (!name.isEmpty() && !value.isEmpty()) {
+-            name = name.utf8(StrictConversion);
++            name = name.utf8(ConversionMode::Strict);
+             validUTF8 = !name.isEmpty();
+ 
+             if (validUTF8) {
+-                value = value.utf8(StrictConversion);
++                value = value.utf8(ConversionMode::Strict);
+                 validUTF8 = !value.isEmpty();
+             }
+         }
+diff --git a/Source/WebCore/page/csp/ContentSecurityPolicy.cpp b/Source/WebCore/page/csp/ContentSecurityPolicy.cpp
+index a67b10512d7c0..682c183bcd9f1 100644
+--- a/Source/WebCore/page/csp/ContentSecurityPolicy.cpp
++++ b/Source/WebCore/page/csp/ContentSecurityPolicy.cpp
+@@ -413,7 +413,7 @@ static Vector<ContentSecurityPolicyHash> generateHashesForContent(const StringVi
+     if (algorithms.isEmpty())
+         return { };
+ 
+-    auto utf8Content = content.utf8(StrictConversionReplacingUnpairedSurrogatesWithFFFD);
++    auto utf8Content = content.utf8();
+     Vector<ContentSecurityPolicyHash> hashes;
+     for (auto algorithm : algorithms) {
+         auto hash = cryptographicDigestForBytes(algorithm, byteCast<uint8_t>(utf8Content.span()));
+diff --git a/Source/WebCore/platform/graphics/avfoundation/objc/MediaPlayerPrivateAVFoundationObjC.mm b/Source/WebCore/platform/graphics/avfoundation/objc/MediaPlayerPrivateAVFoundationObjC.mm
+index e0fbc4da289f7..c64754cf616de 100644
+--- a/Source/WebCore/platform/graphics/avfoundation/objc/MediaPlayerPrivateAVFoundationObjC.mm
++++ b/Source/WebCore/platform/graphics/avfoundation/objc/MediaPlayerPrivateAVFoundationObjC.mm
+@@ -102,7 +102,6 @@
+ #import <pal/avfoundation/OutputContext.h>
+ #import <pal/spi/cocoa/AVFoundationSPI.h>
+ #import <pal/spi/cocoa/QuartzCoreSPI.h>
+-#import <pal/text/TextCodecUTF8.h>
+ #import <wtf/BlockObjCExceptions.h>
+ #import <wtf/BlockPtr.h>
+ #import <wtf/CompletionHandler.h>
+@@ -2221,7 +2220,7 @@ static void fulfillRequestWithKeyData(AVAssetResourceLoadingRequest *request, Ar
+ #if ENABLE(LEGACY_ENCRYPTED_MEDIA)
+     if (scheme == "clearkey"_s) {
+         String keyID = [[[avRequest request] URL] resourceSpecifier];
+-        auto encodedKeyId = PAL::TextCodecUTF8::encodeUTF8(keyID);
++        auto encodedKeyId = keyID.utf8Bytes();
+         auto initData = SharedBuffer::create(WTF::move(encodedKeyId));
+ 
+         auto keyData = player->cachedKeyForKeyId(keyID);
+diff --git a/Source/WebCore/xml/XMLHttpRequest.cpp b/Source/WebCore/xml/XMLHttpRequest.cpp
+index 3e44e7236ac19..9259bdb797b02 100644
+--- a/Source/WebCore/xml/XMLHttpRequest.cpp
++++ b/Source/WebCore/xml/XMLHttpRequest.cpp
+@@ -66,7 +66,6 @@
+ #include <JavaScriptCore/ArrayBufferView.h>
+ #include <JavaScriptCore/JSCInlines.h>
+ #include <JavaScriptCore/JSLock.h>
+-#include <pal/text/TextCodecUTF8.h>
+ #include <wtf/RuntimeApplicationChecks.h>
+ #include <wtf/StdLibExtras.h>
+ #include <wtf/TZoneMallocInlines.h>
+@@ -470,8 +469,7 @@ ExceptionOr<void> XMLHttpRequest::send(Ref<Document>&& document)
+ 
+         // https://xhr.spec.whatwg.org/#dom-xmlhttprequest-send Step 4.2.
+         auto serialized = serializeFragment(document, SerializedNodes::SubtreeIncludingNode);
+-        auto converted = replaceUnpairedSurrogatesWithReplacementCharacter(WTF::move(serialized));
+-        auto encoded = PAL::TextCodecUTF8::encodeUTF8(WTF::move(converted));
++        auto encoded = serialized.utf8Bytes();
+         m_requestEntityBody = FormData::create(WTF::move(encoded));
+         Locker locker { m_gcLock };
+         if (m_upload)
+@@ -541,7 +539,7 @@ ExceptionOr<void> XMLHttpRequest::sendStringData(String&& body, const String& de
+             m_requestHeaders.set(HTTPHeaderName::ContentType, contentType);
+         }
+ 
+-        m_requestEntityBody = FormData::create(PAL::TextCodecUTF8::encodeUTF8(body));
++        m_requestEntityBody = FormData::create(body.utf8Bytes());
+         Locker locker { m_gcLock };
+         if (m_upload)
+             m_requestEntityBody->setAlwaysStream(true);
+diff --git a/Source/WebKit/UIProcess/StdlibExtras.swift b/Source/WebKit/UIProcess/StdlibExtras.swift
+index 4e733102b8fad..5b8b04af41cdc 100644
+--- a/Source/WebKit/UIProcess/StdlibExtras.swift
++++ b/Source/WebKit/UIProcess/StdlibExtras.swift
+@@ -29,7 +29,7 @@ extension WTF.String {
+     var description: Swift.String {
+         // We could possibly make this quicker by treating a C++ span as
+         // a Sequence. For now, we want to avoid unsafe as much as possible.
+-        Swift.String(utf8(WTF.LenientConversion).toStdString())
++        Swift.String(utf8().toStdString())
+     }
+ }
+ 
+diff --git a/Tools/TestWebKitAPI/Tests/WTF/WTFString.cpp b/Tools/TestWebKitAPI/Tests/WTF/WTFString.cpp
+index dae2d0bda0932..bc08fc131fd63 100644
+--- a/Tools/TestWebKitAPI/Tests/WTF/WTFString.cpp
++++ b/Tools/TestWebKitAPI/Tests/WTF/WTFString.cpp
+@@ -528,14 +528,14 @@ TEST(WTF, StringMakeStringByJoining)
+ 
+ TEST(WTF, StringUTF8ConversionInvalidUTF16LenientMode)
+ {
+-    // Test invalid UTF-16 (orphan surrogates) with LenientConversion mode.
++    // Test invalid UTF-16 (orphan surrogates) with ConversionMode::Lenient.
+     // Invalid sequences should be replaced with U+FFFD (replacement character).
+ 
+     // Create a string with an orphan high surrogate (0xD800)
+     char16_t orphanHighSurrogate[] = { 'a', 'b', 'c', 0xD800, 'd', 'e', 'f', 0 };
+     String stringWithOrphanHigh = String(std::span { orphanHighSurrogate, 7 });
+ 
+-    auto result = stringWithOrphanHigh.utf8(LenientConversion);
++    auto result = stringWithOrphanHigh.utf8();
+     // U+FFFD in UTF-8 is 0xEF 0xBF 0xBD
+     EXPECT_EQ(UTF8CString { u8"abc\xEF\xBF\xBD" "def"_span }, result);
+ 
+@@ -543,14 +543,14 @@ TEST(WTF, StringUTF8ConversionInvalidUTF16LenientMode)
+     char16_t orphanLowSurrogate[] = { 'x', 0xDC00, 'y', 0 };
+     String stringWithOrphanLow = String(std::span { orphanLowSurrogate, 3 });
+ 
+-    auto resultLow = stringWithOrphanLow.utf8(LenientConversion);
++    auto resultLow = stringWithOrphanLow.utf8();
+     EXPECT_EQ(UTF8CString { u8"x\xEF\xBF\xBDy"_span }, resultLow);
+ 
+     // Create a string with two consecutive orphan surrogates
+     char16_t doubleOrphan[] = { 0xD800, 0xD800, 0 };
+     String stringWithDoubleOrphan = String(std::span { doubleOrphan, 2 });
+ 
+-    auto resultDouble = stringWithDoubleOrphan.utf8(LenientConversion);
++    auto resultDouble = stringWithDoubleOrphan.utf8();
+     // Each orphan should become one replacement character
+     EXPECT_EQ(UTF8CString { u8"\xEF\xBF\xBD\xEF\xBF\xBD"_span }, resultDouble);
+ 
+@@ -558,22 +558,41 @@ TEST(WTF, StringUTF8ConversionInvalidUTF16LenientMode)
+     char16_t reversedPair[] = { 0xDC00, 0xD800, 0 };
+     String stringWithReversed = String(std::span { reversedPair, 2 });
+ 
+-    auto resultReversed = stringWithReversed.utf8(LenientConversion);
++    auto resultReversed = stringWithReversed.utf8();
+     // Both are invalid, should become two replacement characters
+     EXPECT_EQ(UTF8CString { u8"\xEF\xBF\xBD\xEF\xBF\xBD"_span }, resultReversed);
+ }
+ 
+-TEST(WTF, StringUTF8ConversionStrictReplacingMode)
++TEST(WTF, StringUTF8ConversionLongStrings)
+ {
+-    // Test StrictConversionReplacingUnpairedSurrogatesWithFFFD mode.
+-    // This mode replaces unpaired surrogates with U+FFFD.
+-
+-    // Create a string with an orphan high surrogate
+-    char16_t orphanHighSurrogate[] = { 'a', 'b', 0xD800, 'c', 0 };
+-    String stringWithOrphan = String(std::span { orphanHighSurrogate, 4 });
+-
+-    auto result = stringWithOrphan.utf8(StrictConversionReplacingUnpairedSurrogatesWithFFFD);
+-    EXPECT_EQ(UTF8CString { u8"ab\xEF\xBF\xBD" "c"_span }, result);
++    // Long enough for simdutf's vectorized paths, with the interesting character around their block boundaries.
++    for (size_t position : { 0, 15, 16, 17, 31, 32, 63, 64, 99 }) {
++        for (Latin1Character filler : { 0x61, 0xB6 }) {
++            Vector<Latin1Character> characters(FillWith { }, 100, filler);
++            characters[position] = 0xFF;
++            String string { characters.span() };
++            auto bytes = string.utf8Bytes();
++            EXPECT_EQ(bytes.size(), bytes.capacity());
++            EXPECT_EQ(string, String::fromUTF8(bytes.span()));
++            EXPECT_EQ(string, String::fromUTF8(string.utf8().span()));
++        }
++
++        for (char16_t filler : { 0x61, 0xB6, 0x2603 }) {
++            for (char16_t surrogate : { 0xD800, 0xDC00 }) {
++                Vector<char16_t> characters(FillWith { }, 100, filler);
++                characters[position] = surrogate;
++                String string { characters.span() };
++                characters[position] = 0xFFFD;
++                String expected { characters.span() };
++
++                auto bytes = string.utf8Bytes();
++                EXPECT_EQ(bytes.size(), bytes.capacity());
++                EXPECT_EQ(expected, String::fromUTF8(bytes.span()));
++                EXPECT_EQ(expected, String::fromUTF8(string.utf8().span()));
++                EXPECT_FALSE(string.tryGetUTF8(ConversionMode::Strict).has_value());
++            }
++        }
++    }
+ }
+ 
+ TEST(WTF, StringSimplifyWhiteSpace)
+diff --git a/Tools/TestWebKitAPI/Tests/WebCore/TextCodec.cpp b/Tools/TestWebKitAPI/Tests/WebCore/TextCodec.cpp
+index 8725fc27eb1fb..4f37111c69c1b 100644
+--- a/Tools/TestWebKitAPI/Tests/WebCore/TextCodec.cpp
++++ b/Tools/TestWebKitAPI/Tests/WebCore/TextCodec.cpp
+@@ -237,4 +237,37 @@ TEST(TextCodec, UTF8InvalidSequences)
+     EXPECT_STREQ("{FFFD}{FFFD} ERROR", testDecode("UTF-8"_s, { "FF 80" }));
+ }
+ 
++static Vector<uint8_t> testEncode(StringView string)
++{
++    auto bytes = PAL::TextEncoding { "UTF-8"_s }.encode(string, PAL::UnencodableHandling::Entities, PAL::NFCNormalize::No);
++    EXPECT_EQ(bytes.capacity(), bytes.size()) << escapeNonASCIIPrintableCharacters(string);
++    return bytes;
++}
++
++static Vector<uint8_t> testEncodeLatin1(std::initializer_list<Latin1Character> characters)
++{
++    return testEncode(std::span<const Latin1Character> { characters });
++}
++
++static Vector<uint8_t> testEncodeUTF16(std::initializer_list<char16_t> characters)
++{
++    return testEncode(std::span<const char16_t> { characters });
++}
++
++TEST(TextCodec, UTF8Encode)
++{
++    EXPECT_EQ(decodeHexTestBytes("61 62 63"), testEncode("abc"_s));
++    EXPECT_EQ(decodeHexTestBytes("78 C2 B6 C3 BF"), testEncodeLatin1({ 'x', 0xB6, 0xFF }));
++
++    EXPECT_EQ(decodeHexTestBytes("61 62 63"), testEncodeUTF16({ 'a', 'b', 'c' }));
++    EXPECT_EQ(decodeHexTestBytes("C2 B6 E2 98 83 E4 B8 AD"), testEncodeUTF16({ 0xB6, 0x2603, 0x4E2D }));
++    EXPECT_EQ(decodeHexTestBytes("78 F0 9F 92 A9"), testEncodeUTF16({ 'x', 0xD83D, 0xDCA9 }));
++
++    EXPECT_EQ(decodeHexTestBytes("61 EF BF BD 62"), testEncodeUTF16({ 'a', 0xD800, 'b' }));
++    EXPECT_EQ(decodeHexTestBytes("EF BF BD"), testEncodeUTF16({ 0xDC00 }));
++    EXPECT_EQ(decodeHexTestBytes("E2 98 83 EF BF BD"), testEncodeUTF16({ 0x2603, 0xD83D }));
++    EXPECT_EQ(decodeHexTestBytes("EF BF BD EF BF BD"), testEncodeUTF16({ 0xDCA9, 0xD83D }));
++    EXPECT_EQ(decodeHexTestBytes("F0 9F 92 A9 EF BF BD"), testEncodeUTF16({ 0xD83D, 0xDCA9, 0xD800 }));
++}
++
+ }

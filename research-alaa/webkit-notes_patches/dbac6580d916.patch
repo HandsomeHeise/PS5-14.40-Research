@@ -1,0 +1,29 @@
+From dbac6580d916b434cccf01362c3877aa7c761cac Mon Sep 17 00:00:00 2001
+From: Karl Rackler <rackler@apple.com>
+Date: Thu, 12 Nov 2026 07:20:54 -0800
+Subject: [PATCH] [Gardening]: (New Test(314996@main): [ macOS iOS ]
+ http/tests/security/contentSecurityPolicy/blob-url-inherits-multiple-csp-policies.html
+ is a flaky TEXT failure) https://bugs.webkit.org/show_bug.cgi?id=331276
+ rdar://192481495
+
+Unreviewed test gardening.
+
+Add test expectation.
+
+* LayoutTests/platform/mac-wk2/TestExpectations:
+
+Canonical link: https://commits.webkit.org/326512@main
+---
+ LayoutTests/platform/mac-wk2/TestExpectations | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/LayoutTests/platform/mac-wk2/TestExpectations b/LayoutTests/platform/mac-wk2/TestExpectations
+index 2c72fc6c6f1c1..62c9ad097ffbf 100644
+--- a/LayoutTests/platform/mac-wk2/TestExpectations
++++ b/LayoutTests/platform/mac-wk2/TestExpectations
+@@ -2700,3 +2700,5 @@ webkit.org/b/329010 [ Tahoe+ ] compositing/filters/filter-fractional-translation
+ webkit.org/b/329900 [ Sequoia+ Debug arm64 ] http/tests/site-isolation/inspector/debugger/pause-holds-cross-process-frames-until-paused-frame-goes-away.html [ Pass Timeout ]
+ 
+ webkit.org/b/329901 [ Sequoia+ Debug arm64 ] http/tests/security/xss-DENIED-xsl-document-securityOrigin.xml [ Pass Failure Timeout ]
++
++webkit.org/b/331276 [ Debug arm64 ] http/tests/security/contentSecurityPolicy/blob-url-inherits-multiple-csp-policies.html [ Pass Failure ]

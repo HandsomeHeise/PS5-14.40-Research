@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>14.40 image decode bisect</title>
+<style>
+  body{background:#0e1014;color:#d6dae2;font:14px/1.55 ui-monospace,Consolas,monospace;margin:0;padding:24px;max-width:960px}
+  h1{font-size:16px;color:#7fd1ae;margin:0 0 4px}
+  p.sub{color:#6c7686;margin:0 0 14px;font-size:12px}
+  code{color:#cfe4dc}
+  button{background:#1a2230;color:#cfe4dc;border:1px solid #2c3a4c;padding:8px 14px;border-radius:4px;font:inherit;cursor:pointer;margin-right:8px}
+  #out{white-space:pre-wrap;font-size:12px;color:#9aa4b2;border-top:1px solid #232833;padding-top:12px;margin-top:16px}
+  .bad{color:#d98a8a}.good{color:#7fd1ae}.warn{color:#d9c07a}
+</style>
+</head>
+<body>
+<h1>image decode bisect: one beacon per step</h1>
+<p class="sub">
+  Probe 19 dies after the first file with no attribution, so this runs the corpus one step at a
+  time and flushes a beacon <em>before</em> each step: <code>begin</code>, <code>load</code>,
+  <code>decode</code>, <code>draw</code>. The last beacon in the log names the operation that
+  killed the view. Query knobs:
+  <code>?fmt=png-alpha</code> (substring of the format), <code>&amp;tag=t012</code>,
+  <code>&amp;from=0&amp;count=4</code>, <code>&amp;decode=0</code>, <code>&amp;draw=0</code>.
+</p>
+<button data-phase="a">A draw-only, all formats</button>
+<button data-phase="b">B decode+draw, all formats</button>
+<button data-phase="c">C decode only, png-alpha</button>
+<button data-phase="d">D draw-only, webp</button>
+<div id="out"></div>
+
+<script src="../lib/probe.js"></script>
+<script>
+(function () {
+  R.init("img-decode-bisect");
+  var out = document.getElementById("out");
+
+  function log(k, v, cls) {
+    var d = document.createElement("div");
+    d.className = cls || "";
+    d.textContent = k + "  " + v;
+    out.appendChild(d);
+  }
+
+  function qs(name, dflt) {
+    var m = new RegExp("[?&]" + name + "=([^&]*)").exec(location.search);
+    return m ? decodeURIComponent(m[1]) : dflt;
+  }
+
+  var OPTS = {
+    fmt: qs("fmt", ""),
+    tag: qs("tag", ""),
+    from: parseInt(qs("from", "0"), 10) || 0,
+    count: parseInt(qs("count", "1000"), 10) || 1000,
+    decode: qs("decode", "1") !== "0",
+    draw: qs("draw", "1") !== "0",
+    dtimeout: parseInt(qs("dt", "2500"), 10) || 2500,
+    dupe: qs("dupe", "1") !== "0",
+    prefix: qs("prefix", "")
+  };
+
+  var SIDE = 160;
+  var sprays = [];
+  var S = { lastDec: null };
+  var sums = { total: 0, pending: 0, mismatch: 0 };
+
+  function spray() {
+    sprays.length = 0;
+    for (var i = 0; i < 32; i++) {
+      var a = new Uint8Array(4096);
+      a.fill(0x5a);
+      sprays.push(a);
+    }
+  }
+
+  function step(ev, data) {
+    R.event(ev, data);
+    R.flushNow();
+  }
+
+  async function one(entry, i, dup) {
+    S.lastDec = null;
+    var im = new Image();
+    step("begin", { i: i, f: entry.f, decode: OPTS.decode, draw: OPTS.draw });
+
+    var loaded = await new Promise(function (resolve) {
+      var done = false;
+      im.onload = function () { if (!done) { done = true; resolve("load"); } };
+      im.onerror = function () { if (!done) { done = true; resolve("error"); } };
+      setTimeout(function () { if (!done) { done = true; resolve("timeout"); } }, 5000);
+      im.src = "../images/" + entry.f + "?b=" + i + "x" + Date.now().toString(36);
+    });
+    step("loaded", { i: i, f: entry.f, status: loaded, w: im.naturalWidth, h: im.naturalHeight });
+    if (loaded !== "load") return;
+
+    if (OPTS.decode) {
+      /* decode() on a partial PNG may never settle at all; race it so one file
+         cannot stall the whole pass and the outcome is recorded as data */
+      var dec = "pending";
+      try {
+        dec = await Promise.race([
+          im.decode().then(function () { return "ok"; },
+                          function (e) { return "reject:" + (e && e.name); }),
+          new Promise(function (r) { setTimeout(function () { r("pending"); }, OPTS.dtimeout); })
+        ]);
+      } catch (e) {
+        dec = "threw:" + String(e).slice(0, 40);
+      }
+      step("decoded", { i: i, f: entry.f, dec: dec });
+      S.lastDec = dec;
+    }
+
+    if (OPTS.draw) {
+      spray();
+      var c = document.createElement("canvas");
+      c.width = c.height = SIDE;
+      var g = c.getContext("2d");
+      g.drawImage(im, 0, 0);
+      var d = g.getImageData(0, 0, SIDE, SIDE).data;
+      var nz = 0, a0 = 0, mg = 0, h = 0x811c9dc5;
+      for (var y = 0; y < SIDE; y++) {
+        for (var x = 0; x < SIDE; x++) {
+          var k = (y * SIDE + x) * 4;
+          if (d[k] || d[k + 1] || d[k + 2] || d[k + 3]) {
+            nz++;
+            if (x >= 128 || y >= 128) mg++;
+          }
+          if (d[k + 3] === 0 && (d[k] || d[k + 1] || d[k + 2])) a0++;
+          h ^= d[k]; h = (h * 0x01000193) >>> 0;
+          h ^= d[k + 3]; h = (h * 0x01000193) >>> 0;
+        }
+      }
+      step("draw", { i: i, f: entry.f, nz: nz, a0: a0, mg: mg, hash: h.toString(16) });
+      log(entry.f, "nz=" + nz + " a0=" + a0 + " mg=" + mg + " " + h.toString(16));
+      return h.toString(16);
+    }
+    return null;
+  }
+
+  async function run() {
+    out.textContent = "";
+    var manifest;
+    try {
+      manifest = await (await fetch("../images/manifest.json?t=" + Date.now())).json();
+    } catch (e) {
+      log("manifest", String(e), "bad");
+      return;
+    }
+
+    var list = manifest.filter(function (e) {
+      if (OPTS.fmt && e.fmt.indexOf(OPTS.fmt) === -1) return false;
+      if (OPTS.tag && e.tag !== OPTS.tag) return false;
+      if (OPTS.prefix && e.f.indexOf(OPTS.prefix) !== 0) return false;
+      return true;
+    });
+    list = list.slice(OPTS.from, OPTS.from + OPTS.count);
+
+    var plan = { n: list.length, fmt: OPTS.fmt, tag: OPTS.tag,
+                 decode: OPTS.decode, draw: OPTS.draw, from: OPTS.from, dt: OPTS.dtimeout };
+    step("plan", plan);
+    log("plan", list.length + " files " + JSON.stringify(OPTS));
+
+    for (var i = 0; i < list.length; i++) {
+      sums.total++;
+      var h1 = await one(list[i], i);
+      if (S.lastDec === "pending") sums.pending++;
+      if (OPTS.dupe) {
+        var h2 = await one(list[i], i, true);
+        var same = !!h1 && h1 === h2;
+        if (!same) sums.mismatch++;
+        step("pair", { f: list[i].f, same: same, h1: h1, h2: h2 });
+      }
+    }
+    step("summary", sums);
+
+    step("done", { fw: R.firmware, n: list.length });
+    log("done", R.firmware, "good");
+  }
+
+  /* phase presets so nothing has to be typed into the console's URL bar */
+  var PHASE = {
+    a: { fmt: "", decode: false, draw: true },
+    b: { fmt: "png", decode: true, draw: true },
+    c: { fmt: "png-alpha", decode: true, draw: false },
+    d: { fmt: "webp", decode: false, draw: true }
+  };
+
+  Array.prototype.forEach.call(document.querySelectorAll("button[data-phase]"), function (b) {
+    b.addEventListener("click", function () {
+      var p = PHASE[b.getAttribute("data-phase")];
+      OPTS.fmt = p.fmt; OPTS.decode = p.decode; OPTS.draw = p.draw;
+      OPTS.from = 0; OPTS.count = 1000; OPTS.tag = ""; OPTS.prefix = "";
+      run();
+    });
+  });
+  if (qs("auto", "0") === "1") setTimeout(run, 200);
+})();
+</script>
+</body>
+</html>

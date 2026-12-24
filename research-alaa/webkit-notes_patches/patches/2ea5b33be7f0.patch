@@ -1,0 +1,652 @@
+From 2ea5b33be7f0ffde238363fa949ca0eb33aa3565 Mon Sep 17 00:00:00 2001
+From: Anne van Kesteren <annevk@annevk.nl>
+Date: Sun, 15 Nov 2026 13:22:19 -0800
+Subject: [PATCH] Give documents their context document, origin, and agent
+ cluster at creation https://bugs.webkit.org/show_bug.cgi?id=331731
+ rdar://192823664
+
+Reviewed by Ryosuke Niwa.
+
+A document's event loop is chosen from its context document and origin when
+it's first needed, so setting either after the document is created can leave
+it with the wrong one, as createHTMLDocument() did until 326821@main. Giving
+documents both at creation removes this class of bug. The agent cluster
+identifier needs the same treatment before event loops can be chosen by agent
+cluster, so that WebKit has one notion of an agent cluster rather than two.
+
+There is more to be done: documents with a CSP sandbox and error documents
+still get their final origin later, and a frame's document still gets its
+content security policy after creation.
+
+Canonical link: https://commits.webkit.org/326835@main
+---
+ Source/WebCore/dom/DOMImplementation.cpp | 16 +++----
+ Source/WebCore/dom/Document.cpp          | 54 ++++++++++++++----------
+ Source/WebCore/dom/Document.h            |  9 ++--
+ Source/WebCore/dom/SecurityContext.cpp   | 13 ++++++
+ Source/WebCore/dom/SecurityContext.h     | 11 +----
+ Source/WebCore/dom/SerializedNode.cpp    |  1 -
+ Source/WebCore/dom/XMLDocument.cpp       |  7 +++
+ Source/WebCore/dom/XMLDocument.h         | 13 ++++++
+ Source/WebCore/html/HTMLDocument.cpp     |  6 +++
+ Source/WebCore/html/HTMLDocument.h       |  9 ++++
+ Source/WebCore/loader/DocumentWriter.cpp | 13 +++++-
+ Source/WebCore/loader/FrameLoader.cpp    |  4 --
+ Source/WebCore/page/LocalFrame.cpp       |  1 +
+ Source/WebCore/svg/SVGDocument.cpp       |  5 +++
+ Source/WebCore/svg/SVGDocument.h         |  9 ++++
+ Source/WebCore/xml/DOMParser.cpp         | 20 +++------
+ Source/WebCore/xml/DOMParser.h           |  2 -
+ Source/WebCore/xml/XMLHttpRequest.cpp    |  6 +--
+ 18 files changed, 127 insertions(+), 72 deletions(-)
+
+diff --git a/Source/WebCore/dom/DOMImplementation.cpp b/Source/WebCore/dom/DOMImplementation.cpp
+index 36c812292d4f3..9852dd99b7afd 100644
+--- a/Source/WebCore/dom/DOMImplementation.cpp
++++ b/Source/WebCore/dom/DOMImplementation.cpp
+@@ -82,15 +82,15 @@ ExceptionOr<Ref<DocumentType>> DOMImplementation::createDocumentType(const AtomS
+     return DocumentType::create(protect(document()), qualifiedName, publicId, systemId);
+ }
+ 
+-static inline Ref<XMLDocument> createXMLDocument(const String& namespaceURI, const Settings& settings)
++static inline Ref<XMLDocument> createXMLDocument(const String& namespaceURI, Document& contextDocument, RefPtr<SecurityOriginPolicy>&& securityOriginPolicy)
+ {
+     RefPtr<XMLDocument> document;
+     if (namespaceURI == SVGNames::svgNamespaceURI)
+-        document = SVGDocument::create(nullptr, settings, URL());
++        document = SVGDocument::create(contextDocument, URL(), WTF::move(securityOriginPolicy));
+     else if (namespaceURI == HTMLNames::xhtmlNamespaceURI)
+-        document = XMLDocument::createXHTML(nullptr, settings, URL());
++        document = XMLDocument::createXHTML(contextDocument, URL(), WTF::move(securityOriginPolicy));
+     else
+-        document = XMLDocument::create(nullptr, settings, URL());
++        document = XMLDocument::create(contextDocument, URL(), WTF::move(securityOriginPolicy));
+     document->setParserContentPolicy({ ParserContentPolicy::AllowScriptingContent });
+     return document.releaseNonNull();
+ }
+@@ -98,10 +98,8 @@ static inline Ref<XMLDocument> createXMLDocument(const String& namespaceURI, con
+ ExceptionOr<Ref<XMLDocument>> DOMImplementation::createDocument(const AtomString& namespaceURI, const AtomString& qualifiedName, DocumentType* documentType)
+ {
+     Ref thisDocument = m_document.get();
+-    Ref document = createXMLDocument(namespaceURI, thisDocument->settings());
++    Ref document = createXMLDocument(namespaceURI, protect(thisDocument->contextDocument()), thisDocument->securityOriginPolicy());
+     document->setParserContentPolicy({ ParserContentPolicy::AllowScriptingContent });
+-    document->setContextDocument(thisDocument->contextDocument());
+-    document->setSecurityOriginPolicy(thisDocument->securityOriginPolicy());
+ 
+     RefPtr<Element> documentElement;
+     if (!qualifiedName.isEmpty()) {
+@@ -123,10 +121,8 @@ ExceptionOr<Ref<XMLDocument>> DOMImplementation::createDocument(const AtomString
+ Ref<HTMLDocument> DOMImplementation::createHTMLDocument(String&& title)
+ {
+     Ref thisDocument = m_document.get();
+-    Ref document = HTMLDocument::create(nullptr, thisDocument->settings(), URL(), { });
++    Ref document = HTMLDocument::create(protect(thisDocument->contextDocument()), URL(), thisDocument->securityOriginPolicy());
+     document->setParserContentPolicy({ ParserContentPolicy::AllowScriptingContent });
+-    document->setContextDocument(thisDocument->contextDocument());
+-    document->setSecurityOriginPolicy(thisDocument->securityOriginPolicy());
+ 
+     Ref htmlElement = HTMLHtmlElement::create(document);
+     Ref headElement = HTMLHeadElement::create(document);
+diff --git a/Source/WebCore/dom/Document.cpp b/Source/WebCore/dom/Document.cpp
+index 9fd642fb9ff7d..9238a9974b7aa 100644
+--- a/Source/WebCore/dom/Document.cpp
++++ b/Source/WebCore/dom/Document.cpp
+@@ -686,12 +686,23 @@ static inline IntDegrees currentOrientation(LocalFrame* frame)
+ }
+ 
+ Document::Document(LocalFrame* frame, const Settings& settings, const URL& url, DocumentClasses documentClasses, OptionSet<ConstructionFlag> constructionFlags, std::optional<ScriptExecutionContextIdentifier> identifier)
++    : Document(frame, nullptr, nullptr, settings, url, documentClasses, constructionFlags, identifier)
++{
++}
++
++Document::Document(Document& contextDocument, const URL& url, RefPtr<SecurityOriginPolicy>&& securityOriginPolicy, DocumentClasses documentClasses)
++    : Document(nullptr, &contextDocument, WTF::move(securityOriginPolicy), contextDocument.m_settings, url, documentClasses, { }, std::nullopt)
++{
++}
++
++Document::Document(LocalFrame* frame, Document* contextDocument, RefPtr<SecurityOriginPolicy>&& securityOriginPolicy, const Settings& settings, const URL& url, DocumentClasses documentClasses, OptionSet<ConstructionFlag> constructionFlags, std::optional<ScriptExecutionContextIdentifier> identifier)
+     : ContainerNode(*this, NodeType::Document)
+     , TreeScope(*this)
+     , ScriptExecutionContext(Type::Document, identifier)
+     , FrameDestructionObserver(frame)
+     , m_settings(settings)
+     , m_speculationRules(SpeculationRules::create())
++    , m_contextDocument(contextDocument)
+     , m_parserContentPolicy(DefaultParserContentPolicy)
+     , m_creationURL(url)
+     , m_domTreeVersion(++s_globalTreeVersion)
+@@ -741,7 +752,7 @@ Document::Document(LocalFrame* frame, const Settings& settings, const URL& url,
+     if (!frame)
+         setUsesNullCustomElementRegistry();
+ 
+-    initSecurityContext();
++    initSecurityContext(WTF::move(securityOriginPolicy));
+ 
+     InspectorInstrumentation::addEventListenersToNode(*this);
+     setStorageBlockingPolicy(m_settings->storageBlockingPolicy());
+@@ -812,10 +823,13 @@ void Document::createNewIdentifier()
+ 
+ Ref<Document> Document::create(Document& contextDocument)
+ {
+-    auto document = adoptRef(*new Document(nullptr, contextDocument.m_settings, URL(), { }));
++    return create(contextDocument, URL(), contextDocument.securityOriginPolicy());
++}
++
++Ref<Document> Document::create(Document& contextDocument, const URL& url, RefPtr<SecurityOriginPolicy>&& securityOriginPolicy)
++{
++    Ref document = adoptRef(*new Document(contextDocument, url, WTF::move(securityOriginPolicy)));
+     document->addToContextsMap();
+-    document->setContextDocument(contextDocument);
+-    document->setSecurityOriginPolicy(contextDocument.securityOriginPolicy());
+     return document;
+ }
+ 
+@@ -1312,9 +1326,7 @@ ExceptionOr<Ref<Document>> Document::parseHTMLUnsafe(Document& context, Variant<
+     if (stringValueHolder.hasException())
+         return stringValueHolder.releaseException();
+ 
+-    Ref document = HTMLDocument::create(nullptr, context.settings(), URL { });
+-    document->setContextDocument(protect(context.contextDocument()));
+-    document->setSecurityOriginPolicy(context.securityOriginPolicy());
++    Ref document = HTMLDocument::create(protect(context.contextDocument()), URL { }, context.securityOriginPolicy());
+     document->setMarkupUnsafe(stringValueHolder.releaseReturnValue(), { ParserContentPolicy::AllowDeclarativeShadowRoots });
+     return { document };
+ }
+@@ -5925,7 +5937,7 @@ ClonedDocumentType Document::clonedDocumentType() const
+ 
+ Ref<Node> Document::cloneNodeInternal(Document&, CloningOperation type, CustomElementRegistry* registry) const
+ {
+-    Ref clone = createCloned(clonedDocumentType(), settings(), url(), baseURL(), m_aboutBaseURL, m_documentURI, m_compatibilityMode, m_parserContentPolicy, protect(contextDocument()), protect(securityOriginPolicy()), contentType(), protect(decoder()));
++    Ref clone = createCloned(clonedDocumentType(), url(), baseURL(), m_aboutBaseURL, m_documentURI, m_compatibilityMode, m_parserContentPolicy, protect(contextDocument()), protect(securityOriginPolicy()), contentType(), protect(decoder()));
+     switch (type) {
+     case CloningOperation::SelfOnly:
+     case CloningOperation::SelfWithTemplateContent:
+@@ -5960,20 +5972,20 @@ SerializedNode Document::serializeNode(CloningOperation type) const
+     };
+ }
+ 
+-Ref<Document> Document::createCloned(ClonedDocumentType clonedDocumentType, const Settings& settings, const URL& url, const URL& baseURL, const URL& aboutBaseURL, const Variant<String, URL>& documentURI, DocumentCompatibilityMode compatibilityMode, OptionSet<ParserContentPolicy> parserContentPolicy, Document& contextDocument, SecurityOriginPolicy* securityOriginPolicy, const String& contentType, TextResourceDecoder* decoder)
++Ref<Document> Document::createCloned(ClonedDocumentType clonedDocumentType, const URL& url, const URL& baseURL, const URL& aboutBaseURL, const Variant<String, URL>& documentURI, DocumentCompatibilityMode compatibilityMode, OptionSet<ParserContentPolicy> parserContentPolicy, Document& contextDocument, SecurityOriginPolicy* securityOriginPolicy, const String& contentType, TextResourceDecoder* decoder)
+ {
+     Ref clone = [&] -> Ref<Document> {
+         switch (clonedDocumentType) {
+         case ClonedDocumentType::XMLDocument:
+-            return XMLDocument::create(nullptr, settings, url);
++            return XMLDocument::create(contextDocument, url, securityOriginPolicy);
+         case ClonedDocumentType::XHTMLDocument:
+-            return XMLDocument::createXHTML(nullptr, settings, url);
++            return XMLDocument::createXHTML(contextDocument, url, securityOriginPolicy);
+         case ClonedDocumentType::HTMLDocument:
+-            return HTMLDocument::create(nullptr, settings, url);
++            return HTMLDocument::create(contextDocument, url, securityOriginPolicy);
+         case ClonedDocumentType::SVGDocument:
+-            return SVGDocument::create(nullptr, settings, url);
++            return SVGDocument::create(contextDocument, url, securityOriginPolicy);
+         case ClonedDocumentType::Document:
+-            return create(settings, url);
++            return create(contextDocument, url, securityOriginPolicy);
+         }
+         RELEASE_ASSERT_NOT_REACHED();
+     } ();
+@@ -5985,8 +5997,6 @@ Ref<Document> Document::createCloned(ClonedDocumentType clonedDocumentType, cons
+     clone->m_documentURI = documentURI;
+     clone->setCompatibilityMode(compatibilityMode);
+     clone->setParserContentPolicy(parserContentPolicy);
+-    clone->setContextDocument(contextDocument);
+-    clone->setSecurityOriginPolicy(securityOriginPolicy);
+     clone->overrideMIMEType(contentType);
+     clone->setDecoder(decoder);
+     return clone;
+@@ -8639,7 +8649,7 @@ ExceptionOr<Ref<XPathResult>> Document::evaluate(const String& expression, Node&
+     return m_xpathEvaluator->evaluate(expression, contextNode, WTF::move(resolver), type, result);
+ }
+ 
+-void Document::initSecurityContext()
++void Document::initSecurityContext(RefPtr<SecurityOriginPolicy>&& securityOriginPolicy)
+ {
+     if (haveInitializedSecurityOrigin()) {
+         ASSERT(SecurityContext::securityOrigin());
+@@ -8647,10 +8657,9 @@ void Document::initSecurityContext()
+     }
+ 
+     if (!m_frame) {
+-        // No source for a security context.
+-        // This can occur via document.implementation.createDocument().
++        // Without a browsing context, the origin comes from the document's creator, if it has one.
+         ASSERT(m_cookieURL.isNull());
+-        setEmptySecurityOriginPolicyAndContentSecurityPolicy();
++        setSecurityOriginPolicyAndEmptyContentSecurityPolicy(WTF::move(securityOriginPolicy));
+         return;
+     }
+ 
+@@ -10328,11 +10337,10 @@ Document& Document::ensureTemplateDocument()
+ 
+     Ref templateDocument = [&]() -> Ref<Document> {
+         if (isHTMLDocument())
+-            return HTMLDocument::create(nullptr, m_settings, aboutBlankURL(), { });
+-        return create(m_settings, aboutBlankURL());
++            return HTMLDocument::create(protect(contextDocument()), aboutBlankURL(), nullptr);
++        return create(protect(contextDocument()), aboutBlankURL(), nullptr);
+     }();
+     lazyInitialize(m_templateDocument, templateDocument.copyRef());
+-    templateDocument->setContextDocument(contextDocument());
+     templateDocument->setTemplateDocumentHost(this); // balanced in dtor.
+ 
+     return *m_templateDocument;
+diff --git a/Source/WebCore/dom/Document.h b/Source/WebCore/dom/Document.h
+index 1c3915eac1ff4..8533c01ef6db9 100644
+--- a/Source/WebCore/dom/Document.h
++++ b/Source/WebCore/dom/Document.h
+@@ -472,7 +472,8 @@ class Document
+     inline static Ref<Document> create(const Settings&, const URL&);
+     static Ref<Document> createNonRenderedPlaceholder(LocalFrame&, const URL&);
+     static Ref<Document> create(Document&);
+-    static Ref<Document> createCloned(ClonedDocumentType, const Settings&, const URL&, const URL& baseURL, const URL& aboutBaseURL, const Variant<String, URL>& documentURI, DocumentCompatibilityMode, OptionSet<ParserContentPolicy>, Document& contextDocument, SecurityOriginPolicy*, const String& contentType, TextResourceDecoder*);
++    static Ref<Document> create(Document& contextDocument, const URL&, RefPtr<SecurityOriginPolicy>&&);
++    static Ref<Document> createCloned(ClonedDocumentType, const URL&, const URL& baseURL, const URL& aboutBaseURL, const Variant<String, URL>& documentURI, DocumentCompatibilityMode, OptionSet<ParserContentPolicy>, Document& contextDocument, SecurityOriginPolicy*, const String& contentType, TextResourceDecoder*);
+ 
+     virtual ~Document();
+ 
+@@ -1126,7 +1127,6 @@ class Document
+     inline bool hasBrowsingContext() const; // Defined in DocumentInlines.h.
+ 
+     NODELETE Document& contextDocument() const;
+-    void setContextDocument(Ref<Document>&& document) { m_contextDocument = WTF::move(document); }
+     
+     OptionSet<ParserContentPolicy> parserContentPolicy() const { return m_parserContentPolicy; }
+     void setParserContentPolicy(OptionSet<ParserContentPolicy> policy) { m_parserContentPolicy = policy; }
+@@ -1483,7 +1483,7 @@ class Document
+     SVGDocumentExtensions* svgExtensionsIfExists() { return m_svgExtensions.get(); }
+     WEBCORE_EXPORT SVGDocumentExtensions& svgExtensions();
+ 
+-    void initSecurityContext();
++    void initSecurityContext(RefPtr<SecurityOriginPolicy>&& = nullptr);
+     void initContentSecurityPolicy();
+ 
+     void inheritPolicyContainerFrom(const PolicyContainer&) final;
+@@ -2223,10 +2223,13 @@ class Document
+         NonRenderedPlaceholder = 1 << 1
+     };
+     WEBCORE_EXPORT Document(LocalFrame*, const Settings&, const URL&, DocumentClasses = { }, OptionSet<ConstructionFlag> = { }, std::optional<ScriptExecutionContextIdentifier> = std::nullopt);
++    Document(Document& contextDocument, const URL&, RefPtr<SecurityOriginPolicy>&&, DocumentClasses = { });
+ 
+     void clearXMLVersion() { m_xmlVersion = String(); }
+ 
+ private:
++    Document(LocalFrame*, Document* contextDocument, RefPtr<SecurityOriginPolicy>&&, const Settings&, const URL&, DocumentClasses, OptionSet<ConstructionFlag>, std::optional<ScriptExecutionContextIdentifier>);
++
+     enum class PopoverListType : bool { Auto, Hint };
+     void addPopoverToList(PopoverListType, HTMLElement&);
+     void removePopoverFromList(PopoverListType, HTMLElement&);
+diff --git a/Source/WebCore/dom/SecurityContext.cpp b/Source/WebCore/dom/SecurityContext.cpp
+index 147151f93fa56..5dcd5ea930cba 100644
+--- a/Source/WebCore/dom/SecurityContext.cpp
++++ b/Source/WebCore/dom/SecurityContext.cpp
+@@ -53,6 +53,19 @@ void SecurityContext::setSecurityOriginPolicy(RefPtr<SecurityOriginPolicy>&& sec
+         securityOriginDidChange();
+ }
+ 
++void SecurityContext::setSecurityOriginPolicyAndEmptyContentSecurityPolicy(RefPtr<SecurityOriginPolicy>&& securityOriginPolicy)
++{
++    ASSERT(!m_securityOriginPolicy);
++    ASSERT(!m_contentSecurityPolicy);
++    m_hasEmptyContentSecurityPolicy = true;
++    if (securityOriginPolicy) {
++        setSecurityOriginPolicy(WTF::move(securityOriginPolicy));
++        return;
++    }
++    m_haveInitializedSecurityOrigin = true;
++    m_hasEmptySecurityOriginPolicy = true;
++}
++
+ SUPPRESS_NODELETE ContentSecurityPolicy* SecurityContext::contentSecurityPolicy()
+ {
+     if (!m_contentSecurityPolicy && m_hasEmptyContentSecurityPolicy)
+diff --git a/Source/WebCore/dom/SecurityContext.h b/Source/WebCore/dom/SecurityContext.h
+index 12bcc61461c15..68ba4a28bc267 100644
+--- a/Source/WebCore/dom/SecurityContext.h
++++ b/Source/WebCore/dom/SecurityContext.h
+@@ -78,7 +78,7 @@ class SecurityContext {
+     //       context that already contains content.
+     void setContentSecurityPolicy(std::unique_ptr<ContentSecurityPolicy>&&);
+ 
+-    inline void setEmptySecurityOriginPolicyAndContentSecurityPolicy();
++    void setSecurityOriginPolicyAndEmptyContentSecurityPolicy(RefPtr<SecurityOriginPolicy>&&);
+ 
+     const CrossOriginEmbedderPolicy& crossOriginEmbedderPolicy() const LIFETIME_BOUND { return m_crossOriginEmbedderPolicy; }
+     void setCrossOriginEmbedderPolicy(const CrossOriginEmbedderPolicy& crossOriginEmbedderPolicy) { m_crossOriginEmbedderPolicy = crossOriginEmbedderPolicy; }
+@@ -159,13 +159,4 @@ class SecurityContext {
+     bool m_hasEmptyContentSecurityPolicy { false };
+ };
+ 
+-void SecurityContext::setEmptySecurityOriginPolicyAndContentSecurityPolicy()
+-{
+-    ASSERT(!m_securityOriginPolicy);
+-    ASSERT(!m_contentSecurityPolicy);
+-    m_haveInitializedSecurityOrigin = true;
+-    m_hasEmptySecurityOriginPolicy = true;
+-    m_hasEmptyContentSecurityPolicy = true;
+-}
+-
+ } // namespace WebCore
+diff --git a/Source/WebCore/dom/SerializedNode.cpp b/Source/WebCore/dom/SerializedNode.cpp
+index 7a73808842422..b9942a7e96de6 100644
+--- a/Source/WebCore/dom/SerializedNode.cpp
++++ b/Source/WebCore/dom/SerializedNode.cpp
+@@ -100,7 +100,6 @@ Ref<Node> SerializedNode::deserialize(SerializedNode&& serializedNode, WebCore::
+     }, [&] (SerializedNode::Document&& serializedDocument) -> Ref<Node> {
+         return WebCore::Document::createCloned(
+             serializedDocument.type,
+-            document.settings(),
+             serializedDocument.url,
+             serializedDocument.baseURL,
+             serializedDocument.aboutBaseURL,
+diff --git a/Source/WebCore/dom/XMLDocument.cpp b/Source/WebCore/dom/XMLDocument.cpp
+index 95a592b57378b..e7548ffdf70c2 100644
+--- a/Source/WebCore/dom/XMLDocument.cpp
++++ b/Source/WebCore/dom/XMLDocument.cpp
+@@ -40,6 +40,13 @@ Ref<XMLDocument> XMLDocument::createXHTML(LocalFrame* frame, const Settings& set
+     return document;
+ }
+ 
++Ref<XMLDocument> XMLDocument::createXHTML(Document& contextDocument, const URL& url, RefPtr<SecurityOriginPolicy>&& securityOriginPolicy)
++{
++    Ref document = adoptRef(*new XMLDocument(contextDocument, url, WTF::move(securityOriginPolicy), { DocumentClass::XML, DocumentClass::XHTML }));
++    document->addToContextsMap();
++    return document;
++}
++
+ XMLDocument::~XMLDocument() = default;
+ 
+ } // namespace WebCore
+diff --git a/Source/WebCore/dom/XMLDocument.h b/Source/WebCore/dom/XMLDocument.h
+index 5ed9143c640a1..349d6a483cdf2 100644
+--- a/Source/WebCore/dom/XMLDocument.h
++++ b/Source/WebCore/dom/XMLDocument.h
+@@ -41,15 +41,28 @@ class XMLDocument : public Document {
+         return document;
+     }
+ 
++    static Ref<XMLDocument> create(Document& contextDocument, const URL& url, RefPtr<SecurityOriginPolicy>&& securityOriginPolicy)
++    {
++        Ref document = adoptRef(*new XMLDocument(contextDocument, url, WTF::move(securityOriginPolicy), { DocumentClass::XML }));
++        document->addToContextsMap();
++        return document;
++    }
++
+     ~XMLDocument();
+ 
+     WEBCORE_EXPORT static Ref<XMLDocument> createXHTML(LocalFrame*, const Settings&, const URL&);
++    static Ref<XMLDocument> createXHTML(Document& contextDocument, const URL&, RefPtr<SecurityOriginPolicy>&&);
+ 
+ protected:
+     XMLDocument(LocalFrame* frame, const Settings& settings, const URL& url, DocumentClasses documentClasses = { })
+         : Document(frame, settings, url, documentClasses | DocumentClasses(DocumentClass::XML))
+     {
+     }
++
++    XMLDocument(Document& contextDocument, const URL& url, RefPtr<SecurityOriginPolicy>&& securityOriginPolicy, DocumentClasses documentClasses = { })
++        : Document(contextDocument, url, WTF::move(securityOriginPolicy), documentClasses | DocumentClasses(DocumentClass::XML))
++    {
++    }
+ };
+ 
+ } // namespace WebCore
+diff --git a/Source/WebCore/html/HTMLDocument.cpp b/Source/WebCore/html/HTMLDocument.cpp
+index b764ee507f57b..b9d0f4dce8881 100644
+--- a/Source/WebCore/html/HTMLDocument.cpp
++++ b/Source/WebCore/html/HTMLDocument.cpp
+@@ -102,6 +102,12 @@ HTMLDocument::HTMLDocument(LocalFrame* frame, const Settings& settings, const UR
+     clearXMLVersion();
+ }
+ 
++HTMLDocument::HTMLDocument(Document& contextDocument, const URL& url, RefPtr<SecurityOriginPolicy>&& securityOriginPolicy)
++    : Document(contextDocument, url, WTF::move(securityOriginPolicy), { DocumentClass::HTML })
++{
++    clearXMLVersion();
++}
++
+ HTMLDocument::~HTMLDocument() = default;
+ 
+ Ref<DocumentParser> HTMLDocument::createParser()
+diff --git a/Source/WebCore/html/HTMLDocument.h b/Source/WebCore/html/HTMLDocument.h
+index 86d4d6605f5cb..e787370b8666a 100644
+--- a/Source/WebCore/html/HTMLDocument.h
++++ b/Source/WebCore/html/HTMLDocument.h
+@@ -32,6 +32,7 @@ class HTMLDocument : public Document {
+     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(HTMLDocument);
+ public:
+     static Ref<HTMLDocument> create(LocalFrame*, const Settings&, const URL&, std::optional<ScriptExecutionContextIdentifier> = std::nullopt);
++    static Ref<HTMLDocument> create(Document& contextDocument, const URL&, RefPtr<SecurityOriginPolicy>&&);
+     static Ref<HTMLDocument> createSynthesizedDocument(LocalFrame&, const URL&);
+     virtual ~HTMLDocument();
+     
+@@ -55,6 +56,7 @@ class HTMLDocument : public Document {
+ 
+ protected:
+     WEBCORE_EXPORT HTMLDocument(LocalFrame*, const Settings&, const URL&, std::optional<ScriptExecutionContextIdentifier>, DocumentClasses = { }, OptionSet<ConstructionFlag> = { });
++    HTMLDocument(Document& contextDocument, const URL&, RefPtr<SecurityOriginPolicy>&&);
+ 
+ private:
+     bool isFrameSet() const final;
+@@ -71,6 +73,13 @@ inline Ref<HTMLDocument> HTMLDocument::create(LocalFrame* frame, const Settings&
+     return document;
+ }
+ 
++inline Ref<HTMLDocument> HTMLDocument::create(Document& contextDocument, const URL& url, RefPtr<SecurityOriginPolicy>&& securityOriginPolicy)
++{
++    Ref document = adoptRef(*new HTMLDocument(contextDocument, url, WTF::move(securityOriginPolicy)));
++    document->addToContextsMap();
++    return document;
++}
++
+ } // namespace WebCore
+ 
+ SPECIALIZE_TYPE_TRAITS_BEGIN(WebCore::HTMLDocument)
+diff --git a/Source/WebCore/loader/DocumentWriter.cpp b/Source/WebCore/loader/DocumentWriter.cpp
+index 16e216cd830fb..421a0d24801b6 100644
+--- a/Source/WebCore/loader/DocumentWriter.cpp
++++ b/Source/WebCore/loader/DocumentWriter.cpp
+@@ -214,7 +214,6 @@ bool DocumentWriter::begin(const URL& urlReference, bool dispatch, Document* own
+         protect(frame->script())->updatePlatformScriptObjects();
+ 
+     frameLoader->setOutgoingReferrer(url);
+-    frame->setDocument(document.copyRef());
+ 
+     if (m_decoder)
+         document->setDecoder(m_decoder.copyRef());
+@@ -232,7 +231,17 @@ bool DocumentWriter::begin(const URL& urlReference, bool dispatch, Document* own
+         CheckedRef ownerContentSecurityPolicy = *ownerDocument->contentSecurityPolicy();
+         contentSecurityPolicy->copyStateFrom(ownerContentSecurityPolicy.ptr());
+         contentSecurityPolicy->setInsecureNavigationRequestsToUpgrade(ownerContentSecurityPolicy->takeNavigationRequestsToUpgrade());
+-    } else if (url.protocolIsAbout() || url.protocolIsData()) {
++    }
++
++    // Documents that inherit their origin, such as about:blank, keep the identifier they inherited.
++    if (RefPtr documentLoader = frameLoader->documentLoader()) {
++        if (auto agentClusterIdentifier = documentLoader->agentClusterAssignment().identifier; agentClusterIdentifier && !frameLoader->stateMachine().creatingInitialEmptyDocument())
++            document->setAgentClusterIdentifier(agentClusterIdentifier);
++    }
++
++    frame->setDocument(document.copyRef());
++
++    if (!ownerDocument && (url.protocolIsAbout() || url.protocolIsData())) {
+         // https://html.spec.whatwg.org/multipage/origin.html#determining-navigation-params-policy-container
+         RefPtr currentHistoryItem = frame->loader().history().currentItem();
+ 
+diff --git a/Source/WebCore/loader/FrameLoader.cpp b/Source/WebCore/loader/FrameLoader.cpp
+index 9c81cf0fc4ee3..6a6cb7f10e0bb 100644
+--- a/Source/WebCore/loader/FrameLoader.cpp
++++ b/Source/WebCore/loader/FrameLoader.cpp
+@@ -987,10 +987,6 @@ void FrameLoader::didBeginDocument(bool dispatch, LocalDOMWindow* previousWindow
+             }
+         }
+ 
+-        // Documents that inherit their origin, such as about:blank, keep the identifier they inherited.
+-        if (auto agentClusterIdentifier = documentLoader->agentClusterAssignment().identifier; agentClusterIdentifier && !m_stateMachine.creatingInitialEmptyDocument())
+-            document->setAgentClusterIdentifier(agentClusterIdentifier);
+-
+         String referrerPolicy = documentLoader->response().httpHeaderField(HTTPHeaderName::ReferrerPolicy);
+         if (!referrerPolicy.isNull())
+             document->processReferrerPolicy(referrerPolicy, ReferrerPolicySource::HTTPHeader);
+diff --git a/Source/WebCore/page/LocalFrame.cpp b/Source/WebCore/page/LocalFrame.cpp
+index 66000758b476d..034e86bbf0e06 100644
+--- a/Source/WebCore/page/LocalFrame.cpp
++++ b/Source/WebCore/page/LocalFrame.cpp
+@@ -115,6 +115,7 @@
+ #include "ScriptSourceCode.h"
+ #include "ScrollingCoordinator.h"
+ #include "SecurityOrigin.h"
++#include "SecurityOriginPolicy.h"
+ #include "ServiceWorkerGlobalScope.h"
+ #include "Settings.h"
+ #include "StyleComputedStyle+GettersInlines.h"
+diff --git a/Source/WebCore/svg/SVGDocument.cpp b/Source/WebCore/svg/SVGDocument.cpp
+index 6c0493de9f456..a0d497b8f7e1a 100644
+--- a/Source/WebCore/svg/SVGDocument.cpp
++++ b/Source/WebCore/svg/SVGDocument.cpp
+@@ -36,6 +36,11 @@ SVGDocument::SVGDocument(LocalFrame* frame, const Settings& settings, const URL&
+ {
+ }
+ 
++SVGDocument::SVGDocument(Document& contextDocument, const URL& url, RefPtr<SecurityOriginPolicy>&& securityOriginPolicy)
++    : XMLDocument(contextDocument, url, WTF::move(securityOriginPolicy), { DocumentClass::SVG })
++{
++}
++
+ SVGDocument::~SVGDocument() = default;
+ 
+ bool SVGDocument::zoomAndPanEnabled() const
+diff --git a/Source/WebCore/svg/SVGDocument.h b/Source/WebCore/svg/SVGDocument.h
+index aa3821158a54a..98218ee80a010 100644
+--- a/Source/WebCore/svg/SVGDocument.h
++++ b/Source/WebCore/svg/SVGDocument.h
+@@ -32,6 +32,7 @@ class SVGDocument final : public XMLDocument {
+     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(SVGDocument);
+ public:
+     static Ref<SVGDocument> create(LocalFrame*, const Settings&, const URL&);
++    static Ref<SVGDocument> create(Document& contextDocument, const URL&, RefPtr<SecurityOriginPolicy>&&);
+ 
+     ~SVGDocument();
+ 
+@@ -41,6 +42,7 @@ class SVGDocument final : public XMLDocument {
+ 
+ private:
+     SVGDocument(LocalFrame*, const Settings&, const URL&);
++    SVGDocument(Document& contextDocument, const URL&, RefPtr<SecurityOriginPolicy>&&);
+ 
+     FloatSize m_panningOffset;
+ };
+@@ -52,6 +54,13 @@ inline Ref<SVGDocument> SVGDocument::create(LocalFrame* frame, const Settings& s
+     return document;
+ }
+ 
++inline Ref<SVGDocument> SVGDocument::create(Document& contextDocument, const URL& url, RefPtr<SecurityOriginPolicy>&& securityOriginPolicy)
++{
++    Ref document = adoptRef(*new SVGDocument(contextDocument, url, WTF::move(securityOriginPolicy)));
++    document->addToContextsMap();
++    return document;
++}
++
+ } // namespace WebCore
+ 
+ SPECIALIZE_TYPE_TRAITS_BEGIN(WebCore::SVGDocument)
+diff --git a/Source/WebCore/xml/DOMParser.cpp b/Source/WebCore/xml/DOMParser.cpp
+index 33372edfe4660..527bcec187504 100644
+--- a/Source/WebCore/xml/DOMParser.cpp
++++ b/Source/WebCore/xml/DOMParser.cpp
+@@ -24,7 +24,6 @@
+ #include "HTMLDocument.h"
+ #include "SVGDocument.h"
+ #include "SecurityOriginPolicy.h"
+-#include "Settings.h"
+ #include "TrustedType.h"
+ #include "XMLDocument.h"
+ 
+@@ -32,7 +31,6 @@ namespace WebCore {
+ 
+ inline DOMParser::DOMParser(Document& contextDocument)
+     : m_contextDocument(contextDocument)
+-    , m_settings(contextDocument.settings())
+ {
+ }
+ 
+@@ -45,31 +43,27 @@ Ref<DOMParser> DOMParser::create(Document& contextDocument)
+ 
+ ExceptionOr<Ref<Document>> DOMParser::parseFromString(Variant<Ref<TrustedHTML>, String>&& string, const AtomString& contentType)
+ {
+-    auto stringValueHolder = trustedTypeCompliantString(protect(m_contextDocument->contextDocument()), WTF::move(string), "DOMParser parseFromString"_s);
++    Ref contextDocument = *m_contextDocument;
++    auto stringValueHolder = trustedTypeCompliantString(protect(contextDocument->contextDocument()), WTF::move(string), "DOMParser parseFromString"_s);
+ 
+     if (stringValueHolder.hasException())
+         return stringValueHolder.releaseException();
+ 
+     RefPtr<Document> document;
+     if (contentType == textHTMLContentTypeAtom())
+-        document = HTMLDocument::create(nullptr, m_settings, URL { });
++        document = HTMLDocument::create(contextDocument, URL { }, contextDocument->securityOriginPolicy());
+     else if (contentType == applicationXHTMLContentTypeAtom())
+-        document = XMLDocument::createXHTML(nullptr, m_settings, URL { });
++        document = XMLDocument::createXHTML(contextDocument, URL { }, contextDocument->securityOriginPolicy());
+     else if (contentType == imageSVGContentTypeAtom())
+-        document = SVGDocument::create(nullptr, m_settings, URL { });
++        document = SVGDocument::create(contextDocument, URL { }, contextDocument->securityOriginPolicy());
+     else if (contentType == textXMLContentTypeAtom() || contentType == applicationXMLContentTypeAtom()) {
+-        document = XMLDocument::create(nullptr, m_settings, URL { });
++        document = XMLDocument::create(contextDocument, URL { }, contextDocument->securityOriginPolicy());
+         document->overrideMIMEType(contentType);
+     } else
+         return Exception { ExceptionCode::TypeError };
+ 
+-    if (m_contextDocument) {
+-        document->setContextDocument(*m_contextDocument);
+-        document->setURL(URL { protect(m_contextDocument)->url() });
+-    }
++    document->setURL(URL { contextDocument->url() });
+     document->setMarkupUnsafe(stringValueHolder.releaseReturnValue(), { });
+-    if (m_contextDocument)
+-        document->setSecurityOriginPolicy(m_contextDocument->securityOriginPolicy());
+     return document.releaseNonNull();
+ }
+ 
+diff --git a/Source/WebCore/xml/DOMParser.h b/Source/WebCore/xml/DOMParser.h
+index eead2a2720337..0ee4066c8fb89 100644
+--- a/Source/WebCore/xml/DOMParser.h
++++ b/Source/WebCore/xml/DOMParser.h
+@@ -26,7 +26,6 @@ namespace WebCore {
+ 
+ class Document;
+ class WeakPtrImplWithEventTargetData;
+-class Settings;
+ class TrustedHTML;
+ template<typename> class ExceptionOr;
+ 
+@@ -41,7 +40,6 @@ class DOMParser : public RefCounted<DOMParser> {
+     explicit DOMParser(Document& contextDocument);
+ 
+     WeakPtr<Document, WeakPtrImplWithEventTargetData> m_contextDocument;
+-    const Ref<const Settings> m_settings;
+ };
+ 
+ }
+diff --git a/Source/WebCore/xml/XMLHttpRequest.cpp b/Source/WebCore/xml/XMLHttpRequest.cpp
+index 2dcc32d227831..dc4bcf48b6c0f 100644
+--- a/Source/WebCore/xml/XMLHttpRequest.cpp
++++ b/Source/WebCore/xml/XMLHttpRequest.cpp
+@@ -174,12 +174,10 @@ ExceptionOr<Document*> XMLHttpRequest::responseXML()
+         } else {
+             RefPtr<Document> responseDocument;
+             if (isHTML)
+-                responseDocument = HTMLDocument::create(nullptr, document->settings(), m_response.url(), { });
++                responseDocument = HTMLDocument::create(document, m_response.url(), document->securityOriginPolicy());
+             else
+-                responseDocument = XMLDocument::create(nullptr, document->settings(), m_response.url());
++                responseDocument = XMLDocument::create(document, m_response.url(), document->securityOriginPolicy());
+             responseDocument->overrideLastModified(m_response.lastModified());
+-            responseDocument->setContextDocument(document.get());
+-            responseDocument->setSecurityOriginPolicy(document->securityOriginPolicy());
+             responseDocument->overrideMIMEType(mimeType);
+             responseDocument->setMarkupUnsafe(m_responseBuilder.toStringPreserveCapacity(), { });
+             if (m_decoder)

@@ -1,0 +1,464 @@
+From ff4dea1e5efdba4180a827720f2ab86f029f5013 Mon Sep 17 00:00:00 2001
+From: Roberto Rodriguez <roberto_rodriguez2@apple.com>
+Date: Tue, 8 Dec 2026 10:25:18 -0800
+Subject: [PATCH] [Site Isolation] frame-ancestors violation reports in
+ WebContent process omit the HTTP Referer header on provisional frames
+ https://bugs.webkit.org/show_bug.cgi?id=334710 rdar://194495514
+
+Reviewed by Anne van Kesteren and Alex Christensen.
+
+In PingLoader, sendViolationReport computes the HTTP Referer header from
+frame.loader().outgoingReferrerURL(), which is incorrect when DocumentLoader checks
+frame-ancestors in the WebContent process before a frame has committed a document. Both a
+newly created iframe and, under site isolation, a cross-site navigation in a provisional
+LocalFrame have an empty outgoingReferrerURL(), omitting the HTTP Referer header on the
+report POST. Also, checkFrameAncestors walks ancestorFrames<LocalFrame>(frame), skipping
+RemoteFrames and provisional parents.
+
+Fix by falling back to the httpReferrer() of provisionalDocumentLoader() when
+outgoingReferrerURL() is empty, and walking ancestor Frames from frame.tree().parent() or
+provisionalParentFrame() using frameDocumentSecurityOrigin().
+
+Tests: imported/w3c/web-platform-tests/content-security-policy/reporting/report-frame-ancestors-from-serviceworker.https.sub.html
+       imported/w3c/web-platform-tests/content-security-policy/reporting/support/service-worker-frame-helper.html
+
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting/report-frame-ancestors-from-serviceworker.https.sub-expected.txt: Added.
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting/report-frame-ancestors-from-serviceworker.https.sub.html: Added.
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting/support/service-worker-frame-ancestors.js: Added.
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting/support/service-worker-frame-helper.html: Added.
+* LayoutTests/imported/w3c/web-platform-tests/reporting/resources/report.py:
+(main):
+* Source/WebCore/loader/PingLoader.cpp:
+(WebCore::PingLoader::sendViolationReport):
+* Source/WebCore/page/csp/ContentSecurityPolicyDirectiveList.cpp:
+(WebCore::ancestorFramesOfPossiblyProvisionalFrame):
+(WebCore::checkFrameAncestors):
+* Source/WebCore/page/LocalFrame.cpp:
+* Source/WebCore/page/LocalFrame.h:
+
+Canonical link: https://commits.webkit.org/329192@main
+---
+ ...-from-serviceworker.https.sub-expected.txt |   6 +
+ ...ncestors-from-serviceworker.https.sub.html | 203 ++++++++++++++++++
+ .../support/service-worker-frame-ancestors.js |  31 +++
+ .../support/service-worker-frame-helper.html  |  56 +++++
+ .../reporting/resources/report.py             |   1 +
+ Source/WebCore/loader/PingLoader.cpp          |   7 +-
+ Source/WebCore/page/LocalFrame.cpp            |   7 +
+ Source/WebCore/page/LocalFrame.h              |   1 +
+ .../ContentSecurityPolicyDirectiveList.cpp    |  10 +-
+ 9 files changed, 317 insertions(+), 5 deletions(-)
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting/report-frame-ancestors-from-serviceworker.https.sub-expected.txt
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting/report-frame-ancestors-from-serviceworker.https.sub.html
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting/support/service-worker-frame-ancestors.js
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting/support/service-worker-frame-helper.html
+
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting/report-frame-ancestors-from-serviceworker.https.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting/report-frame-ancestors-from-serviceworker.https.sub-expected.txt
+new file mode 100644
+index 0000000000000..8a648777a735c
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting/report-frame-ancestors-from-serviceworker.https.sub-expected.txt
+@@ -0,0 +1,6 @@
++
++PASS Enforced 'frame-ancestors' violation when a committed iframe navigates cross-site to a service worker response sends a report with the HTTP Referer header.
++PASS Report-Only 'frame-ancestors' violation when a committed iframe navigates cross-site to a service worker response sends a report with the HTTP Referer header.
++PASS Enforced 'frame-ancestors' violation on a new cross-site service worker iframe sends a report with the HTTP Referer header.
++PASS Enforced 'frame-ancestors' violation on a nested A -> B -> A service worker iframe sends a report with the cross-site parent HTTP Referer header.
++
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting/report-frame-ancestors-from-serviceworker.https.sub.html b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting/report-frame-ancestors-from-serviceworker.https.sub.html
+new file mode 100644
+index 0000000000000..98d285a6e1015
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting/report-frame-ancestors-from-serviceworker.https.sub.html
+@@ -0,0 +1,203 @@
++<!DOCTYPE html>
++<html>
++<head>
++  <meta charset="utf-8">
++  <meta name="timeout" content="long">
++  <title>CSP frame-ancestors violation reporting for cross-site and nested service worker responses</title>
++  <script src="/resources/testharness.js"></script>
++  <script src="/resources/testharnessreport.js"></script>
++</head>
++<body>
++<script>
++"use strict";
++
++const EMBEDDER_ORIGIN = "https://{{host}}:{{ports[https][0]}}";
++const CROSS_SITE_ORIGIN = "https://{{hosts[alt][]}}:{{ports[https][0]}}";
++const SUPPORT_PATH = "/content-security-policy/reporting/support";
++
++let nextId = 0;
++function uniqueId(prefix) {
++  return `${prefix}-${++nextId}`;
++}
++
++function waitForMessage(id, expectedState) {
++  return new Promise(resolve => {
++    window.addEventListener("message", function onMessage(event) {
++      if (event.data && event.data.id === id && event.data.state === expectedState) {
++        window.removeEventListener("message", onMessage);
++        resolve(event.data);
++      }
++    });
++  });
++}
++
++async function registerServiceWorkerOnOrigin(origin) {
++  const id = uniqueId("register");
++  const iframe = document.createElement("iframe");
++  const registered = waitForMessage(id, "registered");
++  const params = new URLSearchParams({ action: "register", id });
++  iframe.src = `${origin}${SUPPORT_PATH}/service-worker-frame-helper.html?${params}`;
++  document.body.appendChild(iframe);
++  await registered;
++  iframe.remove();
++}
++
++function swFrameURL(origin, id, policy, extraParams = {}) {
++  const params = new URLSearchParams({ id, policy, ...extraParams });
++  return `${origin}${SUPPORT_PATH}/sw-scope/frame.html?${params}`;
++}
++
++async function fetchViolationReport(reportID) {
++  const response = await fetch(`${EMBEDDER_ORIGIN}/reporting/resources/report.py?op=retrieve_report&timeout=3&reportID=${reportID}`);
++  return response.json();
++}
++
++async function expectFrameBlocked(t, iframe, id, startNavigation) {
++  let didLoadDocument = false;
++  function onMessage(event) {
++    if (event.data && event.data.id === id && event.data.state === "loaded")
++      didLoadDocument = true;
++  }
++  window.addEventListener("message", onMessage);
++  t.add_cleanup(() => window.removeEventListener("message", onMessage));
++
++  const loadSettled = new Promise(resolve => {
++    iframe.addEventListener("load", () => t.step_timeout(resolve, 0), { once: true });
++  });
++  startNavigation();
++  await loadSettled;
++  assert_false(didLoadDocument, "Service worker response disallowed by frame-ancestors should be blocked.");
++}
++
++async function expectFrameAllowed(iframe, id, startNavigation) {
++  const loaded = waitForMessage(id, "loaded");
++  const loadEvent = new Promise(resolve => iframe.addEventListener("load", resolve, { once: true }));
++  startNavigation();
++  await Promise.all([loaded, loadEvent]);
++}
++
++async function createCommittedFrame(t, origin) {
++  const bootstrapId = uniqueId("committed-bootstrap");
++  const iframe = document.createElement("iframe");
++  t.add_cleanup(() => iframe.remove());
++
++  const bootstrapDone = Promise.all([
++    waitForMessage(bootstrapId, "ready"),
++    new Promise(resolve => iframe.addEventListener("load", resolve, { once: true }))
++  ]);
++  iframe.src = `${origin}${SUPPORT_PATH}/service-worker-frame-helper.html?action=bootstrap&id=${bootstrapId}`;
++  document.body.appendChild(iframe);
++  await bootstrapDone;
++  return { iframe, bootstrapId };
++}
++
++promise_setup(async () => {
++  await registerServiceWorkerOnOrigin(CROSS_SITE_ORIGIN);
++  await registerServiceWorkerOnOrigin(EMBEDDER_ORIGIN);
++});
++
++promise_test(async t => {
++  const { iframe, bootstrapId } = await createCommittedFrame(t, EMBEDDER_ORIGIN);
++  const navId = uniqueId("committed-cross-site-enforced");
++  const reportID = crypto.randomUUID();
++  const reportURI = `${CROSS_SITE_ORIGIN}/reporting/resources/report.py?op=put&reportID=${reportID}`;
++  const frameURL = swFrameURL(CROSS_SITE_ORIGIN, navId, "'none'", { reportURI });
++
++  await expectFrameBlocked(t, iframe, navId, () => {
++    iframe.contentWindow.postMessage({
++      id: bootstrapId,
++      navigateTo: frameURL
++    }, "*");
++  });
++
++  const reports = await fetchViolationReport(reportID);
++  assert_equals(reports.length, 1, "Expected one CSP violation report.");
++  assert_equals(reports[0]["csp-report"]["effective-directive"], "frame-ancestors");
++  assert_equals(reports[0]["csp-report"]["document-uri"], frameURL);
++  assert_equals(reports[0]["csp-report"]["blocked-uri"], frameURL);
++  assert_equals(reports[0]["csp-report"]["referrer"], `${EMBEDDER_ORIGIN}/`);
++  assert_equals(reports[0]["metadata"]["referer"], `${EMBEDDER_ORIGIN}/`);
++}, "Enforced 'frame-ancestors' violation when a committed iframe navigates cross-site to a service worker response sends a report with the HTTP Referer header.");
++
++promise_test(async t => {
++  const { iframe, bootstrapId } = await createCommittedFrame(t, EMBEDDER_ORIGIN);
++  const navId = uniqueId("committed-cross-site-report-only");
++  const reportID = crypto.randomUUID();
++  const reportURI = `${CROSS_SITE_ORIGIN}/reporting/resources/report.py?op=put&reportID=${reportID}`;
++  const frameURL = swFrameURL(CROSS_SITE_ORIGIN, navId, "'none'", { reportURI, reportOnly: "true" });
++
++  await expectFrameAllowed(iframe, navId, () => {
++    iframe.contentWindow.postMessage({
++      id: bootstrapId,
++      navigateTo: frameURL
++    }, "*");
++  });
++
++  const reports = await fetchViolationReport(reportID);
++  assert_equals(reports.length, 1, "Expected one CSP violation report.");
++  assert_equals(reports[0]["csp-report"]["effective-directive"], "frame-ancestors");
++  assert_equals(reports[0]["csp-report"]["document-uri"], frameURL);
++  assert_equals(reports[0]["csp-report"]["blocked-uri"], frameURL);
++  assert_equals(reports[0]["csp-report"]["referrer"], `${EMBEDDER_ORIGIN}/`);
++  assert_equals(reports[0]["metadata"]["referer"], `${EMBEDDER_ORIGIN}/`);
++}, "Report-Only 'frame-ancestors' violation when a committed iframe navigates cross-site to a service worker response sends a report with the HTTP Referer header.");
++
++promise_test(async t => {
++  const id = uniqueId("provisional-cross-site-enforced");
++  const reportID = crypto.randomUUID();
++  const reportURI = `${CROSS_SITE_ORIGIN}/reporting/resources/report.py?op=put&reportID=${reportID}`;
++  const iframe = document.createElement("iframe");
++  t.add_cleanup(() => iframe.remove());
++
++  const frameURL = swFrameURL(CROSS_SITE_ORIGIN, id, "'none'", { reportURI });
++  await expectFrameBlocked(t, iframe, id, () => {
++    iframe.src = frameURL;
++    document.body.appendChild(iframe);
++  });
++
++  const reports = await fetchViolationReport(reportID);
++  assert_equals(reports.length, 1, "Expected one CSP violation report.");
++  assert_equals(reports[0]["csp-report"]["effective-directive"], "frame-ancestors");
++  assert_equals(reports[0]["csp-report"]["document-uri"], frameURL);
++  assert_equals(reports[0]["csp-report"]["blocked-uri"], frameURL);
++  assert_equals(reports[0]["csp-report"]["referrer"], `${EMBEDDER_ORIGIN}/`);
++  assert_equals(reports[0]["metadata"]["referer"], `${EMBEDDER_ORIGIN}/`);
++}, "Enforced 'frame-ancestors' violation on a new cross-site service worker iframe sends a report with the HTTP Referer header.");
++
++promise_test(async t => {
++  const innerId = uniqueId("aba-inner");
++  const outerId = uniqueId("aba-outer");
++  const reportID = crypto.randomUUID();
++  const reportURI = `${EMBEDDER_ORIGIN}/reporting/resources/report.py?op=put&reportID=${reportID}`;
++
++  const outer = document.createElement("iframe");
++  t.add_cleanup(() => outer.remove());
++
++  let innerLoaded = false;
++  function onMessage(event) {
++    if (event.data && event.data.id === innerId && event.data.state === "loaded")
++      innerLoaded = true;
++  }
++  window.addEventListener("message", onMessage);
++  t.add_cleanup(() => window.removeEventListener("message", onMessage));
++
++  const innerURL = swFrameURL(EMBEDDER_ORIGIN, innerId, "'self'", { reportURI });
++  const outerParams = new URLSearchParams({ action: "nest", id: outerId, src: innerURL });
++  const childOnload = waitForMessage(outerId, "child-onload");
++  outer.src = `${CROSS_SITE_ORIGIN}${SUPPORT_PATH}/service-worker-frame-helper.html?${outerParams}`;
++  document.body.appendChild(outer);
++  await childOnload;
++  await new Promise(resolve => t.step_timeout(resolve, 0));
++  assert_false(innerLoaded, "Nested iframe disallowed by frame-ancestors should be blocked.");
++
++  const reports = await fetchViolationReport(reportID);
++  assert_equals(reports.length, 1, "Expected one CSP violation report.");
++  assert_equals(reports[0]["csp-report"]["effective-directive"], "frame-ancestors");
++  assert_equals(reports[0]["csp-report"]["document-uri"], innerURL);
++  assert_equals(reports[0]["csp-report"]["blocked-uri"], innerURL);
++  assert_equals(reports[0]["csp-report"]["referrer"], `${CROSS_SITE_ORIGIN}/`);
++  assert_equals(reports[0]["metadata"]["referer"], `${CROSS_SITE_ORIGIN}/`);
++}, "Enforced 'frame-ancestors' violation on a nested A -> B -> A service worker iframe sends a report with the cross-site parent HTTP Referer header.");
++</script>
++</body>
++</html>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting/support/service-worker-frame-ancestors.js b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting/support/service-worker-frame-ancestors.js
+new file mode 100644
+index 0000000000000..6b7e99953517d
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting/support/service-worker-frame-ancestors.js
+@@ -0,0 +1,31 @@
++self.addEventListener("install", event => {
++  event.waitUntil(self.skipWaiting());
++});
++
++self.addEventListener("activate", event => {
++  event.waitUntil(self.clients.claim());
++});
++
++self.addEventListener("fetch", event => {
++  const url = new URL(event.request.url);
++  if (!url.pathname.endsWith("/sw-scope/frame.html"))
++    return;
++
++  const id = url.searchParams.get("id") || "";
++  const policy = url.searchParams.get("policy") || "'none'";
++  const reportURI = url.searchParams.get("reportURI");
++  const reportOnly = url.searchParams.get("reportOnly") === "true";
++  const directive = reportURI ? `frame-ancestors ${policy}; report-uri ${reportURI}` : `frame-ancestors ${policy}`;
++  const headerName = reportOnly ? "Content-Security-Policy-Report-Only" : "Content-Security-Policy";
++  const headers = new Headers({
++    "Content-Type": "text/html; charset=utf-8",
++    [headerName]: directive
++  });
++
++  const body = `<!DOCTYPE html>
++<script>
++  window.top.postMessage({ id: ${JSON.stringify(id)}, state: "loaded" }, "*");
++</script>`;
++
++  event.respondWith(new Response(body, { status: 200, headers }));
++});
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting/support/service-worker-frame-helper.html b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting/support/service-worker-frame-helper.html
+new file mode 100644
+index 0000000000000..16ebea1242805
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/reporting/support/service-worker-frame-helper.html
+@@ -0,0 +1,56 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<body>
++<script>
++"use strict";
++
++const params = new URLSearchParams(location.search);
++const action = params.get("action");
++const id = params.get("id");
++
++async function waitForActivated(registration) {
++  const worker = registration.installing || registration.waiting || registration.active;
++  if (worker.state === "activated")
++    return;
++  await new Promise(resolve => {
++    worker.addEventListener("statechange", function onStateChange() {
++      if (worker.state === "activated") {
++        worker.removeEventListener("statechange", onStateChange);
++        resolve();
++      }
++    });
++  });
++}
++
++async function run() {
++  if (action === "register") {
++    const existing = await navigator.serviceWorker.getRegistration("./sw-scope/");
++    if (existing)
++      await existing.unregister();
++    const registration = await navigator.serviceWorker.register(
++      "./service-worker-frame-ancestors.js",
++      { scope: "./sw-scope/" }
++    );
++    await waitForActivated(registration);
++    window.top.postMessage({ id, state: "registered" }, "*");
++  } else if (action === "bootstrap") {
++    window.addEventListener("message", event => {
++      if (event.data && event.data.id === id && event.data.navigateTo)
++        location.href = event.data.navigateTo;
++    });
++    window.addEventListener("load", () => {
++      window.top.postMessage({ id, state: "ready" }, "*");
++    }, { once: true });
++  } else if (action === "nest") {
++    const iframe = document.createElement("iframe");
++    iframe.addEventListener("load", () => {
++      window.top.postMessage({ id, state: "child-onload" }, "*");
++    }, { once: true });
++    iframe.src = params.get("src");
++    document.body.appendChild(iframe);
++  }
++}
++
++run();
++</script>
++</body>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/reporting/resources/report.py b/LayoutTests/imported/w3c/web-platform-tests/reporting/resources/report.py
+index b5ee0c07d863e..c6c05fcf297f0 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/reporting/resources/report.py
++++ b/LayoutTests/imported/w3c/web-platform-tests/reporting/resources/report.py
+@@ -120,6 +120,7 @@ def main(request, response):
+   for report in new_reports:
+     report[u"metadata"] = {
+       u"content_type": isomorphic_decode(request.headers[b"Content-Type"]),
++      u"referer": isomorphic_decode(request.headers.get(b"Referer", b"")),
+     }
+ 
+   with request.server.stash.lock:
+diff --git a/Source/WebCore/loader/PingLoader.cpp b/Source/WebCore/loader/PingLoader.cpp
+index 2b7c5c2c857ad..089b6ada4c2f0 100644
+--- a/Source/WebCore/loader/PingLoader.cpp
++++ b/Source/WebCore/loader/PingLoader.cpp
+@@ -244,7 +244,12 @@ void PingLoader::sendViolationReport(LocalFrame& frame, URL&& violationReportURL
+     if (reportType == ViolationReportType::ContentSecurityPolicy)
+         frame.loader().updateRequestAndAddExtraFields(request, IsMainResource::No);
+ 
+-    String referrer = SecurityPolicy::generateReferrerHeader(document->referrerPolicy(), reportURL, frame.loader().outgoingReferrerURL(), OriginAccessPatternsForWebProcess::singleton());
++    auto outgoingReferrerURL = frame.loader().outgoingReferrerURL();
++    if (outgoingReferrerURL.isEmpty()) {
++        if (RefPtr documentLoader = frame.loader().provisionalDocumentLoader())
++            outgoingReferrerURL = URL { documentLoader->request().httpReferrer() };
++    }
++    auto referrer = SecurityPolicy::generateReferrerHeader(document->referrerPolicy(), reportURL, outgoingReferrerURL, OriginAccessPatternsForWebProcess::singleton());
+     if (!referrer.isEmpty())
+         request.setHTTPReferrer(referrer);
+ 
+diff --git a/Source/WebCore/page/LocalFrame.cpp b/Source/WebCore/page/LocalFrame.cpp
+index 81523298c0488..6207106f499f9 100644
+--- a/Source/WebCore/page/LocalFrame.cpp
++++ b/Source/WebCore/page/LocalFrame.cpp
+@@ -1859,6 +1859,13 @@ String LocalFrame::frameURLProtocol() const
+     return ""_s;
+ }
+ 
++FrameAncestorRange<Frame> ancestorFramesOfPossiblyProvisionalFrame(const LocalFrame& frame)
++{
++    if (RefPtr parent = frame.tree().parent())
++        return inclusiveAncestorFrames(parent.get());
++    return inclusiveAncestorFrames(protect(frame.loader().client())->provisionalParentFrame().get());
++}
++
+ #if PLATFORM(COCOA)
+ 
+ static bool nodeIsMouseFocusable(Node& node)
+diff --git a/Source/WebCore/page/LocalFrame.h b/Source/WebCore/page/LocalFrame.h
+index 5c01861dd3f20..5c0ae69320633 100644
+--- a/Source/WebCore/page/LocalFrame.h
++++ b/Source/WebCore/page/LocalFrame.h
+@@ -464,6 +464,7 @@ class LocalFrame final : public Frame {
+ };
+ 
+ WTF::TextStream& operator<<(WTF::TextStream&, const LocalFrame&);
++FrameAncestorRange<Frame> ancestorFramesOfPossiblyProvisionalFrame(const LocalFrame&);
+ 
+ } // namespace WebCore
+ 
+diff --git a/Source/WebCore/page/csp/ContentSecurityPolicyDirectiveList.cpp b/Source/WebCore/page/csp/ContentSecurityPolicyDirectiveList.cpp
+index a6e224241a044..2018befd8211f 100644
+--- a/Source/WebCore/page/csp/ContentSecurityPolicyDirectiveList.cpp
++++ b/Source/WebCore/page/csp/ContentSecurityPolicyDirectiveList.cpp
+@@ -28,9 +28,8 @@
+ #include "ContentSecurityPolicyDirectiveList.h"
+ 
+ #include "ContentSecurityPolicyDirectiveNames.h"
+-#include "DocumentSecurityOrigin.h"
+ #include "HTTPParsers.h"
+-#include "LocalFrameInlines.h"
++#include "LocalFrame.h"
+ #include "SecurityContext.h"
+ #include <wtf/Borrow.h>
+ #include <wtf/TZoneMallocInlines.h>
+@@ -114,8 +113,11 @@ static inline bool checkFrameAncestors(ContentSecurityPolicySourceListDirective*
+     if (!directive)
+         return true;
+     bool didReceiveRedirectResponse = false;
+-    for (Ref localFrame : ancestorFrames<LocalFrame>(frame)) {
+-        URL origin = urlFromOrigin(protect(protect(localFrame->document())->securityOrigin()));
++    for (Ref ancestor : ancestorFramesOfPossiblyProvisionalFrame(frame)) {
++        RefPtr securityOrigin = ancestor->frameDocumentSecurityOrigin();
++        if (!securityOrigin)
++            return false;
++        URL origin = urlFromOrigin(*securityOrigin);
+         if (!origin.isValid() || !directive->allows(origin, didReceiveRedirectResponse))
+             return false;
+     }

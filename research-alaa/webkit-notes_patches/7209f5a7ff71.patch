@@ -1,0 +1,971 @@
+From 7209f5a7ff71e01b488129fbd3eec5ecaef4a813 Mon Sep 17 00:00:00 2001
+From: David Kilzer <ddkilzer@apple.com>
+Date: Wed, 9 Dec 2026 12:46:07 -0800
+Subject: [PATCH] Add support to IDL preprocessor for evaluating
+ RELEASE_SECURITY_UPDATE(n) <https://bugs.webkit.org/show_bug.cgi?id=334654>
+ <rdar://193911199>
+
+Reviewed by Zak Ridouh.
+
+`preprocessor.pm` stops the build on `RELEASE_SECURITY_UPDATE(n)`,
+because the generators see only the define names that
+`generate-platform-args` collects, while that macro compares `n` with
+the value `<AppleFeatures/SecurityReleaseVersion.h>` gives
+`RELEASE_SECURITY_UPDATE_CURRENT`.
+
+Have clang read that header in the same run and pass the generators
+`RELEASE_SECURITY_UPDATE_CURRENT_N`, so `preprocessor.pm` compares `n`
+with the same level C++ uses.  The level is part of the name because
+Swift shares the Xcode response file and warns on a `-D` flag with a
+value.  Newer SDKs build the level into the header and older ones read
+it from `SAR_RELEASE`, so the probe takes the value from whichever
+header C++ includes, including a stand-in placed in an earlier include
+directory.  CMake builds forward the `-I` and `-isystem` flags in
+`CMAKE_CXX_FLAGS` to the generators' probe so that it finds the same
+header, and skip the probe for the Swift response file, which only
+Swift reads.  Run the probe only when `__has_include()` finds the
+header, not above an SDK version, because security-update SDKs for
+older OS releases ship it too.  Clang reads its input from standard
+input, which it leaves out of the dependency file, so CMake null builds
+stay clean without an empty input file.
+
+When the header gives no positive level (an older header in a build
+without `SAR_RELEASE`, or level 0), or the build has no header, pass a
+marker instead, and stop only at a line that uses
+`RELEASE_SECURITY_UPDATE(n)`, as WebKit C++ does under
+`-Wundef -Werror`.  Also stop on the probe's names used as plain
+defines, and on more than one level.
+
+Tests: Tools/Scripts/webkitperl/preprocessor_unittest/applyPreprocessor.pl
+       Tools/Scripts/webkitperl/preprocessor_unittest/generatePlatformArgs.pl
+
+* Source/WTF/Scripts/generate-platform-args:
+(macro_function_probe): Add.
+(macro_function_defines): Add.
+(definitions_from_dM): Renamed from platform_defines_from_dM.
+(platform_defines): Add.
+(generator_defines_from_dM): Add.
+(run_xcode_mode):
+(run_clang_command):
+(run_cmake_mode):
+(run_print_feature_defines_mode):
+(main):
+* Source/WTF/wtf/PlatformHave.h:
+* Source/WebCore/bindings/scripts/preprocessor.pm:
+(_evaluatePreprocessorDirectives):
+(_rejectMacroFunctionName): Add.
+(_isDefined): Add.
+(_defineValue): Add.
+(_macroFunctionValue): Add.
+(_evaluateCondition):
+* Source/cmake/WebKitMacros.cmake:
+(_webkit_platform_args_empty_input): Remove.
+(_webkit_cxx_include_flags): Add.
+(webkit_generate_platform_feature_defines_file):
+(_webkit_generate_platform_swift_args):
+* Tools/Scripts/webkitperl/preprocessor_unittest/applyPreprocessor.pl:
+* Tools/Scripts/webkitperl/preprocessor_unittest/generatePlatformArgs.pl:
+* Tools/Scripts/webkitperl/preprocessor_unittest/resources/platform/wtf/Platform.h:
+* Tools/Scripts/webkitperl/preprocessor_unittest/resources/security-release-level-5/AppleFeatures/SecurityReleaseVersion.h: Add.
+* Tools/Scripts/webkitperl/preprocessor_unittest/resources/security-release-level-7/AppleFeatures/SecurityReleaseVersion.h: Add.
+* Tools/Scripts/webkitperl/preprocessor_unittest/resources/security-release/AppleFeatures/SecurityReleaseVersion.h: Add.
+
+Canonical link: https://commits.webkit.org/329406@main
+---
+ Source/WTF/Scripts/generate-platform-args     | 103 +++++++--
+ Source/WTF/wtf/PlatformHave.h                 |   4 +
+ .../WebCore/bindings/scripts/preprocessor.pm  |  59 ++++-
+ Source/cmake/WebKitMacros.cmake               |  48 ++--
+ .../applyPreprocessor.pl                      |  90 +++++++-
+ .../generatePlatformArgs.pl                   | 210 ++++++++++++++----
+ .../resources/platform/wtf/Platform.h         |  11 +
+ .../AppleFeatures/SecurityReleaseVersion.h    |  31 +++
+ .../AppleFeatures/SecurityReleaseVersion.h    |  31 +++
+ .../AppleFeatures/SecurityReleaseVersion.h    |  31 +++
+ 10 files changed, 532 insertions(+), 86 deletions(-)
+ create mode 100644 Tools/Scripts/webkitperl/preprocessor_unittest/resources/security-release-level-5/AppleFeatures/SecurityReleaseVersion.h
+ create mode 100644 Tools/Scripts/webkitperl/preprocessor_unittest/resources/security-release-level-7/AppleFeatures/SecurityReleaseVersion.h
+ create mode 100644 Tools/Scripts/webkitperl/preprocessor_unittest/resources/security-release/AppleFeatures/SecurityReleaseVersion.h
+
+diff --git a/Source/WTF/Scripts/generate-platform-args b/Source/WTF/Scripts/generate-platform-args
+index 212434d722db0..24992dbcf3d65 100755
+--- a/Source/WTF/Scripts/generate-platform-args
++++ b/Source/WTF/Scripts/generate-platform-args
+@@ -25,25 +25,72 @@ import sys
+ #
+ #   cmake feature defines (--print-feature-defines): writes the truthy platform
+ #   define names to --output (or stdout) for the generators' --defines-file.
++#
++# The modes that feed the generators preprocess MACRO_FUNCTION_PROBES on stdin,
++# so the generators can evaluate a function-like macro such as
++# RELEASE_SECURITY_UPDATE(6) from the value its SDK header gives
++# RELEASE_SECURITY_UPDATE_CURRENT. --cmake feeds only Swift, so it does not.
+ 
+ DEFINE_RE = re.compile(r'^#define (\w+) (.+)', re.MULTILINE)
+ PLATFORM_PREFIX_RE = re.compile(r'^(HAVE_|USE_|ENABLE_|WTF_PLATFORM|ASSERT_|LOG_|RELEASE_LOG_|RC_REMOVE_SEC_ACCEL_)')
+ NEGATION_RE = re.compile(r'^!\s*(\w+)$')
+ STL_FEATURE_MACRO_RE = re.compile(r'^#define (__cpp_lib_\w+) (.+)', re.MULTILINE)
++POSITIVE_NUMBER_RE = re.compile(r'^[1-9][0-9]*$')
++
++# Each function-like macro NAME(n) the generators' preprocessor evaluates as
++# NAME_CURRENT >= n, the wtf/Platform.h condition for SDKs that ship its
++# headers, and the headers.
++MACRO_FUNCTION_PROBES = [
++    ('RELEASE_SECURITY_UPDATE', 'USE(APPLE_INTERNAL_SDK) && HAVE(SECURITY_RELEASE_VERSION_H)', ['AppleFeatures/SecurityReleaseVersion.h']),
++]
++
++
++def macro_function_probe():
++    """Return the clang input that defines NAME_IS_MACRO_FUNCTION for each
++    macro, so the generators can reject NAME used as a plain define, and, on an
++    SDK that ships the macro's headers, includes them and defines NAME_PROBED.
++    A missing header on such an SDK fails the build."""
++    lines = []
++    for name, condition, headers in MACRO_FUNCTION_PROBES:
++        lines.append(f'#define {name}_IS_MACRO_FUNCTION 1')
++        lines.append(f'#if {condition}')
++        lines.extend(f'#include <{header}>' for header in headers)
++        lines.append(f'#define {name}_PROBED 1')
++        lines.append('#endif')
++    return '\n'.join(lines) + '\n'
++
++
++def macro_function_defines(definitions):
++    """Return the generators' defines for MACRO_FUNCTION_PROBES: NAME_IS_MACRO_FUNCTION,
++    and, where the headers were probed, NAME_CURRENT_<n> when they give NAME_CURRENT a
++    positive number, or else NAME_CURRENT_INVALID, so only a use of NAME(n) fails.
++    The level is part of the name because Swift, which shares the Xcode response
++    file, warns on a -D flag with a value."""
++    defines = []
++    for name, _, _ in MACRO_FUNCTION_PROBES:
++        defines.append(f'{name}_IS_MACRO_FUNCTION')
++        if definitions.get(f'{name}_PROBED') != 1:
++            continue
++        current = str(definitions.get(f'{name}_CURRENT', ''))
++        if POSITIVE_NUMBER_RE.match(current):
++            defines.append(f'{name}_CURRENT_{current}')
++        else:
++            defines.append(f'{name}_CURRENT_INVALID')
++    return defines
+ 
+ 
+-def platform_defines_from_dM(stdout):
+-    """Parse `clang -E -dM` output and return the names of the truthy
+-    HAVE_/USE_/ENABLE_/WTF_PLATFORM_/ASSERT_/LOG_/RELEASE_LOG_/RC_REMOVE_SEC_ACCEL_
+-    macros. Resolves simple macro indirection and negation (`!NAME`): clang
+-    -dM emits macros alphabetically rather than topologically, so a macro may
+-    reference another we have not yet seen; iterate to a fixed point with a
+-    bound to avoid recursive definitions looping forever.
++def definitions_from_dM(stdout):
++    """Parse `clang -E -dM` output into a {name: value} dict. Resolves simple
++    macro indirection and negation (`!NAME`): clang -dM emits macros
++    alphabetically rather than topologically, so a macro may reference another
++    we have not yet seen; iterate to a fixed point with a bound to avoid
++    recursive definitions looping forever.
+ 
+     -dM prints each definition as written, without evaluating it, so any other
+-    value (an expression such as `(ENABLE_A || ENABLE_B)`, or the name of a
+-    macro that wtf/Platform.h does not define) is an error rather than silently
+-    false."""
++    value of a HAVE_/USE_/ENABLE_/WTF_PLATFORM_/ASSERT_/LOG_/RELEASE_LOG_/
++    RC_REMOVE_SEC_ACCEL_ macro (an expression such as `(ENABLE_A || ENABLE_B)`,
++    or the name of a macro that wtf/Platform.h does not define) is an error
++    rather than silently false."""
+     definitions = {}
+     raw_definitions = {}
+     for m in re.finditer(DEFINE_RE, stdout):
+@@ -85,12 +132,26 @@ def platform_defines_from_dM(stdout):
+             '    #if !defined(ENABLE_FOO) && (ENABLE(BAR) || ENABLE(BAZ))\n'
+             '    #define ENABLE_FOO 1\n'
+             '    #endif')
++    return definitions
++
++
++def platform_defines(definitions):
++    """Return the names of the truthy
++    HAVE_/USE_/ENABLE_/WTF_PLATFORM_/ASSERT_/LOG_/RELEASE_LOG_/RC_REMOVE_SEC_ACCEL_
++    macros."""
+     return [
+         name for name, value in definitions.items()
+         if value == 1 and PLATFORM_PREFIX_RE.match(name)
+     ]
+ 
+ 
++def generator_defines_from_dM(stdout):
++    """Return the platform defines and the MACRO_FUNCTION_PROBES defines for
++    the generators."""
++    definitions = definitions_from_dM(stdout)
++    return platform_defines(definitions) + macro_function_defines(definitions)
++
++
+ def run_xcode_mode():
+     # For build settings which may be undefined, behave like a shell and implicitly
+     # fall back to the empty string.
+@@ -154,25 +215,28 @@ def run_xcode_mode():
+              *(arg for path in header_search_paths for arg in ('-I', path)),
+              *(arg for path in system_framework_search_paths for arg in ('-iframework', path)),
+              *(arg for path in system_header_search_paths for arg in ('-isystem', path)),
+-             '-include', 'wtf/Platform.h', '/dev/zero'), text=True)
++             '-include', 'wtf/Platform.h', '-'), input=macro_function_probe(), text=True)
+ 
+         # Concatenate all the depfiles, in case a header is only imported on specific architectures.
+         shutil.copyfileobj(open(depfile), combined_depfile_fd)
+ 
+-        names = platform_defines_from_dM(feature_and_platform_defines)
++        names = generator_defines_from_dM(feature_and_platform_defines)
+         swift_args = '\n'.join(f'-D{name}' for name in names)
+         print(f'{output_file}:\t', swift_args.replace('\n', ' '))
+         open(output_file, 'w').write(swift_args)
+ 
+ 
+-def run_clang_command(command):
+-    """Run the clang preprocess command that follows `--` and return its stdout."""
++def run_clang_command(command, stdin):
++    """Run the clang preprocess command that follows `--` with stdin as its
++    input and return its stdout."""
+     cmd = command
+     if cmd and cmd[0] == '--':
+         cmd = cmd[1:]
+     if not cmd:
+         sys.exit('clang command is required after --')
+-    result = subprocess.run(cmd, capture_output=True, text=True)
++    if '-' not in cmd:
++        sys.exit('the clang command must read its input from - (stdin)')
++    result = subprocess.run(cmd, input=stdin, capture_output=True, text=True)
+     if result.returncode != 0:
+         sys.stderr.write(result.stderr)
+         sys.exit(result.returncode)
+@@ -180,8 +244,8 @@ def run_clang_command(command):
+ 
+ 
+ def run_cmake_mode(args):
+-    dM_output = run_clang_command(args.command)
+-    swift_defines = platform_defines_from_dM(dM_output)
++    dM_output = run_clang_command(args.command, '')
++    swift_defines = platform_defines(definitions_from_dM(dM_output))
+ 
+     cmake_seeds = []
+     with open(args.cmakeconfig) as f:
+@@ -218,7 +282,7 @@ def write_if_changed(path, content):
+ 
+ 
+ def run_print_feature_defines_mode(args):
+-    names = platform_defines_from_dM(run_clang_command(args.command))
++    names = generator_defines_from_dM(run_clang_command(args.command, macro_function_probe()))
+     if args.output:
+         write_if_changed(args.output, '\n'.join(names) + '\n')
+     else:
+@@ -239,7 +303,8 @@ def main():
+     ap.add_argument('--cmakeconfig',
+                     help='cmake mode: path to cmakeconfig.h to seed the clang importer.')
+     ap.add_argument('command', nargs=argparse.REMAINDER,
+-                    help='cmake mode: clang preprocess command (preceded by --).')
++                    help='cmake mode: clang preprocess command (preceded by --), '
++                         'reading its input from -.')
+     args = ap.parse_args()
+ 
+     if args.print_feature_defines:
+diff --git a/Source/WTF/wtf/PlatformHave.h b/Source/WTF/wtf/PlatformHave.h
+index 4e72f8879612d..fe4ca7fa55d7f 100644
+--- a/Source/WTF/wtf/PlatformHave.h
++++ b/Source/WTF/wtf/PlatformHave.h
+@@ -2122,3 +2122,7 @@
+ #if PLATFORM(MAC) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 280000
+ #define HAVE_NSKEYBOARDSHORTCUT_MODIFIER_FLAGS 1
+ #endif
++
++#if !defined(HAVE_SECURITY_RELEASE_VERSION_H) && PLATFORM(COCOA) && __has_include(<AppleFeatures/SecurityReleaseVersion.h>)
++#define HAVE_SECURITY_RELEASE_VERSION_H 1
++#endif
+diff --git a/Source/WebCore/bindings/scripts/preprocessor.pm b/Source/WebCore/bindings/scripts/preprocessor.pm
+index 9254d9d1bbed0..9e0aa7651211a 100644
+--- a/Source/WebCore/bindings/scripts/preprocessor.pm
++++ b/Source/WebCore/bindings/scripts/preprocessor.pm
+@@ -76,6 +76,7 @@ sub applyPreprocessor
+ #   #if X / #if !X
+ #   #if defined(X) && X && defined(Y) && Y  (conjunctions)
+ #   #if !(defined(X) && X)                  (negation)
++#   #if NAME(N) / #if !NAME(N)              (NAME_CURRENT >= N, for generate-platform-args MACRO_FUNCTION_PROBES)
+ #   #elif <any of the #if conditions above>
+ #   #else
+ #   #endif
+@@ -91,7 +92,7 @@ sub _evaluatePreprocessorDirectives
+ 
+     for my $line (split(/^/m, $content)) {
+         if ($line =~ /^\s*#\s*if(n?)def\s+(\w+)/) {
+-            my $cond = $emitting && $macros->{$2} ? 1 : 0;
++            my $cond = $emitting ? _isDefined($2, $macros, $fileName) : 0;
+             $cond = !$cond if $1 && $emitting;
+             push @ifStack, [$emitting, $cond];
+             $emitting = $emitting && $cond;
+@@ -129,6 +130,53 @@ sub _stripTrailingComment
+     return $expr;
+ }
+ 
++# generate-platform-args marks each MACRO_FUNCTION_PROBES macro with NAME_IS_MACRO_FUNCTION, whose
++# value only NAME(N) can read.
++sub _rejectMacroFunctionName
++{
++    my ($name, $macros, $fileName) = @_;
++
++    for my $function (map { /^(\w+)_IS_MACRO_FUNCTION$/ ? $1 : () } keys %$macros) {
++        die "$fileName: '$name' does not tell whether $function(n) is true; use $function(n)\n"
++            if $name eq $function || index($name, "${function}_") == 0;
++    }
++}
++
++sub _isDefined
++{
++    my ($name, $macros, $fileName) = @_;
++
++    _rejectMacroFunctionName($name, $macros, $fileName);
++    return exists $macros->{$name} ? 1 : 0;
++}
++
++sub _defineValue
++{
++    my ($name, $macros, $fileName) = @_;
++
++    _rejectMacroFunctionName($name, $macros, $fileName);
++    return $macros->{$name} ? 1 : 0;
++}
++
++# Evaluate NAME(N) as NAME_CURRENT >= N, the way the SDK header defines it. generate-platform-args
++# passes NAME_CURRENT_<NAME_CURRENT>, or NAME_CURRENT_INVALID when the header gives NAME_CURRENT no
++# positive number.
++sub _macroFunctionValue
++{
++    my ($name, $argument, $macros, $fileName) = @_;
++
++    my @levels = map { /^\Q$name\E_CURRENT_([0-9]+)$/ ? $1 : () } keys %$macros;
++    die "$fileName: $name($argument) has more than one level (" . join(", ", sort @levels) . "); pass only the one generate-platform-args reports\n"
++        if @levels > 1;
++    my $current = $levels[0];
++    die "$fileName: $name($argument) was not probed by generate-platform-args for this build; add it to MACRO_FUNCTION_PROBES or build with the internal SDK\n"
++        unless $macros->{"${name}_IS_MACRO_FUNCTION"} && (defined $current || exists $macros->{"${name}_CURRENT_INVALID"});
++    die "$fileName: $name($argument) has no value because ${name}_CURRENT is not a positive number in this build; build with an SDK whose header defines it as one, or with SAR_RELEASE set when the header reads it\n"
++        unless defined $current && $current > 0;
++    die "$fileName: $name($argument) is not a valid argument; arguments start from 1\n" if $argument < 1;
++    return $current >= $argument ? 1 : 0;
++}
++
+ sub _evaluateCondition
+ {
+     my ($expr, $macros, $fileName) = @_;
+@@ -149,9 +197,14 @@ sub _evaluateCondition
+     for my $part (@parts) {
+         $part =~ s/^\s+|\s+$//g;
+         if ($part =~ /^(!?)\s*\(?defined\s*\(\s*(\w+)\s*\)\)?$/) {
+-            $result = 0 unless $1 ? !$macros->{$2} : $macros->{$2};
++            my $value = _isDefined($2, $macros, $fileName);
++            $result = 0 unless $1 ? !$value : $value;
+         } elsif ($part =~ /^(!?)\s*(\w+)$/) {
+-            $result = 0 unless $1 ? !$macros->{$2} : $macros->{$2};
++            my $value = _defineValue($2, $macros, $fileName);
++            $result = 0 unless $1 ? !$value : $value;
++        } elsif ($part =~ /^(!?)\s*(\w+)\s*\(\s*(\d+)\s*\)$/) {
++            my $value = _macroFunctionValue($2, $3, $macros, $fileName);
++            $result = 0 unless $1 ? !$value : $value;
+         } else {
+             die "$fileName: cannot evaluate '$part' in '$expr'; use only the forms listed above _evaluatePreprocessorDirectives in preprocessor.pm\n";
+         }
+diff --git a/Source/cmake/WebKitMacros.cmake b/Source/cmake/WebKitMacros.cmake
+index 6817194917cf3..602e5588e4925 100644
+--- a/Source/cmake/WebKitMacros.cmake
++++ b/Source/cmake/WebKitMacros.cmake
+@@ -1608,18 +1608,6 @@ macro(WEBKIT_CREATE_SYMLINK target src dest)
+         COMMENT "Create symlink from ${src} to ${dest}")
+ endmacro()
+ 
+-# Empty translation unit for the wtf/Platform.h preprocess steps below. Not
+-# /dev/null, whose mtime is always "now" and would keep consumers looking dirty.
+-function(_webkit_platform_args_empty_input _outvar)
+-    set(_empty_input "${CMAKE_BINARY_DIR}/DerivedSources/empty.cpp")
+-    file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/DerivedSources")
+-    # Rewriting it would bump its mtime on every reconfigure.
+-    if (NOT EXISTS "${_empty_input}")
+-        file(WRITE "${_empty_input}" "")
+-    endif ()
+-    set(${_outvar} "${_empty_input}" PARENT_SCOPE)
+-endfunction()
+-
+ # Collect the global definitions used by C++ from COMPILE_DEFINITIONS and the
+ # -D or /D flags in CMAKE_CXX_FLAGS / CMAKE_CXX_FLAGS_<CONFIG>. The Swift clang
+ # importer must use the same definitions. Normalize MSVC-style /D flags to -D
+@@ -1668,6 +1656,32 @@ function(_webkit_cxx_preprocessor_definitions _outvar)
+     set(${_outvar} ${_defs} PARENT_SCOPE)
+ endfunction()
+ 
++# Collect the -I and -isystem flags in CMAKE_CXX_FLAGS / CMAKE_CXX_FLAGS_<CONFIG>,
++# so the preprocess steps below find a header placed ahead of the SDK's, as C++ does.
++function(_webkit_cxx_include_flags _outvar)
++    set(_includes "")
++    string(TOUPPER "${CMAKE_BUILD_TYPE}" _build_type_upper)
++    foreach (_flags IN ITEMS "${CMAKE_CXX_FLAGS}" "${CMAKE_CXX_FLAGS_${_build_type_upper}}")
++        if (NOT _flags)
++            continue ()
++        endif ()
++        separate_arguments(_tokens NATIVE_COMMAND "${_flags}")
++        set(_want_path FALSE)
++        foreach (_t IN LISTS _tokens)
++            if (_want_path)
++                list(APPEND _includes "${_t}")
++                set(_want_path FALSE)
++            elseif (_t STREQUAL "-I" OR _t STREQUAL "-isystem")
++                list(APPEND _includes "${_t}")
++                set(_want_path TRUE)
++            elseif (_t MATCHES "^(-I|-isystem).")
++                list(APPEND _includes "${_t}")
++            endif ()
++        endforeach ()
++    endforeach ()
++    set(${_outvar} ${_includes} PARENT_SCOPE)
++endfunction()
++
+ # Shared clang preprocess prefix for the two functions below, so the clang-cl
+ # workaround lives in one place. Each caller adds its own flags after this.
+ function(_webkit_platform_args_clang_prefix _outvar _depfile _mt_target _wtf_include_dir)
+@@ -1711,12 +1725,13 @@ endfunction()
+ function(webkit_generate_platform_feature_defines_file)
+     set(_defines_file "${WEBKIT_PLATFORM_FEATURE_DEFINES_FILE}")
+     set(_depfile "${CMAKE_BINARY_DIR}/DerivedSources/platform-feature-defines.d")
+-    _webkit_platform_args_empty_input(_empty_input)
+     _webkit_platform_args_clang_prefix(_clang_cmd
+         "${_depfile}" "${_defines_file}" "${CMAKE_SOURCE_DIR}/Source/WTF")
+     # Match what a real C-family compile sees (definitions, frameworks, arch, stubs).
+     _webkit_cxx_preprocessor_definitions(_cxx_defs)
+     list(APPEND _clang_cmd ${_cxx_defs})
++    _webkit_cxx_include_flags(_cxx_includes)
++    list(APPEND _clang_cmd ${_cxx_includes})
+     if (CMAKE_OSX_SYSROOT)
+         list(APPEND _clang_cmd "-isysroot" "${CMAKE_OSX_SYSROOT}"
+             "-F" "${CMAKE_BINARY_DIR}"
+@@ -1743,7 +1758,8 @@ function(webkit_generate_platform_feature_defines_file)
+     # -fsanitize=* drives ASAN_ENABLED -> ENABLE_IPC_TESTING_API. (NDEBUG and
+     # ASSERT_ENABLED come from _webkit_cxx_preprocessor_definitions() above.)
+     list(APPEND _clang_cmd ${ENABLED_COMPILER_SANITIZERS})
+-    list(APPEND _clang_cmd "${_empty_input}")
++    # generate-platform-args pipes in its function-like macro probes on stdin.
++    list(APPEND _clang_cmd "-")
+ 
+     set(_script "${CMAKE_SOURCE_DIR}/Source/WTF/Scripts/generate-platform-args")
+     add_custom_command(
+@@ -1838,7 +1854,6 @@ endfunction()
+ # Platform header changes.
+ function(_webkit_generate_platform_swift_args _target _resp_path)
+     set(_depfile "${_resp_path}.d")
+-    _webkit_platform_args_empty_input(_empty_input)
+     _webkit_platform_args_clang_prefix(_clang_cmd
+         "${_depfile}" "${_resp_path}" "${WTF_FRAMEWORK_HEADERS_DIR}")
+     if (CMAKE_OSX_SYSROOT)
+@@ -1871,7 +1886,8 @@ function(_webkit_generate_platform_swift_args _target _resp_path)
+         # See explanation in generate-platform-args
+         list(APPEND _clang_cmd -include version)
+     endif ()
+-    list(APPEND _clang_cmd "${_empty_input}")
++    # generate-platform-args pipes in empty input on stdin.
++    list(APPEND _clang_cmd "-")
+ 
+     set(_script "${CMAKE_SOURCE_DIR}/Source/WTF/Scripts/generate-platform-args")
+     add_custom_command(
+diff --git a/Tools/Scripts/webkitperl/preprocessor_unittest/applyPreprocessor.pl b/Tools/Scripts/webkitperl/preprocessor_unittest/applyPreprocessor.pl
+index 2bbccc3d4e094..6c08b38a971c4 100755
+--- a/Tools/Scripts/webkitperl/preprocessor_unittest/applyPreprocessor.pl
++++ b/Tools/Scripts/webkitperl/preprocessor_unittest/applyPreprocessor.pl
+@@ -70,6 +70,38 @@ sub preprocess
+ is(preprocess("#if defined(X) && X\nx\n#elif !defined(RC_REMOVE_SEC_ACCEL_5) // fixed\nnew\n#endif\n", ""), "new\n",
+     "a trailing comment does not change an #elif condition");
+ 
++my $marker = "RELEASE_SECURITY_UPDATE_IS_MACRO_FUNCTION";
++sub level { my $current = shift; return "$marker RELEASE_SECURITY_UPDATE_CURRENT_$current"; }
++my $invalid = "$marker RELEASE_SECURITY_UPDATE_CURRENT_INVALID";
++my $rsu6 = "#if RELEASE_SECURITY_UPDATE(6)\nnew\n#else\nold\n#endif // RELEASE_SECURITY_UPDATE(6)\n";
++is(preprocess($rsu6, level(6)), "new\n", "RELEASE_SECURITY_UPDATE(6) is true at level 6");
++is(preprocess($rsu6, level(7)), "new\n", "RELEASE_SECURITY_UPDATE(6) is true at level 7");
++is(preprocess($rsu6, level(5)), "old\n", "RELEASE_SECURITY_UPDATE(6) is false at level 5");
++is(preprocess("#if !RELEASE_SECURITY_UPDATE(6)\nold\n#endif\n", level(6)), "",
++    "!RELEASE_SECURITY_UPDATE(6) is false at level 6");
++is(preprocess("#if !RELEASE_SECURITY_UPDATE(6)\nold\n#endif\n", level(5)), "old\n",
++    "!RELEASE_SECURITY_UPDATE(6) is true at level 5");
++is(preprocess("#if defined(X) && X\nx\n#elif RELEASE_SECURITY_UPDATE(6)\nnew\n#endif\n", level(6)), "new\n",
++    "#elif evaluates a macro function");
++my $mixed = "#if defined(ENABLE_FOO) && ENABLE_FOO && RELEASE_SECURITY_UPDATE(6)\nnew\n#else\nold\n#endif\n";
++is(preprocess($mixed, level(6) . " ENABLE_FOO"), "new\n", "a macro function combines with other defines");
++is(preprocess($mixed, level(6)), "old\n", "an undefined define keeps a combined condition false");
++is(preprocess("#if RELEASE_SECURITY_UPDATE(12)\nnew\n#else\nold\n#endif\n", level(12)), "new\n", "a multi-digit argument compares as a number");
++is(preprocess("#if RELEASE_SECURITY_UPDATE(12)\nnew\n#else\nold\n#endif\n", level(9)), "old\n", "a multi-digit argument above the level is false");
++is(preprocess("#if RELEASE_SECURITY_UPDATE(33)\nnew\n#else\nold\n#endif\n", level(40)), "new\n", "a level has no upper bound");
++is(preprocess("#if defined(ENABLE_FOO) && ENABLE_FOO\nfoo\n#endif\n", "ENABLE_FOO"), "foo\n",
++    "a condition without a macro function needs no probe");
++is(preprocess("#if RELEASE_SECURITY_UPDATE(6) // fixed\nnew\n#else\nold\n#endif\n", level(5)), "old\n",
++    "a trailing comment does not change a macro function condition");
++
++eval { preprocess("#if RELEASE_SECURITY_UPDATE(0)\nnew\n#endif\n", level(6)) };
++like($@, qr/RELEASE_SECURITY_UPDATE\(0\).*from 1/, "an argument below 1 stops preprocessing");
++
++is(preprocess("#if ! RELEASE_SECURITY_UPDATE ( 6 )\nold\n#endif\n", level(5)), "old\n",
++    "spaces around ! and the argument do not change a macro function condition");
++is(preprocess("#if !(RELEASE_SECURITY_UPDATE(6))\nold\n#endif\n", level(6)), "",
++    "!(RELEASE_SECURITY_UPDATE(6)) is false at level 6");
++
+ my $existingForms = <<'END';
+ #if defined(ENABLE_FOO) && ENABLE_FOO
+ foo
+@@ -94,12 +126,43 @@ sub preprocess
+ originalToo
+ #endif
+ END
+-is(preprocess($existingForms, "ENABLE_FOO"), "foo\nnotBar\nfixed\nadded\n",
+-    "existing directive forms without RC_REMOVE_SEC_ACCEL_5");
+-is(preprocess($existingForms, "ENABLE_FOO RC_REMOVE_SEC_ACCEL_5"), "foo\nnotBar\noriginal\noriginalToo\n",
+-    "existing directive forms with RC_REMOVE_SEC_ACCEL_5");
++for my $build ("", $marker, level(6), $invalid) {
++    is(preprocess($existingForms, "$build ENABLE_FOO"), "foo\nnotBar\nfixed\nadded\n",
++        "existing directive forms without RC_REMOVE_SEC_ACCEL_5, with defines '$build'");
++    is(preprocess($existingForms, "$build ENABLE_FOO RC_REMOVE_SEC_ACCEL_5"), "foo\nnotBar\noriginal\noriginalToo\n",
++        "existing directive forms with RC_REMOVE_SEC_ACCEL_5, with defines '$build'");
++}
++
++my $bothGuards = "#ifdef RC_REMOVE_SEC_ACCEL_5\nsar5Original\n#else\nsar5Fixed\n#endif\n$rsu6";
++is(preprocess($bothGuards, level(5) . " RC_REMOVE_SEC_ACCEL_5"), "sar5Original\nold\n",
++    "RC_REMOVE_SEC_ACCEL_5 and RELEASE_SECURITY_UPDATE(6) in one file keep both original branches");
++is(preprocess($bothGuards, level(6)), "sar5Fixed\nnew\n",
++    "RC_REMOVE_SEC_ACCEL_5 and RELEASE_SECURITY_UPDATE(6) in one file take both fixed branches");
++
++eval { preprocess($rsu6, "RELEASE_SECURITY_UPDATE_CURRENT_6") };
++like($@, qr/RELEASE_SECURITY_UPDATE\(6\).*not probed/, "a macro function the build did not probe stops preprocessing");
+ 
+-for my $condition ("defined(A) || defined(B)", "ENABLE(FOO)", "RELEASE_SECURITY_UPDATE(6)", "VERSION >= 2", "defined A") {
++eval { preprocess($rsu6, $invalid) };
++like($@, qr/RELEASE_SECURITY_UPDATE\(6\).*RELEASE_SECURITY_UPDATE_CURRENT is not a positive number/,
++    "a macro function stops preprocessing when the header gives no level");
++is(preprocess("#if defined(ENABLE_FOO) && ENABLE_FOO\nfoo\n#endif\n", "$invalid ENABLE_FOO"), "foo\n",
++    "a header that gives no level does not stop a file that does not use the macro function");
++is(preprocess("#if defined(X) && X\n#if RELEASE_SECURITY_UPDATE(6)\nnew\n#endif\n#endif\nafter\n", $invalid), "after\n",
++    "a header that gives no level does not stop a use inside an excluded block");
++eval { preprocess($rsu6, level(0)) };
++like($@, qr/RELEASE_SECURITY_UPDATE\(6\).*not a positive number/, "a level of 0 stops preprocessing");
++eval { preprocess($rsu6, level(5) . " RELEASE_SECURITY_UPDATE_CURRENT_7") };
++like($@, qr/RELEASE_SECURITY_UPDATE\(6\).*more than one level \(5, 7\)/, "two levels stop preprocessing");
++eval { preprocess($rsu6, "$marker RELEASE_SECURITY_UPDATE_CURRENT_SAR_RELEASE") };
++like($@, qr/RELEASE_SECURITY_UPDATE\(6\).*not probed/, "a level that is not a number stops preprocessing");
++
++eval { preprocess($rsu6, $marker) };
++like($@, qr/RELEASE_SECURITY_UPDATE\(6\).*not probed/, "a macro function stops preprocessing on a build that only marks it");
++
++eval { preprocess("#if UNKNOWN_MACRO_FUNCTION(1)\nnew\n#endif\n", level(6)) };
++like($@, qr/UNKNOWN_MACRO_FUNCTION\(1\).*not probed/, "an unknown macro function stops preprocessing");
++
++for my $condition ("defined(A) || defined(B)", "ENABLE(FOO)", "VERSION >= 2", "defined A") {
+     eval { preprocess("#if $condition\nnew\n#endif\n", "A B ENABLE_FOO VERSION") };
+     like($@, qr/cannot evaluate .*\Q$condition\E/, "an unrecognized condition stops preprocessing: $condition");
+ }
+@@ -110,7 +173,24 @@ END
+ 
+ is(preprocess("#if defined(A) && A\na\n#elif defined(B) || defined(C)\nb\n#endif\n", "A"), "a\n",
+     "an #elif after a taken branch is not evaluated");
++is(preprocess("#if defined(X) && X\n#if RELEASE_SECURITY_UPDATE(6)\nnew\n#endif\n#endif\nafter\n", ""), "after\n",
++    "a macro function inside an excluded block is not evaluated");
+ is(preprocess("#if defined(X) && X\n#if defined(A) || defined(B)\na\n#elif VERSION >= 2\nb\n#else\nc\n#endif\n#endif\nafter\n", "A"), "after\n",
+     "unrecognized conditions inside an excluded block are not evaluated");
+ 
++for my $directive ("#ifdef RELEASE_SECURITY_UPDATE", "#ifndef RELEASE_SECURITY_UPDATE", "#if defined(RELEASE_SECURITY_UPDATE)",
++    "#if RELEASE_SECURITY_UPDATE", "#if RELEASE_SECURITY_UPDATE_CURRENT", "#if defined(ENABLE_FOO) && RELEASE_SECURITY_UPDATE_CURRENT",
++    "#ifdef RELEASE_SECURITY_UPDATE_CURRENT_6", "#ifdef RELEASE_SECURITY_UPDATE_CURRENT_INVALID", "#if !defined($marker)") {
++    for my $defines (level(6) . " ENABLE_FOO", $marker) {
++        eval { preprocess("$directive\nnew\n#endif\n", $defines) };
++        like($@, qr/RELEASE_SECURITY_UPDATE\(n\)/, "'$directive' stops preprocessing with defines '$defines'");
++    }
++}
++eval { preprocess("#ifdef FOO_BAR\nnew\n#endif\n", "FOO_IS_MACRO_FUNCTION") };
++like($@, qr/FOO\(n\)/, "a probe name of any marked macro function stops preprocessing");
++is(preprocess("#ifdef RELEASE_SECURITY_UPDATE\nnew\n#else\nold\n#endif\n", ""), "old\n",
++    "an unmarked name is an ordinary define");
++is(preprocess("#if defined(X) && X\n#ifdef RELEASE_SECURITY_UPDATE\nnew\n#endif\n#endif\nafter\n", level(6)), "after\n",
++    "a macro function name inside an excluded block is not evaluated");
++
+ done_testing();
+diff --git a/Tools/Scripts/webkitperl/preprocessor_unittest/generatePlatformArgs.pl b/Tools/Scripts/webkitperl/preprocessor_unittest/generatePlatformArgs.pl
+index 79a075003cf9e..6f4933a8b027b 100755
+--- a/Tools/Scripts/webkitperl/preprocessor_unittest/generatePlatformArgs.pl
++++ b/Tools/Scripts/webkitperl/preprocessor_unittest/generatePlatformArgs.pl
+@@ -22,7 +22,6 @@
+ # (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+ # SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ 
+-
+ # Unit tests for the define names Source/WTF/Scripts/generate-platform-args passes to the generators and Swift.
+ 
+ use strict;
+@@ -34,10 +33,27 @@
+ use Test::More;
+ 
+ my $generatePlatformArgs = File::Spec->catfile($FindBin::Bin, "..", "..", "..", "..", "Source", "WTF", "Scripts", "generate-platform-args");
++my $webKitMacros = File::Spec->catfile($FindBin::Bin, "..", "..", "..", "..", "Source", "cmake", "WebKitMacros.cmake");
+ my $platformHeaders = File::Spec->catdir($FindBin::Bin, "resources", "platform");
++my $sarReleaseHeaders = File::Spec->catdir($FindBin::Bin, "resources", "security-release");
++my $level5Headers = File::Spec->catdir($FindBin::Bin, "resources", "security-release-level-5");
++my $level7Headers = File::Spec->catdir($FindBin::Bin, "resources", "security-release-level-7");
+ 
+ my $clang = `/bin/sh -c 'command -v clang' 2>/dev/null`;
+ chomp($clang);
++my $cmake = `/bin/sh -c 'command -v cmake' 2>/dev/null`;
++chomp($cmake);
++
++my $marker = "RELEASE_SECURITY_UPDATE_IS_MACRO_FUNCTION";
++my @invalid = sort($marker, "RELEASE_SECURITY_UPDATE_CURRENT_INVALID");
++
++sub printFeatureDefines
++{
++    my @arguments = @_;
++    my $command = join(" ", map { "'$_'" } ($generatePlatformArgs, "--print-feature-defines", @arguments));
++    my @names = split(/\n/, `$command 2>/dev/null`);
++    return ($? >> 8, { map { $_ => 1 } @names });
++}
+ 
+ sub securityAccelerationNames
+ {
+@@ -45,60 +61,168 @@ sub securityAccelerationNames
+     return [sort grep { /^(RC_REMOVE_SEC_ACCEL_|LOG_FOO|UNRELATED_NAME)/ } keys %$names];
+ }
+ 
+-SKIP: {
+-    skip "clang is not installed", 8 unless $clang;
++sub securityReleaseNames
++{
++    my $names = shift;
++    return [sort grep { /^RELEASE_SECURITY_UPDATE_/ } keys %$names];
++}
+ 
+-    my @clangCommand = ($clang, "-x", "c++", "-E", "-P", "-dM", "-I", $platformHeaders, "-include", "wtf/Platform.h",
+-        "-DRC_REMOVE_SEC_ACCEL_5", "-DLOG_FOO=1", "-DUNRELATED_NAME=1", "/dev/null");
++sub level
++{
++    my $current = shift;
++    return sort($marker, "RELEASE_SECURITY_UPDATE_CURRENT_$current");
++}
++
++SKIP: {
++    skip "clang is not installed", 29 unless $clang;
+ 
+-    my $command = join(" ", map { "'$_'" } ($generatePlatformArgs, "--print-feature-defines", "--", @clangCommand));
+-    my %names = map { $_ => 1 } split(/\n/, `$command 2>/dev/null`);
+-    is($? >> 8, 0, "generate-platform-args --print-feature-defines succeeds");
+-    is_deeply(securityAccelerationNames(\%names), ["LOG_FOO", "RC_REMOVE_SEC_ACCEL_5"],
++    my @securityAccelerationFlags = ("-DRC_REMOVE_SEC_ACCEL_5", "-DLOG_FOO=1", "-DUNRELATED_NAME=1");
++    my ($status, $names) = printFeatureDefines("--", $clang, "-x", "c++", "-E", "-P", "-dM", "-I", $platformHeaders, "-include", "wtf/Platform.h",
++        @securityAccelerationFlags, "-");
++    is($status, 0, "generate-platform-args --print-feature-defines succeeds");
++    is_deeply(securityAccelerationNames($names), ["LOG_FOO", "RC_REMOVE_SEC_ACCEL_5"],
+         "RC_REMOVE_SEC_ACCEL_ names reach the generators");
+ 
+-    my $outputDirectory = tempdir(CLEANUP => 1);
+-    my $cmakeconfig = File::Spec->catfile($outputDirectory, "cmakeconfig.h");
+-    my $response = File::Spec->catfile($outputDirectory, "platform-swift-args.resp");
+-    open(my $fh, ">", $cmakeconfig) or die "Cannot write $cmakeconfig";
+-    print $fh "#define ENABLE_CMAKE_FEATURE 1\n";
+-    close($fh);
+-    $command = join(" ", map { "'$_'" } ($generatePlatformArgs, "--cmake", "--output", $response, "--cmakeconfig", $cmakeconfig, "--", @clangCommand));
+-    `$command 2>/dev/null`;
+-    is($? >> 8, 0, "generate-platform-args --cmake succeeds");
+-    open($fh, "<", $response) or die "Cannot read $response";
+-    %names = map { chomp; /^-D(\w+)$/ ? ($1 => 1) : () } <$fh>;
+-    close($fh);
+-    is_deeply(securityAccelerationNames(\%names), ["LOG_FOO", "RC_REMOVE_SEC_ACCEL_5"], "--cmake passes RC_REMOVE_SEC_ACCEL_ names to Swift");
+-
+-    my @unevaluableClangCommand = (@clangCommand[0 .. $#clangCommand - 1],
++    ($status, $names) = printFeatureDefines("--", $clang, "-x", "c++", "-E", "-P", "-dM", "/dev/null");
++    isnt($status, 0, "--print-feature-defines fails when the clang command does not read stdin");
++
++    my @clangCommand = ($clang, "-x", "c++", "-E", "-P", "-dM", "-I", $platformHeaders, "-include", "wtf/Platform.h");
++    my @internalSDKCommand = ("--", @clangCommand, "-DTEST_INTERNAL_SDK");
++
++    ($status, $names) = printFeatureDefines(@internalSDKCommand, "-I", $level5Headers, "-");
++    is($status, 0, "an internal SDK with the header succeeds");
++    is_deeply(securityReleaseNames($names), [level(5)], "a header built at level 5 passes RELEASE_SECURITY_UPDATE_CURRENT_5 without SAR_RELEASE");
++    ($status, $names) = printFeatureDefines(@internalSDKCommand, "-I", $level5Headers, "-DSAR_RELEASE=6", "-");
++    is_deeply(securityReleaseNames($names), [level(5)], "SAR_RELEASE does not change the level of a header built at level 5, as in C++");
++    ($status, $names) = printFeatureDefines(@internalSDKCommand, "-I", $level5Headers, @securityAccelerationFlags, "-");
++    ok($status == 0 && eq_array(securityAccelerationNames($names), ["LOG_FOO", "RC_REMOVE_SEC_ACCEL_5"])
++        && eq_array(securityReleaseNames($names), [level(5)]),
++        "RC_REMOVE_SEC_ACCEL_ names reach the generators alongside RELEASE_SECURITY_UPDATE_CURRENT");
++
++    ($status, $names) = printFeatureDefines(@internalSDKCommand, "-I", $sarReleaseHeaders, "-DSAR_RELEASE=6", "-");
++    ok($status == 0 && eq_array(securityReleaseNames($names), [level(6)]), "a header that reads SAR_RELEASE=6 passes RELEASE_SECURITY_UPDATE_CURRENT_6");
++    ($status, $names) = printFeatureDefines(@internalSDKCommand, "-I", $sarReleaseHeaders, "-DSAR_RELEASE=40", "-");
++    ok($status == 0 && eq_array(securityReleaseNames($names), [level(40)]), "a level has no upper bound");
++    ($status, $names) = printFeatureDefines(@internalSDKCommand, "-I", $sarReleaseHeaders, "-");
++    ok($status == 0 && eq_array(securityReleaseNames($names), [@invalid]),
++        "a header that reads an undefined SAR_RELEASE passes the invalid-level marker and succeeds");
++    ($status, $names) = printFeatureDefines(@internalSDKCommand, "-I", $sarReleaseHeaders, "-DSAR_RELEASE=0", "-");
++    ok($status == 0 && eq_array(securityReleaseNames($names), [@invalid]), "level 0 passes the invalid-level marker");
++
++    ($status, $names) = printFeatureDefines(@internalSDKCommand, "-I", $level7Headers, "-isystem", $level5Headers, "-");
++    is_deeply(securityReleaseNames($names), [level(7)], "a stand-in header in an earlier include directory sets the level");
++
++    ($status, $names) = printFeatureDefines("--", @clangCommand, "-DTEST_INTERNAL_SDK", "-");
++    is($status, 0, "an internal SDK without the header succeeds");
++    is_deeply(securityReleaseNames($names), [$marker], "an internal SDK without the header passes no level");
++
++    ($status, $names) = printFeatureDefines("--", @clangCommand, "-I", $level5Headers, "-");
++    is($status, 0, "a public SDK succeeds");
++    is_deeply(securityReleaseNames($names), [$marker], "a public SDK passes no level");
++
++    my $cmakeMode = sub {
++        my @flags = @_;
++        my $outputDirectory = tempdir(CLEANUP => 1);
++        my $cmakeconfig = File::Spec->catfile($outputDirectory, "cmakeconfig.h");
++        my $response = File::Spec->catfile($outputDirectory, "platform-swift-args.resp");
++        open(my $fh, ">", $cmakeconfig) or die "Cannot write $cmakeconfig";
++        print $fh "#define ENABLE_CMAKE_FEATURE 1\n";
++        close($fh);
++        my $command = join(" ", map { "'$_'" } ($generatePlatformArgs, "--cmake", "--output", $response, "--cmakeconfig", $cmakeconfig, "--", @clangCommand, @flags));
++        `$command 2>/dev/null`;
++        my $status = $? >> 8;
++        open($fh, "<", $response) or return ($status, {});
++        my %names = map { chomp; /^-D(\w+(?:=\S+)?)$/ ? ($1 => 1) : () } <$fh>;
++        close($fh);
++        return ($status, \%names);
++    };
++
++    ($status, $names) = $cmakeMode->("-DTEST_INTERNAL_SDK", "-I", $level5Headers, "-");
++    ok($status == 0 && $names->{ENABLE_FROM_PLATFORM_H} && eq_array(securityReleaseNames($names), []),
++        "--cmake passes Swift no RELEASE_SECURITY_UPDATE_ names");
++    ($status, $names) = $cmakeMode->(@securityAccelerationFlags, "-");
++    ok($status == 0 && eq_array(securityAccelerationNames($names), ["LOG_FOO", "RC_REMOVE_SEC_ACCEL_5"]),
++        "--cmake passes RC_REMOVE_SEC_ACCEL_ names to Swift");
++    ($status, $names) = $cmakeMode->("/dev/null");
++    isnt($status, 0, "--cmake fails when the clang command does not read stdin");
++
++    my @unevaluableClangCommand = (@clangCommand,
+         "-DENABLE_EXPRESSION=(ENABLE_FROM_PLATFORM_H || ENABLE_UNDEFINED)", "-DHAVE_ALIAS=UNDEFINED_NAME",
+-        "-DENABLE_ALIAS=ENABLE_FROM_PLATFORM_H", "-DENABLE_NEGATION=!ENABLE_FROM_PLATFORM_H", $clangCommand[-1]);
+-    $command = join(" ", map { "'$_'" } ($generatePlatformArgs, "--print-feature-defines", "--", @unevaluableClangCommand));
++        "-DENABLE_ALIAS=ENABLE_FROM_PLATFORM_H", "-DENABLE_NEGATION=!ENABLE_FROM_PLATFORM_H", "-");
++    my $command = join(" ", map { "'$_'" } ($generatePlatformArgs, "--print-feature-defines", "--", @unevaluableClangCommand));
+     my $errors = `$command 2>&1 >/dev/null`;
+     isnt($? >> 8, 0, "generate-platform-args fails on a macro it cannot evaluate");
+     is_deeply([sort $errors =~ /^\s*#define (ENABLE_EXPRESSION|HAVE_ALIAS|ENABLE_ALIAS|ENABLE_NEGATION) /mg], ["ENABLE_EXPRESSION", "HAVE_ALIAS"],
+         "generate-platform-args names expressions and aliases of undefined macros, not aliases or negations of defined ones");
+ 
+     SKIP: {
+-        skip "xcrun is not installed", 2 unless -x "/usr/bin/xcrun";
+-
+-        $outputDirectory = tempdir(CLEANUP => 1);
+-        local $ENV{ARCHS} = "arm64";
+-        local $ENV{BUILT_PRODUCTS_DIR} = $platformHeaders;
+-        local $ENV{CLANG_CXX_LANGUAGE_STANDARD} = "c++2b";
+-        local $ENV{DERIVED_FILES_DIR} = $outputDirectory;
+-        local $ENV{GCC_PREPROCESSOR_DEFINITIONS} = "RC_REMOVE_SEC_ACCEL_5 LOG_FOO=1 UNRELATED_NAME=1";
+-        local $ENV{LLVM_TARGET_TRIPLE_OS_VERSION} = "macos14.0";
+-        local $ENV{LLVM_TARGET_TRIPLE_VENDOR} = "apple";
+-        local $ENV{SCRIPT_OUTPUT_FILE_0} = File::Spec->catfile($outputDirectory, "platform-enabled-swift-args.arm64.resp");
+-        `'$generatePlatformArgs' 2>/dev/null`;
+-        is($? >> 8, 0, "generate-platform-args in an Xcode build succeeds");
+-        open($fh, "<", $ENV{SCRIPT_OUTPUT_FILE_0}) or die "Cannot read $ENV{SCRIPT_OUTPUT_FILE_0}";
+-        %names = map { chomp; s/^-D//r => 1 } <$fh>;
+-        close($fh);
+-        is_deeply(securityAccelerationNames(\%names), ["LOG_FOO", "RC_REMOVE_SEC_ACCEL_5"],
++        skip "cmake is not installed", 2 unless $cmake;
++
++        my $cmakeIncludeFlags = sub {
++            my ($buildType, $cxxFlags, $cxxConfigFlags) = @_;
++            my $outputDirectory = tempdir(CLEANUP => 1);
++            my $script = File::Spec->catfile($outputDirectory, "include-flags.cmake");
++            my $output = File::Spec->catfile($outputDirectory, "include-flags.txt");
++            open(my $fh, ">", $script) or die "Cannot write $script";
++            print $fh "set(CMAKE_BUILD_TYPE \"$buildType\")\nset(CMAKE_CXX_FLAGS \"$cxxFlags\")\nset(CMAKE_CXX_FLAGS_RELEASE \"$cxxConfigFlags\")\n",
++                "include(\"$webKitMacros\")\n_webkit_cxx_include_flags(_flags)\nlist(JOIN _flags \"\\n\" _flags)\nfile(WRITE \"$output\" \"\${_flags}\")\n";
++            close($fh);
++            `'$cmake' -P '$script' 2>/dev/null`;
++            open($fh, "<", $output) or return ();
++            my @flags = map { chomp; $_ } <$fh>;
++            close($fh);
++            return grep { length } @flags;
++        };
++
++        my @flags = $cmakeIncludeFlags->("Debug", "-DFOO=1 -I $level7Headers -O2", "-I /not/this/configuration");
++        ($status, $names) = printFeatureDefines(@internalSDKCommand, @flags, "-isystem", $level5Headers, "-");
++        is_deeply(securityReleaseNames($names), [level(7)], "a stand-in header passed as -I in CMAKE_CXX_FLAGS sets the level");
++        @flags = $cmakeIncludeFlags->("Release", "-O2", "-isystem$level7Headers");
++        ($status, $names) = printFeatureDefines(@internalSDKCommand, @flags, "-isystem", $level5Headers, "-");
++        is_deeply(securityReleaseNames($names), [level(7)], "a stand-in header passed as -isystem in CMAKE_CXX_FLAGS_RELEASE sets the level");
++    }
++
++    SKIP: {
++        skip "xcrun is not installed", 6 unless -x "/usr/bin/xcrun";
++
++        my $runXcodeMode = sub {
++            my ($definitions, $headerSearchPaths, $systemHeaderSearchPaths) = @_;
++            my $outputDirectory = tempdir(CLEANUP => 1);
++            local $ENV{ARCHS} = "arm64";
++            local $ENV{BUILT_PRODUCTS_DIR} = $platformHeaders;
++            local $ENV{HEADER_SEARCH_PATHS} = $headerSearchPaths // "";
++            local $ENV{SYSTEM_HEADER_SEARCH_PATHS} = $systemHeaderSearchPaths // "";
++            local $ENV{CLANG_CXX_LANGUAGE_STANDARD} = "c++2b";
++            local $ENV{DERIVED_FILES_DIR} = $outputDirectory;
++            local $ENV{GCC_PREPROCESSOR_DEFINITIONS} = $definitions;
++            local $ENV{LLVM_TARGET_TRIPLE_OS_VERSION} = "macos14.0";
++            local $ENV{LLVM_TARGET_TRIPLE_VENDOR} = "apple";
++            local $ENV{SCRIPT_OUTPUT_FILE_0} = File::Spec->catfile($outputDirectory, "platform-enabled-swift-args.arm64.resp");
++            `'$generatePlatformArgs' 2>/dev/null`;
++            my $status = $? >> 8;
++            open(my $fh, "<", $ENV{SCRIPT_OUTPUT_FILE_0}) or return ($status, {});
++            my %names = map { chomp; s/^-D//r => 1 } <$fh>;
++            close($fh);
++            return ($status, \%names);
++        };
++
++        ($status, $names) = $runXcodeMode->("TEST_INTERNAL_SDK SAR_RELEASE=6", $sarReleaseHeaders);
++        ok($status == 0 && eq_array(securityReleaseNames($names), [level(6)]),
++            "an internal-SDK Xcode build reads RELEASE_SECURITY_UPDATE_CURRENT with its build settings");
++        ($status, $names) = $runXcodeMode->("TEST_INTERNAL_SDK", $level7Headers, $level5Headers);
++        ok($status == 0 && eq_array(securityReleaseNames($names), [level(7)]),
++            "a stand-in header in HEADER_SEARCH_PATHS sets the level of an Xcode build");
++        ($status, $names) = $runXcodeMode->("TEST_INTERNAL_SDK SAR_RELEASE=6");
++        ok($status == 0 && eq_array(securityReleaseNames($names), [$marker]), "an internal-SDK Xcode build without the header passes no level");
++        ($status, $names) = $runXcodeMode->("SAR_RELEASE=6", $level5Headers);
++        ok($status == 0 && eq_array(securityReleaseNames($names), [$marker]), "a public-SDK Xcode build passes no level");
++        ($status, $names) = $runXcodeMode->("RC_REMOVE_SEC_ACCEL_5 LOG_FOO=1 UNRELATED_NAME=1");
++        ok($status == 0 && eq_array(securityAccelerationNames($names), ["LOG_FOO", "RC_REMOVE_SEC_ACCEL_5"]),
+             "an Xcode build passes RC_REMOVE_SEC_ACCEL_ names to Swift and the generators");
++        ($status, $names) = $runXcodeMode->("TEST_INTERNAL_SDK RC_REMOVE_SEC_ACCEL_5 LOG_FOO=1 UNRELATED_NAME=1", $level5Headers);
++        ok($status == 0 && eq_array(securityAccelerationNames($names), ["LOG_FOO", "RC_REMOVE_SEC_ACCEL_5"])
++            && eq_array(securityReleaseNames($names), [level(5)]),
++            "an Xcode build passes RC_REMOVE_SEC_ACCEL_ names alongside RELEASE_SECURITY_UPDATE_CURRENT");
+     }
+ }
+ 
+diff --git a/Tools/Scripts/webkitperl/preprocessor_unittest/resources/platform/wtf/Platform.h b/Tools/Scripts/webkitperl/preprocessor_unittest/resources/platform/wtf/Platform.h
+index f42febc928424..6bcc683020473 100644
+--- a/Tools/Scripts/webkitperl/preprocessor_unittest/resources/platform/wtf/Platform.h
++++ b/Tools/Scripts/webkitperl/preprocessor_unittest/resources/platform/wtf/Platform.h
+@@ -29,6 +29,17 @@
+ 
+ #define ENABLE_FROM_PLATFORM_H 1
+ 
++#define HAVE(WTF_FEATURE) (defined HAVE_##WTF_FEATURE && HAVE_##WTF_FEATURE)
++#define USE(WTF_FEATURE) (defined USE_##WTF_FEATURE && USE_##WTF_FEATURE)
++
++#if defined(TEST_INTERNAL_SDK)
++#define USE_APPLE_INTERNAL_SDK 1
++#endif
++
++#if __has_include(<AppleFeatures/SecurityReleaseVersion.h>)
++#define HAVE_SECURITY_RELEASE_VERSION_H 1
++#endif
++
+ namespace WTF {
+ enum class PlatformHeaderOutputTag { };
+ }
+diff --git a/Tools/Scripts/webkitperl/preprocessor_unittest/resources/security-release-level-5/AppleFeatures/SecurityReleaseVersion.h b/Tools/Scripts/webkitperl/preprocessor_unittest/resources/security-release-level-5/AppleFeatures/SecurityReleaseVersion.h
+new file mode 100644
+index 0000000000000..49233b61a16ea
+--- /dev/null
++++ b/Tools/Scripts/webkitperl/preprocessor_unittest/resources/security-release-level-5/AppleFeatures/SecurityReleaseVersion.h
+@@ -0,0 +1,31 @@
++/*
++ * Copyright (C) 2026 Apple Inc. All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++// Test stand-in for an SDK header built at security update level 5.
++
++#pragma once
++
++#define RELEASE_SECURITY_UPDATE_CURRENT 5
++#define RELEASE_SECURITY_UPDATE(n) (RELEASE_SECURITY_UPDATE_CURRENT >= (n))
+diff --git a/Tools/Scripts/webkitperl/preprocessor_unittest/resources/security-release-level-7/AppleFeatures/SecurityReleaseVersion.h b/Tools/Scripts/webkitperl/preprocessor_unittest/resources/security-release-level-7/AppleFeatures/SecurityReleaseVersion.h
+new file mode 100644
+index 0000000000000..e66a115c10a65
+--- /dev/null
++++ b/Tools/Scripts/webkitperl/preprocessor_unittest/resources/security-release-level-7/AppleFeatures/SecurityReleaseVersion.h
+@@ -0,0 +1,31 @@
++/*
++ * Copyright (C) 2026 Apple Inc. All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++// Test stand-in for an SDK header built at security update level 7.
++
++#pragma once
++
++#define RELEASE_SECURITY_UPDATE_CURRENT 7
++#define RELEASE_SECURITY_UPDATE(n) (RELEASE_SECURITY_UPDATE_CURRENT >= (n))
+diff --git a/Tools/Scripts/webkitperl/preprocessor_unittest/resources/security-release/AppleFeatures/SecurityReleaseVersion.h b/Tools/Scripts/webkitperl/preprocessor_unittest/resources/security-release/AppleFeatures/SecurityReleaseVersion.h
+new file mode 100644
+index 0000000000000..f05fcefc137b5
+--- /dev/null
++++ b/Tools/Scripts/webkitperl/preprocessor_unittest/resources/security-release/AppleFeatures/SecurityReleaseVersion.h
+@@ -0,0 +1,31 @@
++/*
++ * Copyright (C) 2026 Apple Inc. All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++// Test stand-in for an SDK header that reads RELEASE_SECURITY_UPDATE_CURRENT from SAR_RELEASE.
++
++#pragma once
++
++#define RELEASE_SECURITY_UPDATE_CURRENT SAR_RELEASE
++#define RELEASE_SECURITY_UPDATE(n) (RELEASE_SECURITY_UPDATE_CURRENT >= (n))

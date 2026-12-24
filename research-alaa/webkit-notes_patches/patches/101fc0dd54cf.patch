@@ -1,0 +1,127 @@
+From 101fc0dd54cf064281779e752460acdbd0fe8877 Mon Sep 17 00:00:00 2001
+From: Ronan Turner <ronan_turner@apple.com>
+Date: Tue, 27 Oct 2026 01:34:23 -0700
+Subject: [PATCH] Fix Enhanced Security layout tests
+ https://bugs.webkit.org/show_bug.cgi?id=328625 rdar://190807870
+
+Reviewed by Abrar Rahman Protyasha.
+
+On iOS, WebKitTestRunner did not embed the ExtensionKit extension for
+Enhanced Security (WebContentEnhancedSecurityExtension). Thus, tests
+under http/tests/enhanced-security/ which attempt to launch this version
+of the web process time out.
+
+This change now embeds this appex in WebKitTestRunner, mirroring how
+this is done for WebContentCaptivePortalExtension.
+
+This adds a trivial layout test that exercises this path. Confirmed to
+fail on layout tests prior to this change.
+
+* LayoutTests/http/tests/enhanced-security/page-loads-in-enhanced-security-expected.txt: Added.
+* LayoutTests/http/tests/enhanced-security/page-loads-in-enhanced-security.html: Added.
+* Tools/WebKitTestRunner/PlatformCocoa.cmake:
+* Tools/WebKitTestRunner/WebKitTestRunner.xcodeproj/project.pbxproj:
+
+Canonical link: https://commits.webkit.org/324810@main
+---
+ .../page-loads-in-enhanced-security-expected.txt    | 10 ++++++++++
+ .../page-loads-in-enhanced-security.html            | 13 +++++++++++++
+ Tools/WebKitTestRunner/PlatformCocoa.cmake          |  4 +++-
+ .../WebKitTestRunner.xcodeproj/project.pbxproj      |  4 ++++
+ 4 files changed, 30 insertions(+), 1 deletion(-)
+ create mode 100644 LayoutTests/http/tests/enhanced-security/page-loads-in-enhanced-security-expected.txt
+ create mode 100644 LayoutTests/http/tests/enhanced-security/page-loads-in-enhanced-security.html
+
+diff --git a/LayoutTests/http/tests/enhanced-security/page-loads-in-enhanced-security-expected.txt b/LayoutTests/http/tests/enhanced-security/page-loads-in-enhanced-security-expected.txt
+new file mode 100644
+index 0000000000000..63bf633ca6017
+--- /dev/null
++++ b/LayoutTests/http/tests/enhanced-security/page-loads-in-enhanced-security-expected.txt
+@@ -0,0 +1,10 @@
++Tests that a page loads and runs script in an Enhanced Security web process.
++
++On success, you will see a series of "PASS" messages, followed by "TEST COMPLETE".
++
++
++PASS 1 + 1 is 2
++PASS successfullyParsed is true
++
++TEST COMPLETE
++
+diff --git a/LayoutTests/http/tests/enhanced-security/page-loads-in-enhanced-security.html b/LayoutTests/http/tests/enhanced-security/page-loads-in-enhanced-security.html
+new file mode 100644
+index 0000000000000..8fc0016086ae3
+--- /dev/null
++++ b/LayoutTests/http/tests/enhanced-security/page-loads-in-enhanced-security.html
+@@ -0,0 +1,13 @@
++<!DOCTYPE html>
++<html>
++<head>
++<script src="/js-test-resources/js-test.js"></script>
++</head>
++<body>
++<script>
++description("Tests that a page loads and runs script in an Enhanced Security web process.");
++
++shouldBe("1 + 1", "2");
++</script>
++</body>
++</html>
+diff --git a/Tools/WebKitTestRunner/PlatformCocoa.cmake b/Tools/WebKitTestRunner/PlatformCocoa.cmake
+index 46f77de7219da..5809110a527a0 100644
+--- a/Tools/WebKitTestRunner/PlatformCocoa.cmake
++++ b/Tools/WebKitTestRunner/PlatformCocoa.cmake
+@@ -402,7 +402,7 @@ set_property(TARGET WebKitTestRunner APPEND PROPERTY LINK_DEPENDS
+     "${_wktr_app_dir}/Launch.storyboardc")
+ 
+ if (USE_EXTENSIONKIT)
+-    add_dependencies(WebKitTestRunner WebContentExtension WebContentCaptivePortalExtension NetworkingExtension)
++    add_dependencies(WebKitTestRunner WebContentExtension WebContentCaptivePortalExtension WebContentEnhancedSecurityExtension NetworkingExtension)
+     if (ENABLE_GPU_PROCESS)
+         add_dependencies(WebKitTestRunner GPUExtension)
+     endif ()
+@@ -411,6 +411,8 @@ if (USE_EXTENSIONKIT)
+         CHANGE_EXTENSION_POINT ADD_ATS)
+     WEBKIT_EMBED_EXTENSION(WebKitTestRunner WebContentCaptivePortalExtension ${_wktr_bundle_id}
+         CHANGE_EXTENSION_POINT ADD_ATS)
++    WEBKIT_EMBED_EXTENSION(WebKitTestRunner WebContentEnhancedSecurityExtension ${_wktr_bundle_id}
++        CHANGE_EXTENSION_POINT ADD_ATS)
+     WEBKIT_EMBED_EXTENSION(WebKitTestRunner NetworkingExtension ${_wktr_bundle_id}
+         ADD_ATS)
+     if (ENABLE_GPU_PROCESS)
+diff --git a/Tools/WebKitTestRunner/WebKitTestRunner.xcodeproj/project.pbxproj b/Tools/WebKitTestRunner/WebKitTestRunner.xcodeproj/project.pbxproj
+index d198bde14ee47..ce8b58a5c01ab 100644
+--- a/Tools/WebKitTestRunner/WebKitTestRunner.xcodeproj/project.pbxproj
++++ b/Tools/WebKitTestRunner/WebKitTestRunner.xcodeproj/project.pbxproj
+@@ -47,6 +47,7 @@
+ 
+ /* Begin PBXBuildFile section */
+ 		00E43E412D9781430060461A /* WebContentCaptivePortalExtension.appex in Embed Extensions */ = {isa = PBXBuildFile; fileRef = 00E43E3F2D977FC70060461A /* WebContentCaptivePortalExtension.appex */; platformFilter = ios; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
++		00E43E4A2D9781430060461A /* WebContentEnhancedSecurityExtension.appex in Embed Extensions */ = {isa = PBXBuildFile; fileRef = 00E43E492D977FC70060461A /* WebContentEnhancedSecurityExtension.appex */; platformFilter = ios; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+ 		0F18E6E51D6B9B9E0027E547 /* UIScriptContext.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 0F18E6DD1D6B9AAF0027E547 /* UIScriptContext.cpp */; };
+ 		0F18E6E61D6B9BA20027E547 /* UIScriptControllerShared.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 0F18E6DF1D6B9AAF0027E547 /* UIScriptControllerShared.cpp */; };
+ 		0F18E7181D6BC4560027E547 /* JSWrapper.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 0F18E7151D6BC4560027E547 /* JSWrapper.cpp */; };
+@@ -284,6 +285,7 @@
+ 				E372BC382C08EB01006DFE67 /* GPUExtension.appex in Embed Extensions */,
+ 				E372BC362C08E29C006DFE67 /* NetworkingExtension.appex in Embed Extensions */,
+ 				00E43E412D9781430060461A /* WebContentCaptivePortalExtension.appex in Embed Extensions */,
++				00E43E4A2D9781430060461A /* WebContentEnhancedSecurityExtension.appex in Embed Extensions */,
+ 				E372BC3A2C08F323006DFE67 /* WebContentExtension.appex in Embed Extensions */,
+ 			);
+ 			name = "Embed Extensions";
+@@ -293,6 +295,7 @@
+ 
+ /* Begin PBXFileReference section */
+ 		00E43E3F2D977FC70060461A /* WebContentCaptivePortalExtension.appex */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.extensionkit-extension"; path = WebContentCaptivePortalExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
++		00E43E492D977FC70060461A /* WebContentEnhancedSecurityExtension.appex */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.extensionkit-extension"; path = WebContentEnhancedSecurityExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+ 		0F18E6DD1D6B9AAF0027E547 /* UIScriptContext.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = UIScriptContext.cpp; path = ../TestRunnerShared/UIScriptContext/UIScriptContext.cpp; sourceTree = "<group>"; };
+ 		0F18E6DE1D6B9AAF0027E547 /* UIScriptContext.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = UIScriptContext.h; path = ../TestRunnerShared/UIScriptContext/UIScriptContext.h; sourceTree = "<group>"; };
+ 		0F18E6DF1D6B9AAF0027E547 /* UIScriptControllerShared.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = UIScriptControllerShared.cpp; path = ../TestRunnerShared/UIScriptContext/UIScriptControllerShared.cpp; sourceTree = "<group>"; };
+@@ -590,6 +593,7 @@
+ 				E3E17D412CC4445D0077C3AE /* WebKitEligibilityUtil */,
+ 				E372BC392C08F323006DFE67 /* WebContentExtension.appex */,
+ 				00E43E3F2D977FC70060461A /* WebContentCaptivePortalExtension.appex */,
++				00E43E492D977FC70060461A /* WebContentEnhancedSecurityExtension.appex */,
+ 				E372BC372C08EB01006DFE67 /* GPUExtension.appex */,
+ 				E372BC352C08E29C006DFE67 /* NetworkingExtension.appex */,
+ 				49AEEF692407278200C87E4C /* Info.plist */,

@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>14.40 worker / message surface</title>
+<style>
+  body{background:#0e1014;color:#d6dae2;font:14px/1.55 ui-monospace,Consolas,monospace;margin:0;padding:24px;max-width:900px}
+  h1{font-size:16px;color:#7fd1ae;margin:0 0 4px}
+  p.sub{color:#6c7686;margin:0 0 14px;font-size:12px}
+  button{background:#1a2230;color:#cfe4dc;border:1px solid #2c3a4c;padding:8px 14px;border-radius:4px;font:inherit;cursor:pointer}
+  #out{white-space:pre-wrap;font-size:12px;color:#9aa4b2;border-top:1px solid #232833;padding-top:12px;margin-top:16px}
+  .bad{color:#d98a8a}.good{color:#7fd1ae}
+</style>
+</head>
+<body>
+<h1>worker / message surface</h1>
+<p class="sub">
+  Structured clone across a Worker boundary: typed arrays, buffers, ImageBitmap,
+  detach-after-post, and a transfer list that names the same buffer twice.
+</p>
+<button id="run">run</button>
+<div id="out"></div>
+
+<script src="../lib/probe.js"></script>
+<script>
+(function () {
+  R.init("worker-surface");
+  var out = document.getElementById("out");
+
+  function log(k, v, cls) {
+    var d = document.createElement("div");
+    d.className = cls || "";
+    d.textContent = k + "  " + v;
+    out.appendChild(d);
+  }
+
+  function step(name, fn) {
+    try {
+      var v = fn();
+      R.event(name, { ok: true, value: String(v).slice(0, 200) });
+      log(name, String(v).slice(0, 140), "good");
+    } catch (e) {
+      R.event(name, { ok: false, err: (e && e.name) + ": " + String(e && e.message).slice(0, 160) });
+      log(name, String(e).slice(0, 140), "bad");
+    }
+    R.flushNow();
+  }
+
+  var src = [
+    "self.onmessage = function (e) {",
+    "  try {",
+    "    var d = e.data;",
+    "    if (d && d.kind === 'typed') {",
+    "      var a = new Uint8Array(d.buf);",
+    "      self.postMessage({ kind: 'typed', len: a.length, first: a[0], last: a[a.length-1] });",
+    "    } else if (d && d.kind === 'bitmap') {",
+    "      self.postMessage({ kind: 'bitmap', w: d.bmp.width, h: d.bmp.height });",
+    "    } else {",
+    "      self.postMessage({ kind: 'echo', value: d });",
+    "    }",
+    "  } catch (err) { self.postMessage({ kind: 'err', msg: String(err) }); }",
+    "};"
+  ].join("\n");
+
+  var worker = null;
+  try {
+    worker = new Worker(URL.createObjectURL(new Blob([src], { type: "text/javascript" })));
+    worker.onmessage = function (e) {
+      R.event("worker-reply", e.data);
+      log("worker-reply", JSON.stringify(e.data));
+      R.flushNow();
+    };
+    worker.onerror = function (e) {
+      R.event("worker-error", { msg: String(e.message).slice(0, 120) });
+    };
+  } catch (e) {
+    R.event("worker-create", { err: String(e).slice(0, 120) });
+  }
+
+  step("post-typed", function () {
+    var buf = new ArrayBuffer(16);
+    var u = new Uint8Array(buf);
+    u[0] = 0x41;
+    u[15] = 0x5a;
+    worker.postMessage({ kind: "typed", buf: buf }, [buf]);
+    return "len=" + buf.byteLength;
+  });
+
+  step("post-clone", function () {
+    var buf = new ArrayBuffer(8);
+    new Uint8Array(buf)[7] = 9;
+    worker.postMessage({ kind: "typed", buf: buf });
+    return "clone sent, src=" + buf.byteLength;
+  });
+
+  step("post-bitmap", function () {
+    var c = document.createElement("canvas");
+    c.width = c.height = 8;
+    c.getContext("2d").fillRect(0, 0, 8, 8);
+    var bctx = c.getContext("bitmaprenderer");
+    var bmp = bctx.transferToImageBitmap();
+    worker.postMessage({ kind: "bitmap", bmp: bmp }, [bmp]);
+    return "sent w=" + bmp.width;
+  });
+
+  step("post-duplicate-transfer", function () {
+    var buf = new ArrayBuffer(4);
+    try {
+      worker.postMessage({ kind: "typed", buf: buf }, [buf, buf]);
+      return "accepted";
+    } catch (e) {
+      return "threw:" + e.name;
+    }
+  });
+
+  step("post-echo", function () {
+    worker.postMessage({ kind: "echo", value: { a: 1, b: [2, 3] } });
+    return "sent";
+  });
+
+  step("messagechannel-roundtrip", function () {
+    var ch = new MessageChannel();
+    var seen = "pending";
+    ch.port1.onmessage = function (e) { seen = e.data.n; };
+    ch.port2.postMessage({ n: 7 });
+    return seen;
+  });
+
+  step("broadcastchannel", function () {
+    var name = "ps5-" + Math.random().toString(36).slice(2);
+    var bc = new BroadcastChannel(name);
+    var seen = "pending";
+    bc.onmessage = function (e) { seen = e.data; };
+    bc.postMessage("hello");
+    bc.close();
+    return "created";
+  });
+
+  setTimeout(function () {
+    R.event("done", { fw: R.firmware });
+    if (worker) { try { worker.terminate(); } catch (e) {} }
+  }, 1500);
+})();
+</script>
+</body>
+</html>

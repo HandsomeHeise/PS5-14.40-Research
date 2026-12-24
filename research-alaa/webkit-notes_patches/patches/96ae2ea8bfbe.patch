@@ -1,0 +1,35 @@
+From 96ae2ea8bfbe85b609114414143de19f22d90f90 Mon Sep 17 00:00:00 2001
+From: Robert Jenner <jenner@apple.com>
+Date: Thu, 8 Oct 2026 16:43:24 -0700
+Subject: [PATCH] [GARDENING]REGRESSION(319559@main):[macOS Debug]
+ http/tests/security/registerBlobURL.html is a constant timeout
+ https://bugs.webkit.org/show_bug.cgi?id=326895 rdar://189561604
+
+Unreviewed test gardening.
+
+* LayoutTests/platform/mac-wk2/TestExpectations:
+
+Canonical link: https://commits.webkit.org/323166@main
+---
+ LayoutTests/platform/mac-wk2/TestExpectations | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/LayoutTests/platform/mac-wk2/TestExpectations b/LayoutTests/platform/mac-wk2/TestExpectations
+index aaf786afc235b..30eef90ff6d37 100644
+--- a/LayoutTests/platform/mac-wk2/TestExpectations
++++ b/LayoutTests/platform/mac-wk2/TestExpectations
+@@ -2660,7 +2660,11 @@ editing/selection/select-across-readonly-input-5.html [ Failure ]
+ webkit.org/b/322505 fast/visual-viewport/zoomed-scroll-into-view-fixed.html [ Skip ]
+ 
+ webkit.org/b/326746 [ Sequoia x86 Debug ] media/modern-media-controls/icon-service/icon-service-bundle-load.html [ Pass Timeout ]
++
+ webkit.org/b/326748 [ Debug ] media/modern-media-controls/macos-fullscreen-media-controls/macos-fullscreen-rtl-volume-button-no-overlap.html [ Pass Timeout ]
++
+ webkit.org/b/326894 [ Sequoia+ ] http/tests/websocket/tests/hybi/inspector/handshake-error.html [ Pass Failure ]
+-webkit.org/b/326895 [ Debug ] http/tests/security/registerBlobURL.html
+-webkit.org/b/326899 [ Sequoia+ ] http/tests/cache/cancel-multiple-post-xhrs.html [ Pass Failure ]
+\ No newline at end of file
++
++webkit.org/b/326895 [ Debug ] http/tests/security/registerBlobURL.html [ Skip ] 
++
++webkit.org/b/326899 [ Sequoia+ ] http/tests/cache/cancel-multiple-post-xhrs.html [ Pass Failure ]

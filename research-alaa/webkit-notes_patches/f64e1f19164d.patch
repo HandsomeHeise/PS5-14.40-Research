@@ -1,0 +1,229 @@
+From f64e1f19164d0632dc3c5c9f6a86e8eb5eae0848 Mon Sep 17 00:00:00 2001
+From: Ben Nham <nham@apple.com>
+Date: Mon, 9 Nov 2026 18:26:58 -0800
+Subject: [PATCH] [Site Isolation] Subframe process crash wipes the main
+ frame's FrameTreeSyncData https://bugs.webkit.org/show_bug.cgi?id=330604
+ rdar://192170996
+
+Reviewed by Alex Christensen.
+
+Fix two issues in WebFrameProxy::remoteProcessDidTerminate():
+
+- It cleared FrameTreeSyncData in all processes on the page, even though the main frame's data does
+  not change when a subframe process terminates. This clears state like the main frame's document
+  security origin for all processes on the page.
+- When a terminated process hosted a subframe with its own subframes in other processes, those child
+  frames stayed in the UI process's frame tree and kept running, because the terminated parent
+  process was the only one that would send DidDestroyFrame for them. Factor the removal logic of
+  WebPageProxy::didDestroyFrame() into frameWasRemoved() and call it for each child frame.
+
+Test: Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm
+
+* Source/WebKit/UIProcess/RemotePageProxy.cpp:
+(WebKit::RemotePageProxy::processDidTerminate):
+* Source/WebKit/UIProcess/WebFrameProxy.cpp:
+(WebKit::WebFrameProxy::remoteProcessDidTerminate):
+* Source/WebKit/UIProcess/WebFrameProxy.h:
+* Source/WebKit/UIProcess/WebPageProxy.cpp:
+(WebKit::WebPageProxy::didDestroyFrame):
+(WebKit::WebPageProxy::frameWasRemoved):
+* Source/WebKit/UIProcess/WebPageProxy.h:
+* Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm:
+(TestWebKitAPI::(SiteIsolation, SiblingIframeKeepsTopOriginAfterOtherIframeCrash)):
+(TestWebKitAPI::(SiteIsolation, NestedIframeRemovedWhenParentIframeProcessCrashes)):
+
+Canonical link: https://commits.webkit.org/326222@main
+---
+ Source/WebKit/UIProcess/RemotePageProxy.cpp   |  2 +-
+ Source/WebKit/UIProcess/WebFrameProxy.cpp     | 19 +++--
+ Source/WebKit/UIProcess/WebFrameProxy.h       |  6 +-
+ Source/WebKit/UIProcess/WebPageProxy.cpp      |  7 +-
+ Source/WebKit/UIProcess/WebPageProxy.h        |  1 +
+ .../Tests/WebKit/WKWebView/SiteIsolation.mm   | 71 +++++++++++++++++++
+ 6 files changed, 89 insertions(+), 17 deletions(-)
+
+diff --git a/Source/WebKit/UIProcess/RemotePageProxy.cpp b/Source/WebKit/UIProcess/RemotePageProxy.cpp
+index 80d4f6858244f..fe0144dab373b 100644
+--- a/Source/WebKit/UIProcess/RemotePageProxy.cpp
++++ b/Source/WebKit/UIProcess/RemotePageProxy.cpp
+@@ -257,7 +257,7 @@ void RemotePageProxy::processDidTerminate(WebProcessProxy& process, ProcessTermi
+     if (RefPtr drawingArea = page->drawingArea())
+         drawingArea->remotePageProcessDidTerminate(process.coreProcessIdentifier());
+     if (RefPtr mainFrame = page->mainFrame())
+-        mainFrame->remoteProcessDidTerminate(process, WebFrameProxy::ClearFrameTreeSyncData::Yes);
++        mainFrame->remoteProcessDidTerminate(process);
+     page->dispatchProcessDidTerminate(process, reason);
+ }
+ 
+diff --git a/Source/WebKit/UIProcess/WebFrameProxy.cpp b/Source/WebKit/UIProcess/WebFrameProxy.cpp
+index 68ad7621c9ecc..69aea1ca7a046 100644
+--- a/Source/WebKit/UIProcess/WebFrameProxy.cpp
++++ b/Source/WebKit/UIProcess/WebFrameProxy.cpp
+@@ -879,22 +879,21 @@ bool WebFrameProxy::isFocused() const
+     return webPage && webPage->focusedFrame() == this;
+ }
+ 
+-void WebFrameProxy::remoteProcessDidTerminate(WebProcessProxy& process, ClearFrameTreeSyncData clearFrameTreeSyncData)
++void WebFrameProxy::remoteProcessDidTerminate(WebProcessProxy& process)
+ {
+-    // Only clear the FrameTreeSyncData on all child processes once, when handling the main frame.
+-    // No point in clearing it multiple times in a tight loop.
+-    // Site isolation may have been disabled after this remote page was created.
+-    RefPtr webPage = page();
+-    if (clearFrameTreeSyncData == ClearFrameTreeSyncData::Yes && webPage && protect(webPage->preferences())->siteIsolationEnabled())
+-        broadcastFrameTreeSyncData(FrameTreeSyncData::create());
+-
+     if (RefPtr provisionalFrame = m_provisionalFrame; provisionalFrame && provisionalFrame->process().coreProcessIdentifier() == process.coreProcessIdentifier())
+         cancelProvisionalFrame(process);
+ 
+-    for (Ref child : m_childFrames)
+-        child->remoteProcessDidTerminate(process, ClearFrameTreeSyncData::No);
++    for (Ref child : copyToVector(m_childFrames))
++        child->remoteProcessDidTerminate(process);
+     if (process.coreProcessIdentifier() != this->process().coreProcessIdentifier())
+         return;
++
++    if (RefPtr page = m_page) {
++        for (Ref child : copyToVector(m_childFrames))
++            page->frameWasRemoved(child->frameID(), child.ptr(), nullptr);
++    }
++
+     if (m_frameLoadState.state() == FrameLoadState::State::Finished)
+         return;
+ 
+diff --git a/Source/WebKit/UIProcess/WebFrameProxy.h b/Source/WebKit/UIProcess/WebFrameProxy.h
+index 56d6ec4f614f2..7e269ea67f1ff 100644
+--- a/Source/WebKit/UIProcess/WebFrameProxy.h
++++ b/Source/WebKit/UIProcess/WebFrameProxy.h
+@@ -278,11 +278,7 @@ class WebFrameProxy : public API::ObjectImpl<API::Object::Type::Frame>, public I
+     std::optional<WebCore::PageIdentifier> webPageIDInCurrentProcess() const;
+     void notifyParentOfLoadCompletion(WebProcessProxy&);
+ 
+-    enum class ClearFrameTreeSyncData : bool {
+-        No,
+-        Yes
+-    };
+-    void remoteProcessDidTerminate(WebProcessProxy&, ClearFrameTreeSyncData);
++    void remoteProcessDidTerminate(WebProcessProxy&);
+ 
+     Ref<WebCore::FrameTreeSyncData> calculateFrameTreeSyncData() const;
+     void broadcastFrameTreeSyncData(Ref<WebCore::FrameTreeSyncData>&&);
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
+index fc2c522c0c27d..519cfcce5cc54 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.cpp
++++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
+@@ -9173,6 +9173,11 @@ void WebPageProxy::didDestroyFrame(IPC::Connection& connection, FrameIdentifier
+             return;
+     }
+ 
++    frameWasRemoved(frameID, frame.get(), &connection);
++}
++
++void WebPageProxy::frameWasRemoved(FrameIdentifier frameID, WebFrameProxy* frame, IPC::Connection* sender)
++{
+ #if ENABLE(WEB_AUTHN)
+     protect(protect(websiteDataStore())->authenticatorManager())->cancelRequest(webPageIDInMainFrameProcess(), frameID);
+ #endif
+@@ -9188,7 +9193,7 @@ void WebPageProxy::didDestroyFrame(IPC::Connection& connection, FrameIdentifier
+     // of launching a new one.
+     RefPtr frameProcess = frame ? &frame->frameProcess() : nullptr;
+     forEachWebContentProcess([&](auto& webProcess, auto pageID) {
+-        if (!webProcess.hasConnection() || &webProcess.connection() == &connection)
++        if (!webProcess.hasConnection() || &webProcess.connection() == sender)
+             return;
+         RefPtr removedFrameProcess = frameProcess && &frameProcess->process() == &webProcess ? frameProcess : nullptr;
+         webProcess.sendWithAsyncReply(Messages::WebPage::FrameWasRemovedInAnotherProcess(frameID), [preventProcessShutdownScope = webProcess.shutdownPreventingScope(), removedFrameProcess = WTF::move(removedFrameProcess)] { }, pageID);
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.h b/Source/WebKit/UIProcess/WebPageProxy.h
+index 9281f8d19cf40..bc90e2a58987b 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.h
++++ b/Source/WebKit/UIProcess/WebPageProxy.h
+@@ -2942,6 +2942,7 @@ class WebPageProxy final : public API::ObjectImpl<API::Object::Type::Page>, publ
+     void generateTestReport(const String& message, const String& group);
+ 
+     void didDestroyFrame(IPC::Connection&, WebCore::FrameIdentifier);
++    void frameWasRemoved(WebCore::FrameIdentifier, WebFrameProxy*, IPC::Connection* sender);
+     void disconnectFramesFromPage();
+ 
+     void didCommitLoadForFrame(IPC::Connection&, WebCore::FrameIdentifier, FrameInfoData&&, WebCore::ResourceRequest&&, std::optional<WebCore::NavigationIdentifier>, String&& mimeType, bool frameHasCustomContentProvider, WebCore::FrameLoadType, bool hasCertificateInfo, bool usedLegacyTLS, bool wasPrivateRelayed, String&& proxyName, const WebCore::ResourceResponseSource, bool containsPluginDocument, WebCore::HasInsecureContent, WebCore::MouseEventPolicy, WebCore::DocumentSecurityPolicy&&, IPC::Untrusted<HashSet<WebCore::SecurityOriginData>>&& cspOriginsThatUpgradeInsecureNavigations, const UserData&, WebCore::RestoredFromBackForwardCache, RefPtr<FrameState>&& redirectReplaceFrameState);
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm
+index 45a6b7dc9c7fd..ee5e45d3ec264 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/SiteIsolation.mm
+@@ -10406,6 +10406,77 @@ HTTPServer server({
+ }
+ #endif // ENABLE(THREADED_ANIMATIONS)
+ 
++TEST(SiteIsolation, SiblingIframeKeepsTopOriginAfterOtherIframeCrash)
++{
++    HTTPServer server({
++        { "/example"_s, { "<!DOCTYPE html><iframe src='https://webkit.org/webkit'></iframe><iframe src='https://apple.com/apple'></iframe>"_s } },
++        { "/webkit"_s, { "webkit"_s } },
++        { "/apple"_s, { "apple"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegateWithoutSharedProcess(server);
++    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
++    [navigationDelegate waitForDidFinishNavigation];
++
++    RetainPtr<NSArray<_WKFrameTreeNode *>> childFrames = [webView mainFrame].childFrames;
++    ASSERT_EQ([childFrames count], 2u);
++    RetainPtr<WKFrameInfo> webKitFrame = [childFrames objectAtIndex:0].info;
++    RetainPtr<WKFrameInfo> appleFrame = [childFrames objectAtIndex:1].info;
++    EXPECT_WK_STREQ([appleFrame securityOrigin].host, "apple.com");
++
++    // Location caches its ancestor origins, so look at them from a new document each time.
++    NSString *ancestorState = @"(() => {"
++        "    const frame = document.createElement('iframe');"
++        "    document.body.appendChild(frame);"
++        "    return JSON.stringify([Array.from(frame.contentWindow.location.ancestorOrigins), frame.contentWindow.isSecureContext]);"
++        "})()";
++    EXPECT_WK_STREQ([webView objectByEvaluatingJavaScript:ancestorState inFrame:appleFrame.get()], "[[\"https://apple.com\",\"https://example.com\"],true]");
++
++    pid_t webKitProcess = [webKitFrame _processIdentifier];
++    EXPECT_NE(webKitProcess, [appleFrame _processIdentifier]);
++    kill(webKitProcess, SIGKILL);
++    while (processStillRunning(webKitProcess))
++        Util::spinRunLoop();
++    Util::runFor(0.1_s);
++
++    EXPECT_WK_STREQ([webView objectByEvaluatingJavaScript:ancestorState inFrame:appleFrame.get()], "[[\"https://apple.com\",\"https://example.com\"],true]");
++}
++
++TEST(SiteIsolation, NestedIframeRemovedWhenParentIframeProcessCrashes)
++{
++    HTTPServer server({
++        { "/example"_s, { "<!DOCTYPE html><iframe src='https://webkit.org/webkit'></iframe>"_s } },
++        { "/webkit"_s, { "<!DOCTYPE html><iframe src='https://apple.com/apple'></iframe>"_s } },
++        { "/apple"_s, { "apple"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegateWithoutSharedProcess(server);
++    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
++    [navigationDelegate waitForDidFinishNavigation];
++
++    checkFrameTreesInProcesses(webView.get(), {
++        { "https://example.com"_s,
++            { { RemoteFrame, { { RemoteFrame } } } }
++        }, { RemoteFrame,
++            { { "https://webkit.org"_s, { { RemoteFrame } } } }
++        }, { RemoteFrame,
++            { { RemoteFrame, { { "https://apple.com"_s } } } }
++        },
++    });
++    _WKFrameTreeNode *webKitFrame = [webView mainFrame].childFrames.firstObject;
++    pid_t webKitProcess = webKitFrame.info._processIdentifier;
++    pid_t appleProcess = webKitFrame.childFrames.firstObject.info._processIdentifier;
++    EXPECT_NE(webKitProcess, appleProcess);
++
++    kill(webKitProcess, SIGKILL);
++    EXPECT_TRUE(Util::waitFor([&] {
++        return !processStillRunning(appleProcess);
++    }));
++    checkFrameTreesInProcesses(webView.get(), {
++        { "https://example.com"_s,
++            { { RemoteFrame } }
++        },
++    });
++}
++
+ #if defined(NDEBUG) && PLATFORM(MAC)
+ TEST(SiteIsolation, UnresponsiveProcessKeydown)
+ {

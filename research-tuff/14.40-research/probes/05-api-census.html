@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>14.40 API census</title>
+<style>
+  body{background:#0e1014;color:#d6dae2;font:14px/1.55 ui-monospace,Consolas,monospace;margin:0;padding:24px;max-width:900px}
+  h1{font-size:16px;color:#7fd1ae;margin:0 0 4px}
+  p.sub{color:#6c7686;margin:0 0 14px;font-size:12px}
+  #out{font-size:12px;color:#9aa4b2;border-top:1px solid #232833;padding-top:12px;margin-top:16px}
+  .row{display:flex;justify-content:space-between;border-bottom:1px solid #1b2029;padding:3px 0}
+  .yes{color:#7fd1ae}.no{color:#6c7686}
+</style>
+</head>
+<body>
+<h1>API census</h1>
+<p class="sub">what is present on 14.40. compare against the 14.23 fingerprint to see what moved.</p>
+<div id="out"></div>
+
+<script src="lib/probe.js"></script>
+<script>
+(function () {
+  R.init("api-census");
+
+  var out = document.getElementById("out");
+  var result = {};
+
+  function has(path) {
+    try {
+      var cur = window, parts = path.split(".");
+      for (var i = 0; i < parts.length; i++) {
+        if (cur == null) return false;
+        cur = cur[parts[i]];
+      }
+      return cur !== undefined;
+    } catch (e) { return false; }
+  }
+
+  function row(group, name) {
+    var v = has(name);
+    result[name] = v;
+    var d = document.createElement("div");
+    d.className = "row";
+    var a = document.createElement("span");
+    a.textContent = group + " / " + name;
+    var b = document.createElement("span");
+    b.className = v ? "yes" : "no";
+    b.textContent = v ? "yes" : "no";
+    d.appendChild(a);
+    d.appendChild(b);
+    out.appendChild(d);
+  }
+
+  /* Canvas / graphics */
+  ["CanvasRenderingContext2D", "OffscreenCanvasRenderingContext2D", "ImageBitmapRenderingContext",
+   "Path2D", "ImageData", "createImageBitmap", "OffscreenCanvas", "canvas.convertToBlob",
+   "CanvasRenderingContext2D.prototype.getTransform", "CanvasRenderingContext2D.prototype.setLineDash",
+   "CanvasRenderingContext2D.prototype.reset", "CanvasRenderingContext2D.prototype.roundRect",
+   "CanvasRenderingContext2D.prototype.letterSpacing", "CanvasRenderingContext2D.prototype.fontKerning"
+  ].forEach(function (n) { row("canvas", n); });
+
+  /* Fonts / text */
+  ["FontFace", "FontFaceSet", "document.fonts", "FontFaceSet.prototype.check",
+   "TextMetrics", "TextEncoder", "TextDecoder", "Intl.Segmenter"
+  ].forEach(function (n) { row("text", n); });
+
+  /* Memory / buffers */
+  ["ArrayBuffer", "SharedArrayBuffer", "ArrayBuffer.prototype.transfer",
+   "ArrayBuffer.prototype.resize", "ArrayBuffer.prototype.slice",
+   "DataView", "Uint8Array", "BigInt64Array", "Atomics", "WebAssembly"
+  ].forEach(function (n) { row("memory", n); });
+
+  /* DOM / CSS */
+  ["CSSStyleSheet", "CSSStyleSheet.prototype.replaceSync", "Document.prototype.adoptedStyleSheets",
+   "ShadowRoot", "customElements", "MutationObserver", "ResizeObserver",
+   "IntersectionObserver", "DocumentFragment", "DOMParser", "trustedTypes"
+  ].forEach(function (n) { row("dom", n); });
+
+  /* Async / messaging */
+  ["Promise", "queueMicrotask", "MessageChannel", "BroadcastChannel", "structuredClone",
+   "FinalizationRegistry", "WeakRef", "Worker", "SharedWorker", "WebSocket"
+  ].forEach(function (n) { row("async", n); });
+
+  /* Media */
+  ["ImageDecoder", "VideoFrame", "AudioData", "MediaSource", "MediaRecorder",
+   "RTCPeerConnection", "WebTransport", "WebGL2RenderingContext", "WebGPU"
+  ].forEach(function (n) { row("media", n); });
+
+  /* Storage / FS */
+  ["indexedDB", "caches", "navigator.storage", "FileSystemHandle",
+   "showOpenFilePicker", "navigator.clipboard", "Notification"
+  ].forEach(function (n) { row("storage", n); });
+
+  R.event("census", result);
+  R.event("done", { fw: R.firmware, count: Object.keys(result).length });
+})();
+</script>
+</body>
+</html>

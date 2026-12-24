@@ -1,0 +1,662 @@
+From e08b58071d63c845f14b441a6f2539364e27a16c Mon Sep 17 00:00:00 2001
+From: Christopher Harrell <10388781+happyfuncode@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 10:40:57 -0800
+Subject: [PATCH] [WebAuthn] Do not let a requested ES256 pre-empt an algorithm
+ the authenticator supports
+
+Reviewed by Pascoe.
+
+When pubKeyCredParams lists ES256 alongside an algorithm the security key reports in getInfo, WebKit
+sends only ES256: a relying party offering [ML-DSA-44, ES256] or [ES384, ES256] gets an ES256
+credential from a key that supports its first choice. readCTAPGetInfoResponse() never parsed the
+getInfo algorithms member (0x0a), and trimmedParameters() returned ES256 from inside the loop that
+looks for a supported algorithm.
+
+Parse 0x0a, and encode it so the mock authenticator can report it. Split the trim into two passes:
+the first requested algorithm the authenticator reports wins, in the relying party's order, and
+ES256 is the fallback only when nothing requested is known to be supported.
+
+CtapRequestTest and CtapResponseTest cover the trim and the parse, and run on a public-SDK build.
+The new layout test drives the whole path through the mock authenticator, which can now report
+algorithms and rejects a request that carries none of them, and checks the algorithm of the
+credential that comes back. Also verified against a physical security key that reports ML-DSA and
+ES384: the relying party's preferred algorithm is enrolled where shipping WebKit enrolls ES256.
+
+* LayoutTests/http/wpt/webauthn/public-key-credential-create-algorithms.https-expected.txt: Added.
+* LayoutTests/http/wpt/webauthn/public-key-credential-create-algorithms.https.html: Added.
+* Source/WebCore/Modules/webauthn/fido/AuthenticatorGetInfoResponse.cpp:
+(fido::AuthenticatorGetInfoResponse::setAlgorithms):
+(fido::encodeAsCBOR):
+* Source/WebCore/Modules/webauthn/fido/AuthenticatorGetInfoResponse.h:
+* Source/WebCore/Modules/webauthn/fido/DeviceRequestConverter.cpp:
+(fido::trimmedParameters):
+* Source/WebCore/Modules/webauthn/fido/DeviceResponseConverter.cpp:
+(fido::readCTAPGetInfoResponse):
+* Source/WebCore/testing/MockWebAuthenticationConfiguration.h:
+* Source/WebCore/testing/MockWebAuthenticationConfiguration.idl:
+* Source/WebKit/Shared/WebCoreArgumentCodersAuth.serialization.in:
+* Source/WebKit/UIProcess/WebAuthentication/Mock/MockHidConnection.cpp:
+(WebKit::MockHidConnection::parseRequest):
+(WebKit::MockHidConnection::feedReports):
+* Source/WebKit/UIProcess/WebAuthentication/Mock/MockHidConnection.h:
+* Tools/TestWebKitAPI/Tests/WebCore/CtapRequestTest.cpp:
+(TestWebKitAPI::encodedAlgorithms):
+(TestWebKitAPI::TEST):
+* Tools/TestWebKitAPI/Tests/WebCore/CtapResponseTest.cpp:
+(TestWebKitAPI::TEST):
+* Tools/TestWebKitAPI/Tests/WebCore/FidoTestData.h:
+* Tools/TestWebKitAPI/Tests/WebKit/WKWebView/_WKWebAuthenticationPanel.mm:
+(TestWebKitAPI::TEST): Correct an expectation that encoded the old behavior.
+
+Canonical link: https://commits.webkit.org/329194@main
+---
+ ...ntial-create-algorithms.https-expected.txt |   6 +
+ ...ey-credential-create-algorithms.https.html | 106 +++++++++++++++
+ .../fido/AuthenticatorGetInfoResponse.cpp     |  18 +++
+ .../fido/AuthenticatorGetInfoResponse.h       |   1 +
+ .../webauthn/fido/DeviceRequestConverter.cpp  |   9 +-
+ .../webauthn/fido/DeviceResponseConverter.cpp |  26 ++++
+ .../MockWebAuthenticationConfiguration.h      |   1 +
+ .../MockWebAuthenticationConfiguration.idl    |   1 +
+ ...WebCoreArgumentCodersAuth.serialization.in |   1 +
+ .../Mock/MockHidConnection.cpp                |  28 +++-
+ .../Mock/MockHidConnection.h                  |   1 +
+ .../Tests/WebCore/CtapRequestTest.cpp         | 126 ++++++++++++++++++
+ .../Tests/WebCore/CtapResponseTest.cpp        |  43 ++++++
+ .../Tests/WebCore/FidoTestData.h              |  13 ++
+ .../WKWebView/_WKWebAuthenticationPanel.mm    |   2 +-
+ 15 files changed, 377 insertions(+), 5 deletions(-)
+ create mode 100644 LayoutTests/http/wpt/webauthn/public-key-credential-create-algorithms.https-expected.txt
+ create mode 100644 LayoutTests/http/wpt/webauthn/public-key-credential-create-algorithms.https.html
+
+diff --git a/LayoutTests/http/wpt/webauthn/public-key-credential-create-algorithms.https-expected.txt b/LayoutTests/http/wpt/webauthn/public-key-credential-create-algorithms.https-expected.txt
+new file mode 100644
+index 0000000000000..3acd51a17dee7
+--- /dev/null
++++ b/LayoutTests/http/wpt/webauthn/public-key-credential-create-algorithms.https-expected.txt
+@@ -0,0 +1,6 @@
++
++PASS [[create]] uses a reported algorithm listed after ES256.
++PASS [[create]] uses ES384 when the authenticator reported it.
++PASS [[create]] falls back to the only algorithm the authenticator reported.
++PASS [[create]] falls back to ES256 when the authenticator reports no algorithms.
++
+diff --git a/LayoutTests/http/wpt/webauthn/public-key-credential-create-algorithms.https.html b/LayoutTests/http/wpt/webauthn/public-key-credential-create-algorithms.https.html
+new file mode 100644
+index 0000000000000..7ad3b096611c1
+--- /dev/null
++++ b/LayoutTests/http/wpt/webauthn/public-key-credential-create-algorithms.https.html
+@@ -0,0 +1,106 @@
++<!DOCTYPE html><!-- webkit-test-runner [ WebAuthenticationModernEnabled=true allowTestOnlyIPC=true ] -->
++<title>Web Authentication API: [[create]] chooses an algorithm the authenticator reported.</title>
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<script src="./resources/util.js"></script>
++<script>
++    const testES384CreationMessageBase64 =
++        "AKMBZG5vbmUCWOVGzH+5Z51VstuQkuHI2eXh0Ct1gPC0gSx3CWLh5I9a2EEAAABO" +
++        "+KAR84wKTRWABhcRH57cfQBAKAitzuj+Tslzelf3/vZwIGtDQNgoKeFd5oEieYzh" +
++        "yzA65saf0tK2w/mooa7tQtGgDdwZIjOhjcuZ0pQ1ajoE4KUBAgM4IiACIVgw6CXd" +
++        "fTXGFeSGlKAUgsgPXyeAfTW6V+50ACVYspMPGxM3Pu9y0FESqxrMJekcLxErIlgw" +
++        "mJIamg4qghELAg43WNbvLEd5ib6izdeERR1om2Ho5qZ17WWSVAlbSbxB5/YniayK" +
++        "A6A=";
++    const testMLDSA44CreationMessageBase64 =
++        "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" +
++        "k+X+viZHLj9rxjzuWQOg";
++
++    function optionsWithParams(params) {
++        return {
++            publicKey: {
++                rp: { name: "example.com" },
++                user: {
++                    name: "John Appleseed",
++                    id: asciiToUint8Array("123456"),
++                    displayName: "John",
++                },
++                challenge: asciiToUint8Array("123456"),
++                pubKeyCredParams: params,
++            }
++        };
++    }
++
++    promise_test(function(t) {
++        if (window.internals)
++            internals.setMockWebAuthenticationConfiguration({ hid: { stage: "request", subStage: "msg", error: "success", payloadBase64: [testMLDSA44CreationMessageBase64], algorithms: [-48] } });
++        return navigator.credentials.create(optionsWithParams([
++            { type: "public-key", alg: -7 },
++            { type: "public-key", alg: -257 },
++            { type: "public-key", alg: -48 },
++        ])).then(credential => {
++            assert_equals(credential.response.getPublicKeyAlgorithm(), -48);
++        });
++    }, "[[create]] uses a reported algorithm listed after ES256.");
++
++    promise_test(function(t) {
++        if (window.internals)
++            internals.setMockWebAuthenticationConfiguration({ hid: { stage: "request", subStage: "msg", error: "success", payloadBase64: [testES384CreationMessageBase64], algorithms: [-35] } });
++        return navigator.credentials.create(optionsWithParams([
++            { type: "public-key", alg: -35 },
++            { type: "public-key", alg: -7 },
++        ])).then(credential => {
++            assert_equals(credential.response.getPublicKeyAlgorithm(), -35);
++        });
++    }, "[[create]] uses ES384 when the authenticator reported it.");
++
++    promise_test(function(t) {
++        if (window.internals)
++            internals.setMockWebAuthenticationConfiguration({ hid: { stage: "request", subStage: "msg", error: "success", payloadBase64: [testCreationMessageBase64], algorithms: [-7] } });
++        return navigator.credentials.create(optionsWithParams([
++            { type: "public-key", alg: -48 },
++            { type: "public-key", alg: -7 },
++        ])).then(credential => {
++            assert_equals(credential.response.getPublicKeyAlgorithm(), -7);
++        });
++    }, "[[create]] falls back to the only algorithm the authenticator reported.");
++
++    promise_test(function(t) {
++        if (window.internals)
++            internals.setMockWebAuthenticationConfiguration({ hid: { stage: "request", subStage: "msg", error: "success", payloadBase64: [testCreationMessageBase64] } });
++        return navigator.credentials.create(optionsWithParams([
++            { type: "public-key", alg: -48 },
++            { type: "public-key", alg: -7 },
++        ])).then(credential => {
++            assert_equals(credential.response.getPublicKeyAlgorithm(), -7);
++        });
++    }, "[[create]] falls back to ES256 when the authenticator reports no algorithms.");
++</script>
+diff --git a/Source/WebCore/Modules/webauthn/fido/AuthenticatorGetInfoResponse.cpp b/Source/WebCore/Modules/webauthn/fido/AuthenticatorGetInfoResponse.cpp
+index d1e3ba4e83b57..b2643c94ef7b8 100644
+--- a/Source/WebCore/Modules/webauthn/fido/AuthenticatorGetInfoResponse.cpp
++++ b/Source/WebCore/Modules/webauthn/fido/AuthenticatorGetInfoResponse.cpp
+@@ -36,6 +36,7 @@
+ #include "CBORWriter.h"
+ #include "WebAuthenticationConstants.h"
+ #include "WebAuthenticationUtils.h"
++#include <wtf/Borrow.h>
+ 
+ namespace fido {
+ 
+@@ -84,6 +85,12 @@ AuthenticatorGetInfoResponse& AuthenticatorGetInfoResponse::setTransports(Vector
+     return *this;
+ }
+ 
++AuthenticatorGetInfoResponse& AuthenticatorGetInfoResponse::setAlgorithms(Vector<WebCore::PublicKeyCredentialParameters>&& algorithms)
++{
++    m_algorithms = WTF::move(algorithms);
++    return *this;
++}
++
+ AuthenticatorGetInfoResponse& AuthenticatorGetInfoResponse::setRemainingDiscoverableCredentials(uint32_t remainingDiscoverableCredentials)
+ {
+     m_remainingDiscoverableCredentials = remainingDiscoverableCredentials;
+@@ -142,6 +149,17 @@ Vector<uint8_t> encodeAsCBOR(const AuthenticatorGetInfoResponse& response)
+         })));
+     }
+ 
++    if (response.algorithms()) {
++        CBORValue::ArrayValue algorithmArray;
++        for (const auto& algorithm : borrow(*response.algorithms())) {
++            CBORValue::MapValue algorithmMap;
++            algorithmMap[CBORValue(kCredentialAlgorithmMapKey)] = CBORValue(algorithm.alg);
++            algorithmMap[CBORValue(kCredentialTypeMapKey)] = CBORValue(publicKeyCredentialTypeToString(algorithm.type));
++            algorithmArray.append(CBORValue(WTF::move(algorithmMap)));
++        }
++        deviceInfoMap.emplace(CBORValue(kCtapAuthenticatorGetInfoAlgorithmsKey), CBORValue(WTF::move(algorithmArray)));
++    }
++
+     if (response.remainingDiscoverableCredentials())
+         deviceInfoMap.emplace(CBORValue(kCtapAuthenticatorGetInfoRemainingDiscoverableCredentialsKey), CBORValue(static_cast<int64_t>(*response.remainingDiscoverableCredentials())));
+ 
+diff --git a/Source/WebCore/Modules/webauthn/fido/AuthenticatorGetInfoResponse.h b/Source/WebCore/Modules/webauthn/fido/AuthenticatorGetInfoResponse.h
+index 78d6cf0bba5a4..807184ac23d40 100644
+--- a/Source/WebCore/Modules/webauthn/fido/AuthenticatorGetInfoResponse.h
++++ b/Source/WebCore/Modules/webauthn/fido/AuthenticatorGetInfoResponse.h
+@@ -55,6 +55,7 @@ class WEBCORE_EXPORT AuthenticatorGetInfoResponse {
+     AuthenticatorGetInfoResponse& setExtensions(Vector<String>&&);
+     NODELETE AuthenticatorGetInfoResponse& setOptions(AuthenticatorSupportedOptions&&);
+     AuthenticatorGetInfoResponse& setTransports(Vector<WebCore::AuthenticatorTransport>&&);
++    AuthenticatorGetInfoResponse& setAlgorithms(Vector<WebCore::PublicKeyCredentialParameters>&&);
+     NODELETE AuthenticatorGetInfoResponse& setRemainingDiscoverableCredentials(uint32_t);
+     NODELETE AuthenticatorGetInfoResponse& setMinPINLength(uint32_t);
+ 
+diff --git a/Source/WebCore/Modules/webauthn/fido/DeviceRequestConverter.cpp b/Source/WebCore/Modules/webauthn/fido/DeviceRequestConverter.cpp
+index 213ed74bee9df..fd5ba8d7bdf47 100644
+--- a/Source/WebCore/Modules/webauthn/fido/DeviceRequestConverter.cpp
++++ b/Source/WebCore/Modules/webauthn/fido/DeviceRequestConverter.cpp
+@@ -107,9 +107,12 @@ static Vector<PublicKeyCredentialParameters> trimmedParameters(const Vector<Publ
+             continue;
+         if (authenticatorSupportedAlgorithms.contains(parameter.alg))
+             return { parameter };
+-        // Support for ES256 required by U2F backwards compatibility.
+-        // https://fidoalliance.org/specs/fido-v2.0-id-20180227/fido-client-to-authenticator-protocol-v2.0-id-20180227.html#u2f-authenticatorMakeCredential-interoperability
+-        if (parameter.alg == COSE::ES256)
++    }
++
++    // Support for ES256 required by U2F backwards compatibility.
++    // https://fidoalliance.org/specs/fido-v2.0-id-20180227/fido-client-to-authenticator-protocol-v2.0-id-20180227.html#u2f-authenticatorMakeCredential-interoperability
++    for (auto& parameter : borrow(parameters)) {
++        if (parameter.type == PublicKeyCredentialType::PublicKey && parameter.alg == COSE::ES256)
+             return { parameter };
+     }
+ 
+diff --git a/Source/WebCore/Modules/webauthn/fido/DeviceResponseConverter.cpp b/Source/WebCore/Modules/webauthn/fido/DeviceResponseConverter.cpp
+index b8f5b2236cf01..27d72da118372 100644
+--- a/Source/WebCore/Modules/webauthn/fido/DeviceResponseConverter.cpp
++++ b/Source/WebCore/Modules/webauthn/fido/DeviceResponseConverter.cpp
+@@ -452,6 +452,32 @@ std::optional<AuthenticatorGetInfoResponse> readCTAPGetInfoResponse(const Vector
+         response.setTransports(WTF::move(transports));
+     }
+ 
++    it = responseMap.find(CBOR(kCtapAuthenticatorGetInfoAlgorithmsKey));
++    if (it != responseMap.end()) {
++        if (!it->second.isArray())
++            return std::nullopt;
++
++        Vector<PublicKeyCredentialParameters> algorithms;
++        for (const auto& algorithm : borrow(it->second.getArray())) {
++            if (!algorithm.isMap())
++                return std::nullopt;
++            const auto& algorithmMap = algorithm.getMap();
++
++            auto typeIt = algorithmMap.find(CBOR(kCredentialTypeMapKey));
++            if (typeIt == algorithmMap.end() || !typeIt->second.isString())
++                continue;
++            if (typeIt->second.getString() != publicKeyCredentialTypeToString(PublicKeyCredentialType::PublicKey))
++                continue;
++
++            auto algIt = algorithmMap.find(CBOR(kCredentialAlgorithmMapKey));
++            if (algIt == algorithmMap.end() || !algIt->second.isInteger())
++                continue;
++
++            algorithms.append(PublicKeyCredentialParameters { PublicKeyCredentialType::PublicKey, algIt->second.getInteger() });
++        }
++        response.setAlgorithms(WTF::move(algorithms));
++    }
++
+     it = responseMap.find(CBOR(kCtapAuthenticatorGetInfoMinPINLengthKey));
+     if (it != responseMap.end()) {
+         if (!it->second.isUnsigned())
+diff --git a/Source/WebCore/testing/MockWebAuthenticationConfiguration.h b/Source/WebCore/testing/MockWebAuthenticationConfiguration.h
+index a903a384dab43..3e8fbe439f0cc 100644
+--- a/Source/WebCore/testing/MockWebAuthenticationConfiguration.h
++++ b/Source/WebCore/testing/MockWebAuthenticationConfiguration.h
+@@ -97,6 +97,7 @@ struct MockWebAuthenticationConfiguration {
+         Vector<uint8_t> pinProtocols;
+         int64_t maxCredentialCountInList { 1 };
+         int64_t maxCredentialIdLength { 64 };
++        Vector<int64_t> algorithms;
+     };
+ 
+     struct NfcConfiguration {
+diff --git a/Source/WebCore/testing/MockWebAuthenticationConfiguration.idl b/Source/WebCore/testing/MockWebAuthenticationConfiguration.idl
+index a8e218bdfbbea..7c81a4f832dc1 100644
+--- a/Source/WebCore/testing/MockWebAuthenticationConfiguration.idl
++++ b/Source/WebCore/testing/MockWebAuthenticationConfiguration.idl
+@@ -111,6 +111,7 @@
+     sequence<octet> pinProtocols = [];
+     long maxCredentialCountInList = 1;
+     long maxCredentialIdLength = 64;
++    sequence<long long> algorithms = [];
+ };
+ 
+ [
+diff --git a/Source/WebKit/Shared/WebCoreArgumentCodersAuth.serialization.in b/Source/WebKit/Shared/WebCoreArgumentCodersAuth.serialization.in
+index 70a0f6bd28deb..d1ce61ab9a8dd 100644
+--- a/Source/WebKit/Shared/WebCoreArgumentCodersAuth.serialization.in
++++ b/Source/WebKit/Shared/WebCoreArgumentCodersAuth.serialization.in
+@@ -251,6 +251,7 @@ enum class WebCore::WebAuthnOperationErrorCode : uint8_t {
+     Vector<uint8_t> pinProtocols;
+     int64_t maxCredentialCountInList;
+     int64_t maxCredentialIdLength;
++    Vector<int64_t> algorithms;
+ };
+ 
+ [Nested] enum class WebCore::MockWebAuthenticationConfiguration::NfcError : uint8_t {
+diff --git a/Source/WebKit/UIProcess/WebAuthentication/Mock/MockHidConnection.cpp b/Source/WebKit/UIProcess/WebAuthentication/Mock/MockHidConnection.cpp
+index 3d8d5ca69b800..dceedad9ee6f3 100644
+--- a/Source/WebKit/UIProcess/WebAuthentication/Mock/MockHidConnection.cpp
++++ b/Source/WebKit/UIProcess/WebAuthentication/Mock/MockHidConnection.cpp
+@@ -155,6 +155,7 @@ void MockHidConnection::parseRequest()
+         if (m_requestMessage->cmd() == FidoHidDeviceCommand::kCbor) {
+             m_requireResidentKey = false;
+             m_requireUserVerification = false;
++            m_requestedUnsupportedAlgorithm = false;
+ 
+             auto payload = m_requestMessage->getMessagePayload();
+             ASSERT(payload.size());
+@@ -164,6 +165,24 @@ void MockHidConnection::parseRequest()
+             ASSERT(requestMap || cmd == CtapRequestCommand::kAuthenticatorGetNextAssertion);
+ 
+             if (cmd == CtapRequestCommand::kAuthenticatorMakeCredential) {
++                if (!m_configuration.hid->algorithms.isEmpty()) {
++                    m_requestedUnsupportedAlgorithm = true;
++                    auto params = requestMap->getMap().find(CBORValue(kCtapMakeCredentialPubKeyCredParamsKey));
++                    if (params != requestMap->getMap().end() && params->second.isArray()) {
++                        for (const auto& parameter : borrow(params->second.getArray())) {
++                            if (!parameter.isMap())
++                                continue;
++                            auto alg = parameter.getMap().find(CBORValue(kCredentialAlgorithmMapKey));
++                            if (alg == parameter.getMap().end() || !alg->second.isInteger())
++                                continue;
++                            if (m_configuration.hid->algorithms.contains(alg->second.getInteger())) {
++                                m_requestedUnsupportedAlgorithm = false;
++                                break;
++                            }
++                        }
++                    }
++                }
++
+                 auto it = requestMap->getMap().find(CBORValue(kCtapMakeCredentialRequestOptionsKey)); // Find options.
+                 if (it != requestMap->getMap().end()) {
+                     auto& optionMap = it->second.getMap();
+@@ -259,6 +278,11 @@ void MockHidConnection::feedReports()
+             infoResponse.setOptions(WTF::move(options));
+             infoResponse.setMaxCredentialCountInList(m_configuration.hid->maxCredentialCountInList);
+             infoResponse.setMaxCredentialIDLength(m_configuration.hid->maxCredentialIdLength);
++            if (!m_configuration.hid->algorithms.isEmpty()) {
++                infoResponse.setAlgorithms(WTF::map(m_configuration.hid->algorithms, [](auto algorithm) {
++                    return PublicKeyCredentialParameters { PublicKeyCredentialType::PublicKey, algorithm };
++                }));
++            }
+             infoData = encodeAsCBOR(infoResponse);
+         }
+         infoData.insert(0, static_cast<uint8_t>(CtapDeviceResponseCode::kSuccess)); // Prepend status code.
+@@ -282,7 +306,9 @@ void MockHidConnection::feedReports()
+             continueFeedReports();
+             return;
+         }
+-        if (stagesMatch() && m_configuration.hid->error == Mock::HidError::UnsupportedOptions && (m_requireResidentKey || m_requireUserVerification))
++        if (m_requestedUnsupportedAlgorithm)
++            message = FidoHidMessage::create(m_currentChannel, FidoHidDeviceCommand::kCbor, { static_cast<uint8_t>(CtapDeviceResponseCode::kCtap2ErrUnsupportedAlgorithms) });
++        else if (stagesMatch() && m_configuration.hid->error == Mock::HidError::UnsupportedOptions && (m_requireResidentKey || m_requireUserVerification))
+             message = FidoHidMessage::create(m_currentChannel, FidoHidDeviceCommand::kCbor, { static_cast<uint8_t>(CtapDeviceResponseCode::kCtap2ErrUnsupportedOption) });
+         else {
+             ASSERT(!m_configuration.hid->payloadBase64.isEmpty());
+diff --git a/Source/WebKit/UIProcess/WebAuthentication/Mock/MockHidConnection.h b/Source/WebKit/UIProcess/WebAuthentication/Mock/MockHidConnection.h
+index b38b0d6f47a63..18f855f07c368 100644
+--- a/Source/WebKit/UIProcess/WebAuthentication/Mock/MockHidConnection.h
++++ b/Source/WebKit/UIProcess/WebAuthentication/Mock/MockHidConnection.h
+@@ -76,6 +76,7 @@ class MockHidConnection final : public HidConnection {
+     uint32_t m_currentChannel { fido::kHidBroadcastChannel };
+     bool m_requireResidentKey { false };
+     bool m_requireUserVerification  { false };
++    bool m_requestedUnsupportedAlgorithm { false };
+     Vector<uint8_t> m_nonce;
+     Vector<Vector<uint8_t>> m_expectedCommands;
+     size_t m_currentExpectedCommandIndex { 0 };
+diff --git a/Tools/TestWebKitAPI/Tests/WebCore/CtapRequestTest.cpp b/Tools/TestWebKitAPI/Tests/WebCore/CtapRequestTest.cpp
+index 61d5d52a09895..b15364f9f427a 100644
+--- a/Tools/TestWebKitAPI/Tests/WebCore/CtapRequestTest.cpp
++++ b/Tools/TestWebKitAPI/Tests/WebCore/CtapRequestTest.cpp
+@@ -34,11 +34,14 @@
+ #include "FidoTestData.h"
+ #include <WebCore/AuthenticatorAttachment.h>
+ #include <WebCore/AuthenticatorSelectionCriteria.h>
++#include <WebCore/CBORReader.h>
++#include <WebCore/CBORValue.h>
+ #include <WebCore/DeviceRequestConverter.h>
+ #include <WebCore/FidoConstants.h>
+ #include <WebCore/Pin.h>
+ #include <WebCore/PublicKeyCredentialCreationOptions.h>
+ #include <WebCore/PublicKeyCredentialRequestOptions.h>
++#include <WebCore/WebAuthenticationConstants.h>
+ #include <wtf/text/Base64.h>
+ 
+ namespace TestWebKitAPI {
+@@ -238,6 +241,129 @@ TEST(CTAPRequestTest, TestConstructMakeCredentialRequestWithUnsupportedLargeBlob
+     EXPECT_TRUE(equalSpans(serializedData.span(), std::span { TestData::kCtapMakeCredentialRequestShort }));
+ }
+ 
++constexpr int64_t kMLDSA44 = -48;
++constexpr int64_t kES384 = -35;
++constexpr int64_t kEdDSA = -8;
++
++static Vector<int64_t> encodedAlgorithms(const Vector<PublicKeyCredentialParameters>& requested, const std::optional<Vector<PublicKeyCredentialParameters>>& authenticatorSupported)
++{
++    AuthenticatorSelectionCriteria selection { AuthenticatorAttachment::CrossPlatform, std::nullopt, false, UserVerificationRequirement::Discouraged };
++    PublicKeyCredentialCreationOptions options { testRp(), testUser(), testChallenge(), requested, std::nullopt, { }, selection, AttestationConveyancePreference::None, std::nullopt };
++    Vector<uint8_t> hash;
++    hash.append(std::span { TestData::kClientDataHash });
++    Vector<String> extensions;
++
++    auto serializedData = encodeMakeCredentialRequestAsCBOR(hash, options, AuthenticatorSupportedOptions::UserVerificationAvailability::kNotSupported, options.authenticatorSelection->userVerification, AuthenticatorSupportedOptions::ResidentKeyAvailability::kNotSupported, extensions, std::nullopt, authenticatorSupported);
++
++    Vector<int64_t> algorithms;
++    EXPECT_FALSE(serializedData.isEmpty());
++    if (serializedData.isEmpty())
++        return algorithms;
++    EXPECT_EQ(serializedData[0], static_cast<uint8_t>(CtapRequestCommand::kAuthenticatorMakeCredential));
++
++    Vector<uint8_t> buffer;
++    buffer.append(serializedData.subspan(1));
++    auto decoded = cbor::CBORReader::read(buffer);
++    EXPECT_TRUE(decoded && decoded->isMap());
++    if (!decoded || !decoded->isMap())
++        return algorithms;
++
++    const auto& commandMap = decoded->getMap();
++    auto it = commandMap.find(cbor::CBORValue(kCtapMakeCredentialPubKeyCredParamsKey));
++    EXPECT_NE(it, commandMap.end());
++    if (it == commandMap.end())
++        return algorithms;
++    EXPECT_TRUE(it->second.isArray());
++    if (!it->second.isArray())
++        return algorithms;
++
++    for (const auto& parameter : it->second.getArray()) {
++        EXPECT_TRUE(parameter.isMap());
++        if (!parameter.isMap())
++            continue;
++        const auto& parameterMap = parameter.getMap();
++        auto typeIt = parameterMap.find(cbor::CBORValue(kCredentialTypeMapKey));
++        EXPECT_NE(typeIt, parameterMap.end());
++        if (typeIt != parameterMap.end())
++            EXPECT_TRUE(typeIt->second.getString() == "public-key"_s);
++        auto algIt = parameterMap.find(cbor::CBORValue(kCredentialAlgorithmMapKey));
++        EXPECT_NE(algIt, parameterMap.end());
++        if (algIt != parameterMap.end())
++            algorithms.append(algIt->second.getInteger());
++    }
++    return algorithms;
++}
++
++TEST(CTAPRequestTest, TestTrimParametersSupportedAlgorithmBeatsEarlierES256)
++{
++    Vector<PublicKeyCredentialParameters> requested {
++        { PublicKeyCredentialType::PublicKey, COSE::ES256 },
++        { PublicKeyCredentialType::PublicKey, COSE::RS256 },
++        { PublicKeyCredentialType::PublicKey, kMLDSA44 },
++    };
++    Vector<PublicKeyCredentialParameters> supported { { PublicKeyCredentialType::PublicKey, kMLDSA44 } };
++
++    EXPECT_EQ(encodedAlgorithms(requested, supported), Vector<int64_t> { kMLDSA44 });
++}
++
++TEST(CTAPRequestTest, TestTrimParametersReportedES384BeatsEarlierES256)
++{
++    Vector<PublicKeyCredentialParameters> requested {
++        { PublicKeyCredentialType::PublicKey, COSE::ES256 },
++        { PublicKeyCredentialType::PublicKey, kES384 },
++    };
++    Vector<PublicKeyCredentialParameters> supported { { PublicKeyCredentialType::PublicKey, kES384 } };
++
++    EXPECT_EQ(encodedAlgorithms(requested, supported), Vector<int64_t> { kES384 });
++}
++
++TEST(CTAPRequestTest, TestTrimParametersHonoursPreferredES384)
++{
++    Vector<PublicKeyCredentialParameters> requested {
++        { PublicKeyCredentialType::PublicKey, kES384 },
++        { PublicKeyCredentialType::PublicKey, COSE::ES256 },
++    };
++    Vector<PublicKeyCredentialParameters> supported {
++        { PublicKeyCredentialType::PublicKey, COSE::ES256 },
++        { PublicKeyCredentialType::PublicKey, kEdDSA },
++        { PublicKeyCredentialType::PublicKey, kES384 },
++    };
++
++    EXPECT_EQ(encodedAlgorithms(requested, supported), Vector<int64_t> { kES384 });
++}
++
++TEST(CTAPRequestTest, TestTrimParametersDisjointSupportTrimsToFirstRequested)
++{
++    Vector<PublicKeyCredentialParameters> requested {
++        { PublicKeyCredentialType::PublicKey, COSE::RS256 },
++        { PublicKeyCredentialType::PublicKey, kMLDSA44 },
++    };
++    Vector<PublicKeyCredentialParameters> supported { { PublicKeyCredentialType::PublicKey, kES384 } };
++
++    EXPECT_EQ(encodedAlgorithms(requested, supported), Vector<int64_t> { COSE::RS256 });
++}
++
++TEST(CTAPRequestTest, TestTrimParametersUnknownSupportFallsBackToES256)
++{
++    Vector<PublicKeyCredentialParameters> requested {
++        { PublicKeyCredentialType::PublicKey, kMLDSA44 },
++        { PublicKeyCredentialType::PublicKey, COSE::ES256 },
++    };
++
++    EXPECT_EQ(encodedAlgorithms(requested, std::nullopt), Vector<int64_t> { COSE::ES256 });
++}
++
++TEST(CTAPRequestTest, TestTrimParametersUnknownSupportWithoutES256SendsFullList)
++{
++    Vector<PublicKeyCredentialParameters> requested {
++        { PublicKeyCredentialType::PublicKey, kMLDSA44 },
++        { PublicKeyCredentialType::PublicKey, COSE::RS256 },
++    };
++
++    Vector<int64_t> expected { kMLDSA44, COSE::RS256 };
++    EXPECT_EQ(encodedAlgorithms(requested, std::nullopt), expected);
++}
++
+ TEST(CTAPRequestTest, TestConstructGetAssertionRequest)
+ {
+     auto options = testRequestOptions();
+diff --git a/Tools/TestWebKitAPI/Tests/WebCore/CtapResponseTest.cpp b/Tools/TestWebKitAPI/Tests/WebCore/CtapResponseTest.cpp
+index e1692d4af1b84..4e7207e716d08 100644
+--- a/Tools/TestWebKitAPI/Tests/WebCore/CtapResponseTest.cpp
++++ b/Tools/TestWebKitAPI/Tests/WebCore/CtapResponseTest.cpp
+@@ -629,6 +629,27 @@ TEST(CTAPResponseTest, TestReadGetInfoResponseDeviceYubikey5c)
+     EXPECT_EQ(AuthenticatorTransport::Usb, getInfoResponse->transports()->first());
+ }
+ 
++TEST(CTAPResponseTest, TestReadGetInfoResponseAlgorithms)
++{
++    auto getInfoResponse = readCTAPGetInfoResponse(std::span { TestData::kTestGetInfoResponseAlgorithms });
++    ASSERT_TRUE(getInfoResponse);
++    ASSERT_TRUE(getInfoResponse->algorithms());
++
++    auto& algorithms = *getInfoResponse->algorithms();
++    ASSERT_EQ(algorithms.size(), 2u);
++    EXPECT_EQ(algorithms[0].alg, -48);
++    EXPECT_EQ(algorithms[0].type, PublicKeyCredentialType::PublicKey);
++    EXPECT_EQ(algorithms[1].alg, -7);
++    EXPECT_EQ(algorithms[1].type, PublicKeyCredentialType::PublicKey);
++}
++
++TEST(CTAPResponseTest, TestReadGetInfoResponseWithoutAlgorithms)
++{
++    auto getInfoResponse = readCTAPGetInfoResponse(std::span { TestData::kTestGetInfoResponsePlatformDevice });
++    ASSERT_TRUE(getInfoResponse);
++    EXPECT_FALSE(getInfoResponse->algorithms());
++}
++
+ TEST(CTAPResponseTest, TestReadGetInfoResponseWithIncorrectFormat)
+ {
+     EXPECT_FALSE(readCTAPGetInfoResponse(std::span { kTestAuthenticatorGetInfoResponseWithNoVersion }));
+@@ -654,6 +675,28 @@ TEST(CTAPResponseTest, TestSerializeGetInfoResponse)
+     EXPECT_TRUE(equalSpans(responseAsCBOR.span(), std::span { TestData::kTestGetInfoResponsePlatformDevice }.subspan(1)));
+ }
+ 
++TEST(CTAPResponseTest, TestSerializeGetInfoResponseAlgorithmsRoundTrip)
++{
++    AuthenticatorGetInfoResponse response({ ProtocolVersion::kCtap2 }, std::span { kTestDeviceAaguid });
++    response.setAlgorithms({
++        { PublicKeyCredentialType::PublicKey, -48 },
++        { PublicKeyCredentialType::PublicKey, -7 },
++    });
++
++    auto encoded = encodeAsCBOR(response);
++    encoded.insert(0, static_cast<uint8_t>(CtapDeviceResponseCode::kSuccess));
++
++    auto decoded = readCTAPGetInfoResponse(encoded.span());
++    ASSERT_TRUE(decoded);
++    ASSERT_TRUE(decoded->algorithms());
++    auto& algorithms = *decoded->algorithms();
++    ASSERT_EQ(algorithms.size(), 2u);
++    EXPECT_EQ(algorithms[0].alg, -48);
++    EXPECT_EQ(algorithms[1].alg, -7);
++    EXPECT_EQ(algorithms[0].type, PublicKeyCredentialType::PublicKey);
++    EXPECT_EQ(algorithms[1].type, PublicKeyCredentialType::PublicKey);
++}
++
+ TEST(CTAPResponseTest, TestReadMakeCredentialResponseWithHmacSecret)
+ {
+     // CBOR-encoded response with hmac-secret: true extension in authenticatorData
+diff --git a/Tools/TestWebKitAPI/Tests/WebCore/FidoTestData.h b/Tools/TestWebKitAPI/Tests/WebCore/FidoTestData.h
+index eef828b42fd93..38c288ce52a50 100644
+--- a/Tools/TestWebKitAPI/Tests/WebCore/FidoTestData.h
++++ b/Tools/TestWebKitAPI/Tests/WebCore/FidoTestData.h
+@@ -1684,6 +1684,19 @@ constexpr auto kCtapClientPinRetriesResponse = WTF::toArray<uint8_t>({
+     0x08,
+ });
+ 
++// AuthenticatorGetInfo response with algorithms ML-DSA-44 (-48) and ES256 (-7).
++constexpr auto kTestGetInfoResponseAlgorithms = WTF::toArray<uint8_t>({
++    0x00, 0xA4, 0x01, 0x82, 0x68, 0x46, 0x49, 0x44, 0x4F, 0x5F, 0x32, 0x5F,
++    0x30, 0x68, 0x46, 0x49, 0x44, 0x4F, 0x5F, 0x32, 0x5F, 0x31, 0x03, 0x50,
++    0xF8, 0xA0, 0x11, 0xF3, 0x8C, 0x0A, 0x4D, 0x15, 0x80, 0x06, 0x17, 0x11,
++    0x1F, 0x9E, 0xDC, 0x7D, 0x04, 0xA2, 0x62, 0x72, 0x6B, 0xF5, 0x62, 0x75,
++    0x70, 0xF5, 0x0A, 0x82, 0xA2, 0x63, 0x61, 0x6C, 0x67, 0x38, 0x2F, 0x64,
++    0x74, 0x79, 0x70, 0x65, 0x6A, 0x70, 0x75, 0x62, 0x6C, 0x69, 0x63, 0x2D,
++    0x6B, 0x65, 0x79, 0xA2, 0x63, 0x61, 0x6C, 0x67, 0x26, 0x64, 0x74, 0x79,
++    0x70, 0x65, 0x6A, 0x70, 0x75, 0x62, 0x6C, 0x69, 0x63, 0x2D, 0x6B, 0x65,
++    0x79,
++});
++
+ constexpr auto kTestGetInfoResponseDeviceYubikey5c = WTF::toArray<uint8_t>({
+     // Success
+     0x00,
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/_WKWebAuthenticationPanel.mm b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/_WKWebAuthenticationPanel.mm
+index e861fb303f1c1..727c39b2e2898 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/_WKWebAuthenticationPanel.mm
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/_WKWebAuthenticationPanel.mm
+@@ -2277,7 +2277,7 @@ HTTPServer server([parentFrame = String(parentFrame), subFrame = String(subFrame
+     // Base64 of the following CBOR:
+     // 1, {1: h'0102030401020304010203040102030401020304010203040102030401020304', 2: {"name": "example.com"}, 3: {"id": h'01020304', "name": "jappleseed@example.com", "displayName": "J Appleseed"}, 4: [{"alg": 2, "type": "public-key"}]}
+     // We can trim in this case because we know the authenticator supports EC2 from it's getInfo
+-    EXPECT_WK_STREQ([command base64EncodedStringWithOptions:0], "AaQBWCABAgMEAQIDBAECAwQBAgMEAQIDBAECAwQBAgMEAQIDBAKhZG5hbWVrZXhhbXBsZS5jb20Do2JpZEQBAgMEZG5hbWV2amFwcGxlc2VlZEBleGFtcGxlLmNvbWtkaXNwbGF5TmFtZWtKIEFwcGxlc2VlZASBomNhbGcmZHR5cGVqcHVibGljLWtleQ==");
++    EXPECT_WK_STREQ([command base64EncodedStringWithOptions:0], "AaQBWCABAgMEAQIDBAECAwQBAgMEAQIDBAECAwQBAgMEAQIDBAKhZG5hbWVrZXhhbXBsZS5jb20Do2JpZEQBAgMEZG5hbWV2amFwcGxlc2VlZEBleGFtcGxlLmNvbWtkaXNwbGF5TmFtZWtKIEFwcGxlc2VlZASBomNhbGcCZHR5cGVqcHVibGljLWtleQ==");
+ }
+ 
+ TEST(WebAuthenticationPanel, EncodeCTAPCreationTrimmedParametersGetInfoSupportsDisjoint)

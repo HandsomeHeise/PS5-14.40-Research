@@ -1,0 +1,547 @@
+From e3c0697877222d7e70f048bdad76e32bee2cd8cf Mon Sep 17 00:00:00 2001
+From: Zak Ridouh <zakr@apple.com>
+Date: Mon, 19 Oct 2026 21:44:32 -0700
+Subject: [PATCH] [xml] Add deprecation console warning upon usage of XML
+ external entities https://bugs.webkit.org/show_bug.cgi?id=321742
+ rdar://184870654
+
+Reviewed by David Kilzer.
+
+Log a console warning, once per document, when a document declares an XML external entity. Chromium deprecated this
+feature in M144 and removed it in M145.
+
+XMLDocumentParser::entityDecl() emits the warning for XML_EXTERNAL_GENERAL_PARSED_ENTITY declarations, the only external
+construct WebKit still loads. External DTD subsets, parameter entities, predefined entities, XHTML named entities and
+internal entities get no warning. XSLT documents already log the XSLT deprecation warning.
+
+Documents from DOMParser and XMLHttpRequest.responseXML have no frame, so addConsoleMessage() would drop the message.
+Report it on the context document instead.
+
+* Source/WebCore/dom/Document.cpp:
+(WebCore::Document::logXMLExternalEntityDeprecationWarningIfNeeded):
+* Source/WebCore/dom/Document.h:
+* Source/WebCore/xml/parser/XMLDocumentParserLibxml2.cpp:
+(WebCore::XMLDocumentParser::entityDecl):
+* LayoutTests/fast/parser/xml-external-entity-deprecation-warning/resources/external-entity.xml: Added.
+* LayoutTests/fast/parser/xml-external-entity-deprecation-warning/resources/external-subset.dtd.xml: Added.
+* LayoutTests/fast/parser/xml-external-entity-deprecation-warning/resources/message.xml: Added.
+* LayoutTests/fast/parser/xml-external-entity-deprecation-warning/resources/multiple-external-entities.xml: Added.
+* LayoutTests/fast/parser/xml-external-entity-deprecation-warning/resources/no-warning-external-subset.xml: Added.
+* LayoutTests/fast/parser/xml-external-entity-deprecation-warning/resources/no-warning-internal-entities.xhtml: Added.
+* LayoutTests/fast/parser/xml-external-entity-deprecation-warning/xml-external-entity-deprecation-warning-expected.txt: Added.
+* LayoutTests/fast/parser/xml-external-entity-deprecation-warning/xml-external-entity-deprecation-warning-not-fired-expected.txt: Added.
+* LayoutTests/fast/parser/xml-external-entity-deprecation-warning/xml-external-entity-deprecation-warning-not-fired.html: Added.
+* LayoutTests/fast/parser/xml-external-entity-deprecation-warning/xml-external-entity-deprecation-warning-once-per-page-expected.txt: Added.
+* LayoutTests/fast/parser/xml-external-entity-deprecation-warning/xml-external-entity-deprecation-warning-once-per-page.html: Added.
+* LayoutTests/fast/parser/xml-external-entity-deprecation-warning/xml-external-entity-deprecation-warning.html: Added.
+* LayoutTests/dom/xhtml/level3/core/entitygetinputencoding03-expected.txt:
+* LayoutTests/dom/xhtml/level3/core/entitygetinputencoding04-expected.txt:
+* LayoutTests/dom/xhtml/level3/core/entitygetxmlencoding02-expected.txt:
+* LayoutTests/dom/xhtml/level3/core/entitygetxmlencoding03-expected.txt:
+* LayoutTests/dom/xhtml/level3/core/entitygetxmlencoding04-expected.txt:
+* LayoutTests/dom/xhtml/level3/core/entitygetxmlversion03-expected.txt:
+* LayoutTests/dom/xhtml/level3/core/entitygetxmlversion04-expected.txt:
+* LayoutTests/dom/xhtml/level3/core/nodegetbaseuri16-expected.txt:
+* LayoutTests/dom/xhtml/level3/core/nodegetbaseuri19-expected.txt:
+* LayoutTests/dom/xhtml/level3/core/nodegetbaseuri20-expected.txt:
+* LayoutTests/http/tests/security/contentTypeOptions/nosniff-xml-external-entity-expected.txt:
+* LayoutTests/http/tests/security/xss-DENIED-xml-external-entity-expected.txt:
+* LayoutTests/platform/glib/dom/xhtml/level3/core/entitygetinputencoding03-expected.txt:
+* LayoutTests/platform/glib/http/tests/security/contentTypeOptions/nosniff-xml-external-entity-expected.txt:
+
+Canonical link: https://commits.webkit.org/324200@main
+---
+ .../entitygetinputencoding03-expected.txt     |  1 +
+ .../entitygetinputencoding04-expected.txt     |  1 +
+ .../core/entitygetxmlencoding02-expected.txt  |  1 +
+ .../core/entitygetxmlencoding03-expected.txt  |  1 +
+ .../core/entitygetxmlencoding04-expected.txt  |  1 +
+ .../core/entitygetxmlversion03-expected.txt   |  1 +
+ .../core/entitygetxmlversion04-expected.txt   |  1 +
+ .../level3/core/nodegetbaseuri16-expected.txt |  1 +
+ .../level3/core/nodegetbaseuri19-expected.txt |  1 +
+ .../level3/core/nodegetbaseuri20-expected.txt |  1 +
+ .../resources/external-entity.xml             |  9 ++++
+ .../resources/external-subset.dtd.xml         |  3 ++
+ .../resources/message.xml                     |  1 +
+ .../resources/multiple-external-entities.xml  | 13 +++++
+ .../resources/no-warning-external-subset.xml  |  7 +++
+ .../no-warning-internal-entities.xhtml        | 15 ++++++
+ ...al-entity-deprecation-warning-expected.txt | 11 +++++
+ ...deprecation-warning-not-fired-expected.txt | 14 ++++++
+ ...-entity-deprecation-warning-not-fired.html | 47 +++++++++++++++++++
+ ...ecation-warning-once-per-page-expected.txt | 13 +++++
+ ...ity-deprecation-warning-once-per-page.html | 33 +++++++++++++
+ ...l-external-entity-deprecation-warning.html | 23 +++++++++
+ .../nosniff-xml-external-entity-expected.txt  |  1 +
+ ...ss-DENIED-xml-external-entity-expected.txt |  1 +
+ .../entitygetinputencoding03-expected.txt     |  1 +
+ .../nosniff-xml-external-entity-expected.txt  |  1 +
+ Source/WebCore/dom/Document.cpp               | 12 +++++
+ Source/WebCore/dom/Document.h                 |  3 ++
+ .../xml/parser/XMLDocumentParserLibxml2.cpp   |  9 ++++
+ 29 files changed, 227 insertions(+)
+ create mode 100644 LayoutTests/fast/parser/xml-external-entity-deprecation-warning/resources/external-entity.xml
+ create mode 100644 LayoutTests/fast/parser/xml-external-entity-deprecation-warning/resources/external-subset.dtd.xml
+ create mode 100644 LayoutTests/fast/parser/xml-external-entity-deprecation-warning/resources/message.xml
+ create mode 100644 LayoutTests/fast/parser/xml-external-entity-deprecation-warning/resources/multiple-external-entities.xml
+ create mode 100644 LayoutTests/fast/parser/xml-external-entity-deprecation-warning/resources/no-warning-external-subset.xml
+ create mode 100644 LayoutTests/fast/parser/xml-external-entity-deprecation-warning/resources/no-warning-internal-entities.xhtml
+ create mode 100644 LayoutTests/fast/parser/xml-external-entity-deprecation-warning/xml-external-entity-deprecation-warning-expected.txt
+ create mode 100644 LayoutTests/fast/parser/xml-external-entity-deprecation-warning/xml-external-entity-deprecation-warning-not-fired-expected.txt
+ create mode 100644 LayoutTests/fast/parser/xml-external-entity-deprecation-warning/xml-external-entity-deprecation-warning-not-fired.html
+ create mode 100644 LayoutTests/fast/parser/xml-external-entity-deprecation-warning/xml-external-entity-deprecation-warning-once-per-page-expected.txt
+ create mode 100644 LayoutTests/fast/parser/xml-external-entity-deprecation-warning/xml-external-entity-deprecation-warning-once-per-page.html
+ create mode 100644 LayoutTests/fast/parser/xml-external-entity-deprecation-warning/xml-external-entity-deprecation-warning.html
+
+diff --git a/LayoutTests/dom/xhtml/level3/core/entitygetinputencoding03-expected.txt b/LayoutTests/dom/xhtml/level3/core/entitygetinputencoding03-expected.txt
+index 93c941db3f7b5..fb924c69c3476 100644
+--- a/LayoutTests/dom/xhtml/level3/core/entitygetinputencoding03-expected.txt
++++ b/LayoutTests/dom/xhtml/level3/core/entitygetinputencoding03-expected.txt
+@@ -1,3 +1,4 @@
++CONSOLE MESSAGE: XML external entities are deprecated and will be removed in a future version of WebKit.
+ Test	http://www.w3.org/2001/DOM-Test-Suite/level3/core/entitygetinputencoding03
+ Status	skip
+ Message	HTML loader does not support validating=true
+diff --git a/LayoutTests/dom/xhtml/level3/core/entitygetinputencoding04-expected.txt b/LayoutTests/dom/xhtml/level3/core/entitygetinputencoding04-expected.txt
+index 9e81d8d85dd79..3696c055a33e4 100644
+--- a/LayoutTests/dom/xhtml/level3/core/entitygetinputencoding04-expected.txt
++++ b/LayoutTests/dom/xhtml/level3/core/entitygetinputencoding04-expected.txt
+@@ -1,3 +1,4 @@
++CONSOLE MESSAGE: XML external entities are deprecated and will be removed in a future version of WebKit.
+ Test	http://www.w3.org/2001/DOM-Test-Suite/level3/core/entitygetinputencoding04
+ Status	skip
+ Message	HTML loader does not support validating=true
+diff --git a/LayoutTests/dom/xhtml/level3/core/entitygetxmlencoding02-expected.txt b/LayoutTests/dom/xhtml/level3/core/entitygetxmlencoding02-expected.txt
+index 89c8048c8e46f..d76971f1c94cd 100644
+--- a/LayoutTests/dom/xhtml/level3/core/entitygetxmlencoding02-expected.txt
++++ b/LayoutTests/dom/xhtml/level3/core/entitygetxmlencoding02-expected.txt
+@@ -1,3 +1,4 @@
++CONSOLE MESSAGE: XML external entities are deprecated and will be removed in a future version of WebKit.
+ Test	http://www.w3.org/2001/DOM-Test-Suite/level3/core/entitygetxmlencoding02
+ Status	error
+ Message	Line 103: TypeError
+diff --git a/LayoutTests/dom/xhtml/level3/core/entitygetxmlencoding03-expected.txt b/LayoutTests/dom/xhtml/level3/core/entitygetxmlencoding03-expected.txt
+index 6cea6409067ac..96ab3735387f5 100644
+--- a/LayoutTests/dom/xhtml/level3/core/entitygetxmlencoding03-expected.txt
++++ b/LayoutTests/dom/xhtml/level3/core/entitygetxmlencoding03-expected.txt
+@@ -1,3 +1,4 @@
++CONSOLE MESSAGE: XML external entities are deprecated and will be removed in a future version of WebKit.
+ Test	http://www.w3.org/2001/DOM-Test-Suite/level3/core/entitygetxmlencoding03
+ Status	skip
+ Message	HTML loader does not support validating=true
+diff --git a/LayoutTests/dom/xhtml/level3/core/entitygetxmlencoding04-expected.txt b/LayoutTests/dom/xhtml/level3/core/entitygetxmlencoding04-expected.txt
+index cfde0ffe3ce3e..48eb36ff425b2 100644
+--- a/LayoutTests/dom/xhtml/level3/core/entitygetxmlencoding04-expected.txt
++++ b/LayoutTests/dom/xhtml/level3/core/entitygetxmlencoding04-expected.txt
+@@ -1,3 +1,4 @@
++CONSOLE MESSAGE: XML external entities are deprecated and will be removed in a future version of WebKit.
+ Test	http://www.w3.org/2001/DOM-Test-Suite/level3/core/entitygetxmlencoding04
+ Status	skip
+ Message	HTML loader does not support validating=true
+diff --git a/LayoutTests/dom/xhtml/level3/core/entitygetxmlversion03-expected.txt b/LayoutTests/dom/xhtml/level3/core/entitygetxmlversion03-expected.txt
+index 9debe89ccf6dd..3dec1665e387a 100644
+--- a/LayoutTests/dom/xhtml/level3/core/entitygetxmlversion03-expected.txt
++++ b/LayoutTests/dom/xhtml/level3/core/entitygetxmlversion03-expected.txt
+@@ -1,3 +1,4 @@
++CONSOLE MESSAGE: XML external entities are deprecated and will be removed in a future version of WebKit.
+ Test	http://www.w3.org/2001/DOM-Test-Suite/level3/core/entitygetxmlversion03
+ Status	skip
+ Message	HTML loader does not support validating=true
+diff --git a/LayoutTests/dom/xhtml/level3/core/entitygetxmlversion04-expected.txt b/LayoutTests/dom/xhtml/level3/core/entitygetxmlversion04-expected.txt
+index c9aac5ec258c8..a27e9a666748c 100644
+--- a/LayoutTests/dom/xhtml/level3/core/entitygetxmlversion04-expected.txt
++++ b/LayoutTests/dom/xhtml/level3/core/entitygetxmlversion04-expected.txt
+@@ -1,3 +1,4 @@
++CONSOLE MESSAGE: XML external entities are deprecated and will be removed in a future version of WebKit.
+ Test	http://www.w3.org/2001/DOM-Test-Suite/level3/core/entitygetxmlversion04
+ Status	skip
+ Message	HTML loader does not support validating=true
+diff --git a/LayoutTests/dom/xhtml/level3/core/nodegetbaseuri16-expected.txt b/LayoutTests/dom/xhtml/level3/core/nodegetbaseuri16-expected.txt
+index a9f562f40b00d..7896130576371 100644
+--- a/LayoutTests/dom/xhtml/level3/core/nodegetbaseuri16-expected.txt
++++ b/LayoutTests/dom/xhtml/level3/core/nodegetbaseuri16-expected.txt
+@@ -1,3 +1,4 @@
++CONSOLE MESSAGE: XML external entities are deprecated and will be removed in a future version of WebKit.
+ Test	http://www.w3.org/2001/DOM-Test-Suite/level3/core/nodegetbaseuri16
+ Status	skip
+ Message	HTML loader does not support expandEntityReferences=false
+diff --git a/LayoutTests/dom/xhtml/level3/core/nodegetbaseuri19-expected.txt b/LayoutTests/dom/xhtml/level3/core/nodegetbaseuri19-expected.txt
+index 91c5aa9a9285b..c66b82cbaacb5 100644
+--- a/LayoutTests/dom/xhtml/level3/core/nodegetbaseuri19-expected.txt
++++ b/LayoutTests/dom/xhtml/level3/core/nodegetbaseuri19-expected.txt
+@@ -1,3 +1,4 @@
++CONSOLE MESSAGE: XML external entities are deprecated and will be removed in a future version of WebKit.
+ Test	http://www.w3.org/2001/DOM-Test-Suite/level3/core/nodegetbaseuri19
+ Status	skip
+ Message	HTML loader does not support validating=true
+diff --git a/LayoutTests/dom/xhtml/level3/core/nodegetbaseuri20-expected.txt b/LayoutTests/dom/xhtml/level3/core/nodegetbaseuri20-expected.txt
+index 361fb08ac1ee9..df89f7615e8e0 100644
+--- a/LayoutTests/dom/xhtml/level3/core/nodegetbaseuri20-expected.txt
++++ b/LayoutTests/dom/xhtml/level3/core/nodegetbaseuri20-expected.txt
+@@ -1,3 +1,4 @@
++CONSOLE MESSAGE: XML external entities are deprecated and will be removed in a future version of WebKit.
+ Test	http://www.w3.org/2001/DOM-Test-Suite/level3/core/nodegetbaseuri20
+ Status	skip
+ Message	HTML loader does not support validating=true
+diff --git a/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/resources/external-entity.xml b/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/resources/external-entity.xml
+new file mode 100644
+index 0000000000000..98e62a475aae6
+--- /dev/null
++++ b/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/resources/external-entity.xml
+@@ -0,0 +1,9 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<!DOCTYPE html [
++<!ENTITY message SYSTEM "message.xml">
++]>
++<html xmlns="http://www.w3.org/1999/xhtml">
++<body>
++<p id="result">&message;</p>
++</body>
++</html>
+diff --git a/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/resources/external-subset.dtd.xml b/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/resources/external-subset.dtd.xml
+new file mode 100644
+index 0000000000000..3bd9333d4cba8
+--- /dev/null
++++ b/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/resources/external-subset.dtd.xml
+@@ -0,0 +1,3 @@
++<!-- WebKit never fetches an external DTD subset, so the external entity declared here must
++     not produce a deprecation warning. -->
++<!ENTITY unusedExternalEntity SYSTEM "message.xml">
+diff --git a/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/resources/message.xml b/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/resources/message.xml
+new file mode 100644
+index 0000000000000..ff43ca409150a
+--- /dev/null
++++ b/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/resources/message.xml
+@@ -0,0 +1 @@
++SUCCESS
+diff --git a/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/resources/multiple-external-entities.xml b/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/resources/multiple-external-entities.xml
+new file mode 100644
+index 0000000000000..373c0648fde59
+--- /dev/null
++++ b/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/resources/multiple-external-entities.xml
+@@ -0,0 +1,13 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<!DOCTYPE html [
++<!ENTITY first SYSTEM "message.xml">
++<!ENTITY second SYSTEM "message.xml">
++<!ENTITY third SYSTEM "message.xml">
++]>
++<html xmlns="http://www.w3.org/1999/xhtml">
++<body>
++<p id="first">&first;</p>
++<p id="second">&second;</p>
++<p id="third">&third;</p>
++</body>
++</html>
+diff --git a/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/resources/no-warning-external-subset.xml b/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/resources/no-warning-external-subset.xml
+new file mode 100644
+index 0000000000000..c14f2ff7890c0
+--- /dev/null
++++ b/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/resources/no-warning-external-subset.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<!DOCTYPE html SYSTEM "external-subset.dtd.xml">
++<html xmlns="http://www.w3.org/1999/xhtml">
++<body>
++<p id="result">PASS</p>
++</body>
++</html>
+diff --git a/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/resources/no-warning-internal-entities.xhtml b/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/resources/no-warning-internal-entities.xhtml
+new file mode 100644
+index 0000000000000..1fdad90d4651e
+--- /dev/null
++++ b/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/resources/no-warning-internal-entities.xhtml
+@@ -0,0 +1,15 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN"
++        "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"
++[
++<!ENTITY internalEntity "PASS">
++<!ENTITY nestedEntity "&internalEntity;">
++]>
++<html xmlns="http://www.w3.org/1999/xhtml">
++<body>
++<p id="internal">&internalEntity;</p>
++<p id="nested">&nestedEntity;</p>
++<p id="predefined">&amp;&lt;&gt;</p>
++<p id="named">&nbsp;</p>
++</body>
++</html>
+diff --git a/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/xml-external-entity-deprecation-warning-expected.txt b/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/xml-external-entity-deprecation-warning-expected.txt
+new file mode 100644
+index 0000000000000..72d86b91034eb
+--- /dev/null
++++ b/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/xml-external-entity-deprecation-warning-expected.txt
+@@ -0,0 +1,11 @@
++CONSOLE MESSAGE: XML external entities are deprecated and will be removed in a future version of WebKit.
++This test ensures a deprecation warning is logged to the console when an XML document uses an external entity.
++
++On success, you will see a series of "PASS" messages, followed by "TEST COMPLETE".
++
++
++PASS externalEntityText is "SUCCESS"
++PASS successfullyParsed is true
++
++TEST COMPLETE
++
+diff --git a/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/xml-external-entity-deprecation-warning-not-fired-expected.txt b/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/xml-external-entity-deprecation-warning-not-fired-expected.txt
+new file mode 100644
+index 0000000000000..b74404ed21a9a
+--- /dev/null
++++ b/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/xml-external-entity-deprecation-warning-not-fired-expected.txt
+@@ -0,0 +1,14 @@
++This test ensures no XML external entity deprecation warning is logged for internal entities, predefined entities, XHTML named entities, or an external DTD subset, which WebKit never fetches.
++
++On success, you will see a series of "PASS" messages, followed by "TEST COMPLETE".
++
++
++PASS internalEntityText is "PASS"
++PASS nestedEntityText is "PASS"
++PASS predefinedEntityText is "&<>"
++PASS namedEntityCharCode is 160
++PASS externalSubsetText is "PASS"
++PASS successfullyParsed is true
++
++TEST COMPLETE
++
+diff --git a/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/xml-external-entity-deprecation-warning-not-fired.html b/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/xml-external-entity-deprecation-warning-not-fired.html
+new file mode 100644
+index 0000000000000..b67d8b5e5bd97
+--- /dev/null
++++ b/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/xml-external-entity-deprecation-warning-not-fired.html
+@@ -0,0 +1,47 @@
++<!DOCTYPE html>
++<html>
++<head>
++<script src="../../../resources/js-test.js"></script>
++</head>
++<body>
++<script>
++description("This test ensures no XML external entity deprecation warning is logged for internal entities, predefined entities, XHTML named entities, or an external DTD subset, which WebKit never fetches.");
++
++jsTestIsAsync = true;
++
++var internalEntityText;
++var nestedEntityText;
++var predefinedEntityText;
++var namedEntityCharCode;
++var externalSubsetText;
++
++var framesLoaded = 0;
++
++function frameLoaded() {
++    if (++framesLoaded < 2)
++        return;
++
++    var internalDocument = document.getElementById("internal-entities-iframe").contentDocument;
++
++    internalEntityText = internalDocument.getElementById("internal").textContent.trim();
++    shouldBeEqualToString("internalEntityText", "PASS");
++
++    nestedEntityText = internalDocument.getElementById("nested").textContent.trim();
++    shouldBeEqualToString("nestedEntityText", "PASS");
++
++    predefinedEntityText = internalDocument.getElementById("predefined").textContent.trim();
++    shouldBeEqualToString("predefinedEntityText", "&<>");
++
++    namedEntityCharCode = internalDocument.getElementById("named").textContent.charCodeAt(0);
++    shouldBe("namedEntityCharCode", "160");
++
++    externalSubsetText = document.getElementById("external-subset-iframe").contentDocument.getElementById("result").textContent.trim();
++    shouldBeEqualToString("externalSubsetText", "PASS");
++
++    finishJSTest();
++}
++</script>
++<iframe id="internal-entities-iframe" src="resources/no-warning-internal-entities.xhtml" onload="frameLoaded()"></iframe>
++<iframe id="external-subset-iframe" src="resources/no-warning-external-subset.xml" onload="frameLoaded()"></iframe>
++</body>
++</html>
+diff --git a/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/xml-external-entity-deprecation-warning-once-per-page-expected.txt b/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/xml-external-entity-deprecation-warning-once-per-page-expected.txt
+new file mode 100644
+index 0000000000000..76c9623111cb3
+--- /dev/null
++++ b/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/xml-external-entity-deprecation-warning-once-per-page-expected.txt
+@@ -0,0 +1,13 @@
++CONSOLE MESSAGE: XML external entities are deprecated and will be removed in a future version of WebKit.
++This test ensures the XML external entity deprecation warning is logged only once per page, even when a document declares and references several external entities.
++
++On success, you will see a series of "PASS" messages, followed by "TEST COMPLETE".
++
++
++PASS firstEntityText is "SUCCESS"
++PASS secondEntityText is "SUCCESS"
++PASS thirdEntityText is "SUCCESS"
++PASS successfullyParsed is true
++
++TEST COMPLETE
++
+diff --git a/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/xml-external-entity-deprecation-warning-once-per-page.html b/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/xml-external-entity-deprecation-warning-once-per-page.html
+new file mode 100644
+index 0000000000000..8137ddaf5770e
+--- /dev/null
++++ b/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/xml-external-entity-deprecation-warning-once-per-page.html
+@@ -0,0 +1,33 @@
++<!DOCTYPE html>
++<html>
++<head>
++<script src="../../../resources/js-test.js"></script>
++</head>
++<body>
++<script>
++description("This test ensures the XML external entity deprecation warning is logged only once per page, even when a document declares and references several external entities.");
++
++jsTestIsAsync = true;
++
++var firstEntityText;
++var secondEntityText;
++var thirdEntityText;
++
++function runTest() {
++    var xmlDocument = document.getElementById("xml-iframe").contentDocument;
++
++    firstEntityText = xmlDocument.getElementById("first").textContent.trim();
++    shouldBeEqualToString("firstEntityText", "SUCCESS");
++
++    secondEntityText = xmlDocument.getElementById("second").textContent.trim();
++    shouldBeEqualToString("secondEntityText", "SUCCESS");
++
++    thirdEntityText = xmlDocument.getElementById("third").textContent.trim();
++    shouldBeEqualToString("thirdEntityText", "SUCCESS");
++
++    finishJSTest();
++}
++</script>
++<iframe id="xml-iframe" src="resources/multiple-external-entities.xml" onload="runTest()"></iframe>
++</body>
++</html>
+diff --git a/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/xml-external-entity-deprecation-warning.html b/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/xml-external-entity-deprecation-warning.html
+new file mode 100644
+index 0000000000000..3f1421cb7bbff
+--- /dev/null
++++ b/LayoutTests/fast/parser/xml-external-entity-deprecation-warning/xml-external-entity-deprecation-warning.html
+@@ -0,0 +1,23 @@
++<!DOCTYPE html>
++<html>
++<head>
++<script src="../../../resources/js-test.js"></script>
++</head>
++<body>
++<script>
++description("This test ensures a deprecation warning is logged to the console when an XML document uses an external entity.");
++
++jsTestIsAsync = true;
++
++var externalEntityText;
++
++function runTest() {
++    var xmlDocument = document.getElementById("xml-iframe").contentDocument;
++    externalEntityText = xmlDocument.getElementById("result").textContent.trim();
++    shouldBeEqualToString("externalEntityText", "SUCCESS");
++    finishJSTest();
++}
++</script>
++<iframe id="xml-iframe" src="resources/external-entity.xml" onload="runTest()"></iframe>
++</body>
++</html>
+diff --git a/LayoutTests/http/tests/security/contentTypeOptions/nosniff-xml-external-entity-expected.txt b/LayoutTests/http/tests/security/contentTypeOptions/nosniff-xml-external-entity-expected.txt
+index 47d53eb3147fa..f62eaeaa83399 100644
+--- a/LayoutTests/http/tests/security/contentTypeOptions/nosniff-xml-external-entity-expected.txt
++++ b/LayoutTests/http/tests/security/contentTypeOptions/nosniff-xml-external-entity-expected.txt
+@@ -1,3 +1,4 @@
++CONSOLE MESSAGE: XML external entities are deprecated and will be removed in a future version of WebKit.
+ CONSOLE MESSAGE: Did not parse external entity resource at 'http://127.0.0.1:8000/security/contentTypeOptions/resources/script-with-header.pl?mime=application/pdf' because only XML MIME types are allowed.
+ CONSOLE MESSAGE: Did not parse external entity resource at 'http://127.0.0.1:8000/security/contentTypeOptions/resources/script-with-header.pl?mime=text/html' because only XML MIME types are allowed.
+ CONSOLE MESSAGE: Did not parse external entity resource at 'http://127.0.0.1:8000/security/contentTypeOptions/resources/script-with-header.pl?mime=text/javascript' because only XML MIME types are allowed.
+diff --git a/LayoutTests/http/tests/security/xss-DENIED-xml-external-entity-expected.txt b/LayoutTests/http/tests/security/xss-DENIED-xml-external-entity-expected.txt
+index 3c3f857311765..446c4a4d1b22f 100644
+--- a/LayoutTests/http/tests/security/xss-DENIED-xml-external-entity-expected.txt
++++ b/LayoutTests/http/tests/security/xss-DENIED-xml-external-entity-expected.txt
+@@ -1,3 +1,4 @@
++CONSOLE MESSAGE: XML external entities are deprecated and will be removed in a future version of WebKit.
+ CONSOLE MESSAGE: Unsafe attempt to load URL http://localhost:8000/security/resources/target.xml from origin http://127.0.0.1:8000. Domains, protocols and ports must match.
+ 
+ This test includes a cross-origin external entity. It passes if the load fails and thus there is no text below this line.
+diff --git a/LayoutTests/platform/glib/dom/xhtml/level3/core/entitygetinputencoding03-expected.txt b/LayoutTests/platform/glib/dom/xhtml/level3/core/entitygetinputencoding03-expected.txt
+index f7368de46e2f6..a1469770f185c 100644
+--- a/LayoutTests/platform/glib/dom/xhtml/level3/core/entitygetinputencoding03-expected.txt
++++ b/LayoutTests/platform/glib/dom/xhtml/level3/core/entitygetinputencoding03-expected.txt
+@@ -1,3 +1,4 @@
++CONSOLE MESSAGE: XML external entities are deprecated and will be removed in a future version of WebKit.
+ This page contains the following errors:
+ 
+ error on line 29 at column 13: Document is empty
+diff --git a/LayoutTests/platform/glib/http/tests/security/contentTypeOptions/nosniff-xml-external-entity-expected.txt b/LayoutTests/platform/glib/http/tests/security/contentTypeOptions/nosniff-xml-external-entity-expected.txt
+index 3a58c1fe6f586..dc2c8adcde2c7 100644
+--- a/LayoutTests/platform/glib/http/tests/security/contentTypeOptions/nosniff-xml-external-entity-expected.txt
++++ b/LayoutTests/platform/glib/http/tests/security/contentTypeOptions/nosniff-xml-external-entity-expected.txt
+@@ -1,3 +1,4 @@
++CONSOLE MESSAGE: XML external entities are deprecated and will be removed in a future version of WebKit.
+ CONSOLE MESSAGE: Did not parse external entity resource at 'http://127.0.0.1:8000/security/contentTypeOptions/resources/script-with-header.pl?mime=application/pdf' because only XML MIME types are allowed.
+ CONSOLE MESSAGE: Did not parse external entity resource at 'http://127.0.0.1:8000/security/contentTypeOptions/resources/script-with-header.pl?mime=text/html' because only XML MIME types are allowed.
+ CONSOLE MESSAGE: Did not parse external entity resource at 'http://127.0.0.1:8000/security/contentTypeOptions/resources/script-with-header.pl?mime=text/javascript' because only XML MIME types are allowed.
+diff --git a/Source/WebCore/dom/Document.cpp b/Source/WebCore/dom/Document.cpp
+index 4a3800e53a526..1e7016e9805d4 100644
+--- a/Source/WebCore/dom/Document.cpp
++++ b/Source/WebCore/dom/Document.cpp
+@@ -8260,6 +8260,18 @@ void Document::setTransformSource(std::unique_ptr<TransformSource> source)
+ 
+ #endif
+ 
++void Document::logXMLExternalEntityDeprecationWarningIfNeeded()
++{
++    // Documents created by DOMParser and XMLHttpRequest have no frame, and addConsoleMessage
++    // silently drops messages in that case, so report on the context document instead. Throttling
++    // on the target document also keeps repeated DOMParser parses from logging more than once.
++    Ref document = contextDocument();
++    if (document->m_hasLoggedXMLExternalEntityDeprecationWarning)
++        return;
++    document->m_hasLoggedXMLExternalEntityDeprecationWarning = true;
++    document->addConsoleMessage(MessageSource::JS, MessageLevel::Warning, "XML external entities are deprecated and will be removed in a future version of WebKit."_s);
++}
++
+ String Document::designMode() const
+ {
+     return inDesignMode() ? onAtom() : offAtom();
+diff --git a/Source/WebCore/dom/Document.h b/Source/WebCore/dom/Document.h
+index 2b1257b1c0a30..6a49f9b522a61 100644
+--- a/Source/WebCore/dom/Document.h
++++ b/Source/WebCore/dom/Document.h
+@@ -1356,6 +1356,8 @@ class Document
+     TransformSource* transformSource() const LIFETIME_BOUND { return m_transformSource.get(); }
+ #endif
+ 
++    void logXMLExternalEntityDeprecationWarningIfNeeded();
++
+     void incDOMTreeVersion() { m_domTreeVersion = ++s_globalTreeVersion; }
+     uint64_t domTreeVersion() const { return m_domTreeVersion; }
+ 
+@@ -2905,6 +2907,7 @@ class Document
+     bool m_hasPendingXSLTransforms : 1 { false };
+     bool m_hasLoggedXSLTDeprecationWarning : 1 { false };
+ #endif
++    bool m_hasLoggedXMLExternalEntityDeprecationWarning : 1 { false };
+ #if ENABLE(MEDIA_STREAM)
+     bool m_hasHadCaptureMediaStreamTrack : 1 { false };
+ #endif
+diff --git a/Source/WebCore/xml/parser/XMLDocumentParserLibxml2.cpp b/Source/WebCore/xml/parser/XMLDocumentParserLibxml2.cpp
+index 73859b46cb509..9a1e6d378d3b2 100644
+--- a/Source/WebCore/xml/parser/XMLDocumentParserLibxml2.cpp
++++ b/Source/WebCore/xml/parser/XMLDocumentParserLibxml2.cpp
+@@ -1358,6 +1358,15 @@ xmlEntityPtr XMLDocumentParser::getEntity(const xmlChar* name)
+ 
+ void XMLDocumentParser::entityDecl(const xmlChar* name, int type, const xmlChar* publicId, const xmlChar* systemId, xmlChar* content)
+ {
++    // External general parsed entities are the only external DTD construct WebKit still loads:
++    // external DTD subsets are never fetched because XML_PARSE_DTDLOAD is not set and
++    // externalSubsetHandler does not call xmlSAX2ExternalSubset, and parameter entities never
++    // resolve because sax.getParameterEntity is null.
++    if (type == XML_EXTERNAL_GENERAL_PARSED_ENTITY) {
++        if (RefPtr document = this->document())
++            document->logXMLExternalEntityDeprecationWarningIfNeeded();
++    }
++
+     auto contentString = toString(content);
+     if (type == XML_INTERNAL_GENERAL_ENTITY && contentString.contains('&')) {
+         m_deferredEntityDeclarations.append({

@@ -1,0 +1,268 @@
+From a292a046f8a2cc6cbaebdab169cf3b5a042a0125 Mon Sep 17 00:00:00 2001
+From: Roberto Rodriguez <roberto_rodriguez2@apple.com>
+Date: Wed, 21 Oct 2026 17:48:44 -0700
+Subject: [PATCH] <link rel=modulepreload> lets a module script bypass
+ strict-dynamic CSP https://bugs.webkit.org/show_bug.cgi?id=327901
+ rdar://190275111
+
+Reviewed by Anne van Kesteren and Ryosuke Niwa.
+
+With a script-src policy that has 'strict-dynamic', a <link rel=modulepreload>
+for a URL lets a later parser-inserted <script type=module src> for the same URL
+run even if it has no nonce. 316290@main added this by treating a parser-inserted
+module script as not parser-inserted when a modulepreload fetched its URL, following
+the CSP Level 3 and HTML specs. Markup injected into the page can use it to run a
+script the policy otherwise blocks.
+
+This change deliberately deviates from the specs and reverts to checking the script
+element's own parser-inserted state. Chrome has already changed its behavior here
+(https://chromium-review.googlesource.com/c/chromium/src/+/8559578/2), and the spec
+question is open in https://github.com/w3c/webappsec-csp/issues/823.
+
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/script-src/script-src-strict_dynamic_modulepreload_parser_inserted_module-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/content-security-policy/script-src/script-src-strict_dynamic_modulepreload_parser_inserted_module.html:
+* Source/WebCore/dom/ScriptElement.cpp:
+(WebCore::ScriptElement::requestModuleScript):
+(WebCore::ScriptElement::effectiveParserInsertedForModule const): Deleted.
+* Source/WebCore/dom/ScriptElement.h:
+* Source/WebCore/loader/LinkLoader.cpp:
+(WebCore::LinkLoader::preloadIfNeeded):
+* Source/WebCore/loader/cache/CachedResource.cpp:
+(WebCore::CachedResource::CachedResource):
+* Source/WebCore/loader/cache/CachedResource.h:
+(WebCore::CachedResource::setLinkPreload):
+(WebCore::CachedResource::isLinkModulePreload const): Deleted.
+(WebCore::CachedResource::setLinkModulePreload): Deleted.
+* Source/WebCore/loader/cache/CachedResourceLoader.cpp:
+(WebCore::CachedResourceLoader::requestResource):
+* Source/WebCore/loader/cache/CachedResourceRequest.h:
+(WebCore::CachedResourceRequest::setIsLinkPreload):
+(WebCore::CachedResourceRequest::isLinkModulePreload const): Deleted.
+(WebCore::CachedResourceRequest::setIsLinkModulePreload): Deleted.
+
+Canonical link: https://commits.webkit.org/324403@main
+---
+ ...preload_parser_inserted_module-expected.txt |  4 ++--
+ ...c_modulepreload_parser_inserted_module.html | 11 ++++++-----
+ Source/WebCore/dom/ScriptElement.cpp           | 18 ++----------------
+ Source/WebCore/dom/ScriptElement.h             |  1 -
+ Source/WebCore/loader/LinkLoader.cpp           |  2 --
+ Source/WebCore/loader/cache/CachedResource.cpp |  2 --
+ Source/WebCore/loader/cache/CachedResource.h   |  3 ---
+ .../loader/cache/CachedResourceLoader.cpp      |  2 --
+ .../loader/cache/CachedResourceRequest.h       |  3 ---
+ 9 files changed, 10 insertions(+), 36 deletions(-)
+
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/script-src/script-src-strict_dynamic_modulepreload_parser_inserted_module-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/script-src/script-src-strict_dynamic_modulepreload_parser_inserted_module-expected.txt
+index c25741894a0d2..02b3393675f09 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/script-src/script-src-strict_dynamic_modulepreload_parser_inserted_module-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/script-src/script-src-strict_dynamic_modulepreload_parser_inserted_module-expected.txt
+@@ -1,7 +1,7 @@
+-A modulepreloaded parser-inserted external module script is allowed with `strict-dynamic` in the script-src directive.
++A modulepreloaded parser-inserted external module script is not allowed with `strict-dynamic` in the script-src directive.
+ 
+ 
+-PASS Parser-inserted external module script that is also `modulepreload`ed is allowed with `strict-dynamic`.
++PASS Parser-inserted external module script that is also `modulepreload`ed is not allowed with `strict-dynamic`.
+ PASS Parser-inserted external module script with only a `<link rel=preload as=script>` is not allowed with `strict-dynamic`.
+ PASS A `modulepreload` for a different URL does not allow a parser-inserted external module script with `strict-dynamic`.
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/script-src/script-src-strict_dynamic_modulepreload_parser_inserted_module.html b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/script-src/script-src-strict_dynamic_modulepreload_parser_inserted_module.html
+index dd9ad0a2d812e..6f55009b8c507 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/script-src/script-src-strict_dynamic_modulepreload_parser_inserted_module.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/content-security-policy/script-src/script-src-strict_dynamic_modulepreload_parser_inserted_module.html
+@@ -2,7 +2,7 @@
+ <html>
+ 
+ <head>
+-    <title>A modulepreloaded parser-inserted external module script is allowed with `strict-dynamic` in the script-src directive.</title>
++    <title>A modulepreloaded parser-inserted external module script is not allowed with `strict-dynamic` in the script-src directive.</title>
+     <script src='/resources/testharness.js' nonce='dummy'></script>
+     <script src='/resources/testharnessreport.js' nonce='dummy'></script>
+ 
+@@ -13,23 +13,24 @@
+ </head>
+ 
+ <body>
+-    <h1>A modulepreloaded parser-inserted external module script is allowed with `strict-dynamic` in the script-src directive.</h1>
++    <h1>A modulepreloaded parser-inserted external module script is not allowed with `strict-dynamic` in the script-src directive.</h1>
+     <div id='log'></div>
+ 
+     <script nonce='dummy'>
+         async_test(function(t) {
+             window.addEventListener('message', t.step_func(function(e) {
+                 if (e.data === 'modulepreloaded-module') {
+-                    t.done();
++                    assert_unreached('A `modulepreload` for the same URL must not allow a parser-inserted module script with `strict-dynamic`.');
+                 }
+             }));
+             window.addEventListener('securitypolicyviolation', t.step_func(function(violation) {
+                 if (!violation.blockedURI.includes('simpleSourcedModule.js?modulepreloaded-module')) {
+                     return;
+                 }
+-                assert_unreached('A modulepreloaded parser-inserted external module script is allowed with `strict-dynamic`.');
++                assert_equals(violation.effectiveDirective, 'script-src-elem');
++                t.done();
+             }));
+-        }, 'Parser-inserted external module script that is also `modulepreload`ed is allowed with `strict-dynamic`.');
++        }, 'Parser-inserted external module script that is also `modulepreload`ed is not allowed with `strict-dynamic`.');
+     </script>
+     <script type="module" src="simpleSourcedModule.js?modulepreloaded-module"></script>
+ 
+diff --git a/Source/WebCore/dom/ScriptElement.cpp b/Source/WebCore/dom/ScriptElement.cpp
+index b7c382031919a..c36495de5548f 100644
+--- a/Source/WebCore/dom/ScriptElement.cpp
++++ b/Source/WebCore/dom/ScriptElement.cpp
+@@ -36,7 +36,6 @@
+ #include "DocumentInlines.h"
+ #include "DocumentPage.h"
+ #include "DocumentPrefetcher.h"
+-#include "DocumentResourceLoader.h"
+ #include "ElementInlines.h"
+ #include "Event.h"
+ #include "EventLoop.h"
+@@ -54,7 +53,6 @@
+ #include "LoadableScriptError.h"
+ #include "LocalFrame.h"
+ #include "MIMETypeRegistry.h"
+-#include "MemoryCache.h"
+ #include "ModuleFetchParameters.h"
+ #include "PendingScript.h"
+ #include "SVGElementTypeHelpers.h"
+@@ -387,7 +385,7 @@ bool ScriptElement::requestClassicScript(const String& sourceURL)
+         auto scriptURL = document->encodingParseURL(sourceURL);
+         document->willLoadScriptElement(scriptURL);
+ 
+-        if (protect(document->contentSecurityPolicy())->allowScriptForStrictDynamic(scriptURL, URL(), m_startPosition.m_line, element->nonce(), script->integrity(), String(), m_parserInserted)
++        if (protect(document->contentSecurityPolicy())->allowScriptForStrictDynamic(scriptURL, URL(), m_startPosition.m_line, element->nonce(), script->integrity(), nullString(), m_parserInserted)
+             && script->load(document, scriptURL)) {
+             m_loadableScript = WTF::move(script);
+             m_isExternalScript = true;
+@@ -403,17 +401,6 @@ bool ScriptElement::requestClassicScript(const String& sourceURL)
+     return false;
+ }
+ 
+-ParserInserted ScriptElement::effectiveParserInsertedForModule(Document& document, const URL& moduleURL) const
+-{
+-    // A parser-inserted module script that reuses a <link rel=modulepreload> is not a new parser-inserted load.
+-    if (m_parserInserted == ParserInserted::No)
+-        return ParserInserted::No;
+-
+-    RefPtr resource = protect(document.cachedResourceLoader())->cachedResource(MemoryCache::removeFragmentIdentifierIfNeeded(moduleURL));
+-    bool reusesModulePreload = (resource && resource->isLinkModulePreload());
+-    return reusesModulePreload ? ParserInserted::No : ParserInserted::Yes;
+-}
+-
+ bool ScriptElement::requestModuleScript(const String& sourceText, const TextPosition& scriptStartPosition)
+ {
+     // https://html.spec.whatwg.org/multipage/urls-and-fetching.html#cors-settings-attributes
+@@ -451,8 +438,7 @@ bool ScriptElement::requestModuleScript(const String& sourceText, const TextPosi
+         Ref script = LoadableModuleScript::create(LoadableModuleScript::IsInline::No, nonce, integrity, referrerPolicy(), fetchPriority(), crossOriginMode,
+             scriptCharset(), element->localName(), element->isInUserAgentShadowTree());
+ 
+-        auto effectiveParserInserted = effectiveParserInsertedForModule(document, moduleScriptRootURL);
+-        if (!protect(document->contentSecurityPolicy())->allowScriptForStrictDynamic(moduleScriptRootURL, URL(), m_startPosition.m_line, nonce, String(integrity), String(), effectiveParserInserted)) {
++        if (!protect(document->contentSecurityPolicy())->allowScriptForStrictDynamic(moduleScriptRootURL, URL(), m_startPosition.m_line, nonce, String(integrity), nullString(), m_parserInserted)) {
+             queueTaskKeepingObjectAlive(*this, TaskSource::DOMManipulation, [](auto& element) {
+                 element.dispatchErrorEvent();
+             });
+diff --git a/Source/WebCore/dom/ScriptElement.h b/Source/WebCore/dom/ScriptElement.h
+index df6b43d7a8987..db394bc7f72f4 100644
+--- a/Source/WebCore/dom/ScriptElement.h
++++ b/Source/WebCore/dom/ScriptElement.h
+@@ -131,7 +131,6 @@ class ScriptElement : public ActiveDOMObject {
+ 
+     bool requestClassicScript(const String& sourceURL);
+     bool requestModuleScript(const String& sourceText, const TextPosition& scriptStartPosition);
+-    ParserInserted effectiveParserInsertedForModule(Document&, const URL& moduleURL) const;
+ 
+     void updateTaintedOriginFromSourceURL();
+ 
+diff --git a/Source/WebCore/loader/LinkLoader.cpp b/Source/WebCore/loader/LinkLoader.cpp
+index 8cc1393e4b66d..7ecb577f57bb4 100644
+--- a/Source/WebCore/loader/LinkLoader.cpp
++++ b/Source/WebCore/loader/LinkLoader.cpp
+@@ -445,8 +445,6 @@ RefPtr<LinkPreloadResourceClient> LinkLoader::preloadIfNeeded(const LinkLoadPara
+     linkRequest.setInitiatorType("link"_s);
+     linkRequest.setIgnoreForRequestCount(true);
+     linkRequest.setIsLinkPreload();
+-    if (params.relAttribute.isLinkModulePreload)
+-        linkRequest.setIsLinkModulePreload();
+ 
+     RefPtr<CachedResource> cachedLinkResource;
+     if (auto result = protect(document.cachedResourceLoader())->preload(type.value(), WTF::move(linkRequest)))
+diff --git a/Source/WebCore/loader/cache/CachedResource.cpp b/Source/WebCore/loader/cache/CachedResource.cpp
+index f8d0e42cedf25..6ed4ea1fc87be 100644
+--- a/Source/WebCore/loader/cache/CachedResource.cpp
++++ b/Source/WebCore/loader/cache/CachedResource.cpp
+@@ -93,7 +93,6 @@ CachedResource::CachedResource(CachedResourceRequest&& request, Type type, PAL::
+     , m_preloadResult(PreloadResult::PreloadNotReferenced)
+     , m_status(Pending)
+     , m_isLinkPreload(request.isLinkPreload())
+-    , m_isLinkModulePreload(request.isLinkModulePreload())
+     , m_hasUnknownEncoding(request.isLinkPreload())
+     , m_ignoreForRequestCount(request.ignoreForRequestCount())
+ {
+@@ -118,7 +117,6 @@ CachedResource::CachedResource(const URL& url, Type type, PAL::SessionID session
+     , m_preloadResult(PreloadResult::PreloadNotReferenced)
+     , m_status(Cached)
+     , m_isLinkPreload(false)
+-    , m_isLinkModulePreload(false)
+     , m_hasUnknownEncoding(false)
+     , m_ignoreForRequestCount(false)
+ {
+diff --git a/Source/WebCore/loader/cache/CachedResource.h b/Source/WebCore/loader/cache/CachedResource.h
+index 0e05a589b2b49..dd2ac64d4ea28 100644
+--- a/Source/WebCore/loader/cache/CachedResource.h
++++ b/Source/WebCore/loader/cache/CachedResource.h
+@@ -268,8 +268,6 @@ class CachedResource : public RefCountedAndCanMakeWeakPtr<CachedResource> {
+     void setIsPreloaded(bool isPreloaded) { m_isPreloaded = isPreloaded; }
+     bool isLinkPreload() const { return m_isLinkPreload; }
+     void setLinkPreload() { m_isLinkPreload = true; }
+-    bool isLinkModulePreload() const { return m_isLinkModulePreload; }
+-    void setLinkModulePreload() { m_isLinkModulePreload = true; }
+     bool hasUnknownEncoding() { return m_hasUnknownEncoding; }
+     void setHasUnknownEncoding(bool hasUnknownEncoding) { m_hasUnknownEncoding = hasUnknownEncoding; }
+ 
+@@ -423,7 +421,6 @@ class CachedResource : public RefCountedAndCanMakeWeakPtr<CachedResource> {
+     bool m_inCache : 1 { false };
+     bool m_loading : 1 { false };
+     bool m_isLinkPreload : 1;
+-    bool m_isLinkModulePreload : 1;
+     bool m_hasUnknownEncoding : 1;
+     bool m_switchingClientsToRevalidatedResource : 1 { false };
+     bool m_ignoreForRequestCount : 1;
+diff --git a/Source/WebCore/loader/cache/CachedResourceLoader.cpp b/Source/WebCore/loader/cache/CachedResourceLoader.cpp
+index 33f0ef7165acd..53dc48fa46af6 100644
+--- a/Source/WebCore/loader/cache/CachedResourceLoader.cpp
++++ b/Source/WebCore/loader/cache/CachedResourceLoader.cpp
+@@ -1319,8 +1319,6 @@ ResourceErrorOr<Ref<CachedResource>> CachedResourceLoader::requestResource(Cache
+ 
+     if (resource && request.isLinkPreload() && !resource->isLinkPreload())
+         resource->setLinkPreload();
+-    if (resource && request.isLinkModulePreload() && !resource->isLinkModulePreload())
+-        resource->setLinkModulePreload();
+ 
+     Ref cookieJar = page->cookieJar();
+ 
+diff --git a/Source/WebCore/loader/cache/CachedResourceRequest.h b/Source/WebCore/loader/cache/CachedResourceRequest.h
+index f1054c08a30e4..5374eb363ef98 100644
+--- a/Source/WebCore/loader/cache/CachedResourceRequest.h
++++ b/Source/WebCore/loader/cache/CachedResourceRequest.h
+@@ -99,8 +99,6 @@ class CachedResourceRequest {
+ #endif
+     bool isLinkPreload() const { return m_isLinkPreload; }
+     void setIsLinkPreload() { m_isLinkPreload = true; }
+-    bool isLinkModulePreload() const { return m_isLinkModulePreload; }
+-    void setIsLinkModulePreload() { m_isLinkModulePreload = true; }
+ 
+     void setOrigin(Ref<SecurityOrigin>&& origin) { m_origin = WTF::move(origin); }
+     RefPtr<SecurityOrigin> releaseOrigin() { return WTF::move(m_origin); }
+@@ -128,7 +126,6 @@ class CachedResourceRequest {
+     RefPtr<SecurityOrigin> m_origin;
+     String m_fragmentIdentifier;
+     bool m_isLinkPreload { false };
+-    bool m_isLinkModulePreload { false };
+     bool m_ignoreForRequestCount { false };
+ };
+ 

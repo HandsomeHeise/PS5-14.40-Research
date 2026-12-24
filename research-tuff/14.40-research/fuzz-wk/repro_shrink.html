@@ -1,0 +1,42 @@
+<!doctype html><meta charset=utf-8><title>shrink</title>
+<canvas id=c width=96 height=96></canvas>
+<script>
+// Hypothesis: JSArrayBufferView::finishCreation reads butterfly() through a raw
+// pointer that ConstructionContext owns but never roots. A GC in that window finds
+// the freshly allocated MarkedBlock unmarked, BlockDirectory::shrink() frees it, and
+// finishCreation reads freed memory.
+//
+// To open that window: make the heap drop sharply (large ImageData dying) so the next
+// sweep shrinks directories, then wrap ImageData arrays repeatedly while allocating.
+var ctx = document.getElementById('c').getContext('2d');
+
+function burnHeap() {
+  for (var k = 0; k < 24; k++) {
+    var im = ctx.createImageData(4000000, 1);   // ~16 MB each, dropped immediately
+    im.data[0] = k & 0xff;
+    im = null;
+  }
+}
+
+function wraps(n) {
+  var acc = 0;
+  for (var i = 0; i < n; i++) {
+    var g = ctx.getImageData(0, 0, 8, 8);
+    var d = g.data;
+    acc += d.length;
+    if ((i & 15) === 0) {
+      var junk = [];
+      for (var j = 0; j < 3000; j++) junk.push({j: j, s: 'x' + j});
+      junk.length = 0;
+    }
+  }
+  return acc;
+}
+
+var total = 0;
+for (var round = 0; round < 12; round++) {
+  burnHeap();
+  total += wraps(400);
+}
+document.title = 'total=' + total;
+</script>

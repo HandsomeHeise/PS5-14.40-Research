@@ -1,0 +1,38 @@
+From e456ec06fea312dea558cfdb311e53f924c45abf Mon Sep 17 00:00:00 2001
+From: WebKit Robot-Fix <wrobotfix@apple.com>
+Date: Fri, 4 Dec 2026 15:26:51 -0800
+Subject: [PATCH] 2 http/tests/security/model-element tests are a constant
+ CRASH in WTR::UIScriptController::liftUpAtPoint
+ https://bugs.webkit.org/show_bug.cgi?id=334426 rdar://192304582
+
+Unreviewed test gardening
+
+model-element-stage-mode-in-iframes.html and
+model-element-determines-if-scroll-gesture-updates-position-information-cross-site-frames.html
+drive touch gestures through uiController.liftUpAtPoint(). WebKitTestRunner only implements that
+API on iOS; on macOS the base UIScriptController::liftUpAtPoint() calls notImplemented(), which is
+RELEASE_ASSERT_NOT_REACHED(), so WebKitTestRunner crashes whenever these tests run on macOS.
+Skip them on macOS, next to the other tests that require touch support.
+
+* LayoutTests/platform/mac/TestExpectations:
+
+Canonical link: https://commits.webkit.org/328828@main
+---
+ LayoutTests/platform/mac/TestExpectations | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/LayoutTests/platform/mac/TestExpectations b/LayoutTests/platform/mac/TestExpectations
+index 847adc4f56636..ead7b22865428 100644
+--- a/LayoutTests/platform/mac/TestExpectations
++++ b/LayoutTests/platform/mac/TestExpectations
+@@ -193,6 +193,10 @@ accessibility/isolated-tree/dismiss-action-returns-whether-keyevent-handled.html
+ fast/events/touch [ Skip ]
+ imported/w3c/web-platform-tests/touch-events [ Skip ]
+ 
++# These tests drive touch gestures with UIScriptController::liftUpAtPoint(), which is only implemented on iOS.
++http/tests/security/model-element/model-element-determines-if-scroll-gesture-updates-position-information-cross-site-frames.html [ Skip ]
++http/tests/security/model-element/model-element-stage-mode-in-iframes.html [ Skip ]
++
+ # No button tracked
+ fast/events/mouseover-button.html [ Skip ]
+ 

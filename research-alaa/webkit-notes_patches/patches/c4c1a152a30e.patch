@@ -1,0 +1,213 @@
+From c4c1a152a30ee4d0831bfab6a97c1665488a0543 Mon Sep 17 00:00:00 2001
+From: Anthony Tarbinian <a_tarbinian@apple.com>
+Date: Wed, 14 Oct 2026 10:47:09 -0700
+Subject: [PATCH] [Site Isolation] Check in site-isolation specific results
+ which differ in URL logging https://bugs.webkit.org/show_bug.cgi?id=327423
+ rdar://189929150
+
+Reviewed by Ryosuke Niwa.
+
+The following tests have different output with site isolation enabled vs.
+disabled since with site isolation, we only log origin and not the full URL of
+cross-origin frames. This change checks in the site isolation specific
+-exected.txt files which will become the default once site isolation is enabled.
+
+- http/tests/security/block-top-level-navigation-to-different-scheme-by-third-party-iframes.html
+- http/tests/security/block-top-level-navigations-by-third-party-iframes.html
+- http/tests/security/block-top-level-navigations-by-third-party-sandboxed-iframe.html
+
+This change matches the precedent from https://commits.webkit.org/321571@main
+
+* LayoutTests/platform/ios-site-isolation/TestExpectations:
+* LayoutTests/platform/ios-site-isolation/http/tests/security/block-top-level-navigation-to-different-scheme-by-third-party-iframes-expected.txt: Added.
+* LayoutTests/platform/ios-site-isolation/http/tests/security/block-top-level-navigations-by-third-party-iframes-expected.txt: Added.
+* LayoutTests/platform/ios-site-isolation/http/tests/security/block-top-level-navigations-by-third-party-sandboxed-iframe-expected.txt: Added.
+* LayoutTests/platform/mac-site-isolation/TestExpectations:
+* LayoutTests/platform/mac-site-isolation/http/tests/security/block-top-level-navigation-to-different-scheme-by-third-party-iframes-expected.txt: Added.
+* LayoutTests/platform/mac-site-isolation/http/tests/security/block-top-level-navigations-by-third-party-iframes-expected.txt: Added.
+* LayoutTests/platform/mac-site-isolation/http/tests/security/block-top-level-navigations-by-third-party-sandboxed-iframe-expected.txt: Added.
+
+Canonical link: https://commits.webkit.org/323747@main
+---
+ .../platform/ios-site-isolation/TestExpectations   | 12 +-----------
+ ...rent-scheme-by-third-party-iframes-expected.txt | 14 ++++++++++++++
+ ...navigations-by-third-party-iframes-expected.txt | 14 ++++++++++++++
+ ...ns-by-third-party-sandboxed-iframe-expected.txt | 13 +++++++++++++
+ .../platform/mac-site-isolation/TestExpectations   | 12 +-----------
+ ...rent-scheme-by-third-party-iframes-expected.txt | 14 ++++++++++++++
+ ...navigations-by-third-party-iframes-expected.txt | 14 ++++++++++++++
+ ...ns-by-third-party-sandboxed-iframe-expected.txt | 13 +++++++++++++
+ 8 files changed, 84 insertions(+), 22 deletions(-)
+ create mode 100644 LayoutTests/platform/ios-site-isolation/http/tests/security/block-top-level-navigation-to-different-scheme-by-third-party-iframes-expected.txt
+ create mode 100644 LayoutTests/platform/ios-site-isolation/http/tests/security/block-top-level-navigations-by-third-party-iframes-expected.txt
+ create mode 100644 LayoutTests/platform/ios-site-isolation/http/tests/security/block-top-level-navigations-by-third-party-sandboxed-iframe-expected.txt
+ create mode 100644 LayoutTests/platform/mac-site-isolation/http/tests/security/block-top-level-navigation-to-different-scheme-by-third-party-iframes-expected.txt
+ create mode 100644 LayoutTests/platform/mac-site-isolation/http/tests/security/block-top-level-navigations-by-third-party-iframes-expected.txt
+ create mode 100644 LayoutTests/platform/mac-site-isolation/http/tests/security/block-top-level-navigations-by-third-party-sandboxed-iframe-expected.txt
+
+diff --git a/LayoutTests/platform/ios-site-isolation/TestExpectations b/LayoutTests/platform/ios-site-isolation/TestExpectations
+index d9d3204bd491b..7c8e0119618af 100644
+--- a/LayoutTests/platform/ios-site-isolation/TestExpectations
++++ b/LayoutTests/platform/ios-site-isolation/TestExpectations
+@@ -53,18 +53,8 @@ svg/animations/mozilla/animateMotion-mpath-pathLength-1.svg [ ImageOnlyFailure ]
+ ####################################
+ fast/block/float/independent-align-positioning.html [ Missing ]
+ 
+-####################################
+-# Tests with intentional text fail #
+-####################################
+-# The following tests have a different console log with Site Isolation enabled
+-# vs disabled. The difference is that with Site Isolation enabled, the error message
+-# only includes the protocol and origin of a RemoteFrame when with Site Isolation
+-# is disabled the other frame is a LocalFrame which we log the URL with the
+-# full path.
+-http/tests/security/block-top-level-navigation-to-different-scheme-by-third-party-iframes.html [ Failure ]
++# Top-level navigation by a sandboxed iframe with a propagated user gesture is not blocked.
+ http/tests/security/block-top-level-navigations-by-sandboxed-iframe-with-propagated-user-gesture.html [ Failure ]
+-http/tests/security/block-top-level-navigations-by-third-party-iframes.html [ Failure ]
+-http/tests/security/block-top-level-navigations-by-third-party-sandboxed-iframe.html [ Failure ]
+ 
+ # Document-Isolation-Policy is partially implemented.
+ imported/w3c/web-platform-tests/html/document-isolation-policy/agent-cluster.tentative.https.html [ Pass ]
+diff --git a/LayoutTests/platform/ios-site-isolation/http/tests/security/block-top-level-navigation-to-different-scheme-by-third-party-iframes-expected.txt b/LayoutTests/platform/ios-site-isolation/http/tests/security/block-top-level-navigation-to-different-scheme-by-third-party-iframes-expected.txt
+new file mode 100644
+index 0000000000000..8354eebb4fa37
+--- /dev/null
++++ b/LayoutTests/platform/ios-site-isolation/http/tests/security/block-top-level-navigation-to-different-scheme-by-third-party-iframes-expected.txt
+@@ -0,0 +1,14 @@
++CONSOLE MESSAGE: Unsafe JavaScript attempt to initiate navigation for frame with URL 'http://127.0.0.1:8000/' from frame with URL 'http://localhost:8000/security/resources/navigate-top-level-frame-to-failure-page-different-scheme.html'. The frame attempting navigation of the top-level window is cross-origin or untrusted and the user has never interacted with the frame.
++
++CONSOLE MESSAGE: Unsafe JavaScript attempt to initiate navigation for frame with URL 'http://127.0.0.1:8000/' from frame with URL 'http://localhost:8000/security/resources/navigate-top-level-frame-to-failure-page-different-scheme.html'. The frame attempting navigation of the top-level window is cross-origin or untrusted and the user has never interacted with the frame.
++
++Test blocking of suspicious top-level navigations by a third-party iframe (same-site but different scheme)
++
++On success, you will see a series of "PASS" messages, followed by "TEST COMPLETE".
++
++
++PASS All navigations by subframes have been blocked
++PASS successfullyParsed is true
++
++TEST COMPLETE
++
+diff --git a/LayoutTests/platform/ios-site-isolation/http/tests/security/block-top-level-navigations-by-third-party-iframes-expected.txt b/LayoutTests/platform/ios-site-isolation/http/tests/security/block-top-level-navigations-by-third-party-iframes-expected.txt
+new file mode 100644
+index 0000000000000..c3b71e2720480
+--- /dev/null
++++ b/LayoutTests/platform/ios-site-isolation/http/tests/security/block-top-level-navigations-by-third-party-iframes-expected.txt
+@@ -0,0 +1,14 @@
++CONSOLE MESSAGE: Unsafe JavaScript attempt to initiate navigation for frame with URL 'http://127.0.0.1:8000/' from frame with URL 'http://localhost:8000/security/resources/navigate-top-level-frame-to-failure-page.html'. The frame attempting navigation of the top-level window is cross-origin or untrusted and the user has never interacted with the frame.
++
++CONSOLE MESSAGE: Unsafe JavaScript attempt to initiate navigation for frame with URL 'http://127.0.0.1:8000/' from frame with URL 'http://localhost:8000/security/resources/navigate-top-level-frame-to-failure-page.html'. The frame attempting navigation of the top-level window is cross-origin or untrusted and the user has never interacted with the frame.
++
++Test blocking of suspicious top-level navigations by a third-party iframe
++
++On success, you will see a series of "PASS" messages, followed by "TEST COMPLETE".
++
++
++PASS All navigations by subframes have been blocked
++PASS successfullyParsed is true
++
++TEST COMPLETE
++
+diff --git a/LayoutTests/platform/ios-site-isolation/http/tests/security/block-top-level-navigations-by-third-party-sandboxed-iframe-expected.txt b/LayoutTests/platform/ios-site-isolation/http/tests/security/block-top-level-navigations-by-third-party-sandboxed-iframe-expected.txt
+new file mode 100644
+index 0000000000000..129dba4cfce75
+--- /dev/null
++++ b/LayoutTests/platform/ios-site-isolation/http/tests/security/block-top-level-navigations-by-third-party-sandboxed-iframe-expected.txt
+@@ -0,0 +1,13 @@
++CONSOLE MESSAGE: Unsafe JavaScript attempt to initiate navigation for frame with URL 'http://127.0.0.1:8000/' from frame with URL 'data:text/html;base64,PGh0bWw+PGJvZHk+U3VjY2VzcyEgVGhlIG5hdmlnYXRpb24gd2FzIGJsb2NrZWQ8c2NyaXB0IHR5cGU9InRleHQvamF2YXNjcmlwdCI+IHdpbmRvdy50b3AubG9jYXRpb24gPSAiaHR0cDovL2xvY2FsaG9zdDo4MDAwL3NlY3VyaXR5L3Jlc291cmNlcy9zaG91bGQtbm90LWhhdmUtbG9hZGVkLmh0bWwiOzwvc2NyaXB0PjwvYm9keT48L2h0bWw+'. The frame attempting navigation of the top-level window is cross-origin or untrusted and the user has never interacted with the frame.
++
++CONSOLE MESSAGE: SecurityError: The operation is insecure.
++Test blocking of suspicious top-level navigations by a third-party iframe even if sandboxing rules allow top navigation
++
++On success, you will see a series of "PASS" messages, followed by "TEST COMPLETE".
++
++
++PASS All navigations by subframes have been blocked
++PASS successfullyParsed is true
++
++TEST COMPLETE
++
+diff --git a/LayoutTests/platform/mac-site-isolation/TestExpectations b/LayoutTests/platform/mac-site-isolation/TestExpectations
+index 3f6cce87f5e18..caab5acb253e3 100644
+--- a/LayoutTests/platform/mac-site-isolation/TestExpectations
++++ b/LayoutTests/platform/mac-site-isolation/TestExpectations
+@@ -69,18 +69,8 @@ http/tests/navigation/page-cache-video.html [ Skip ]
+ http/tests/referrer-policy/no-referrer/cross-origin-pson-bfcache-restoration.html [ Skip ]
+ imported/w3c/web-platform-tests/cookies/third-party-cookies/third-party-cookies.tentative.https.html [ Skip ]
+ 
+-####################################
+-# Tests with intentional text fail #
+-####################################
+-# The following tests have a different console log with Site Isolation enabled
+-# vs disabled. The difference is that with Site Isolation enabled, the error message
+-# only includes the protocol and origin of a RemoteFrame when with Site Isolation
+-# is disabled the other frame is a LocalFrame which we log the URL with the
+-# full path.
+-http/tests/security/block-top-level-navigation-to-different-scheme-by-third-party-iframes.html [ Failure ]
++# Top-level navigation by a sandboxed iframe with a propagated user gesture is not blocked.
+ http/tests/security/block-top-level-navigations-by-sandboxed-iframe-with-propagated-user-gesture.html [ Failure ]
+-http/tests/security/block-top-level-navigations-by-third-party-iframes.html [ Failure ]
+-http/tests/security/block-top-level-navigations-by-third-party-sandboxed-iframe.html [ Failure ]
+ 
+ # This test has different output with site isolation enabled. A copy with site isolation enabled is
+ # stored and run separately at http/tests/site-isolation/inspector/unit-tests/target-manager.html.
+diff --git a/LayoutTests/platform/mac-site-isolation/http/tests/security/block-top-level-navigation-to-different-scheme-by-third-party-iframes-expected.txt b/LayoutTests/platform/mac-site-isolation/http/tests/security/block-top-level-navigation-to-different-scheme-by-third-party-iframes-expected.txt
+new file mode 100644
+index 0000000000000..8354eebb4fa37
+--- /dev/null
++++ b/LayoutTests/platform/mac-site-isolation/http/tests/security/block-top-level-navigation-to-different-scheme-by-third-party-iframes-expected.txt
+@@ -0,0 +1,14 @@
++CONSOLE MESSAGE: Unsafe JavaScript attempt to initiate navigation for frame with URL 'http://127.0.0.1:8000/' from frame with URL 'http://localhost:8000/security/resources/navigate-top-level-frame-to-failure-page-different-scheme.html'. The frame attempting navigation of the top-level window is cross-origin or untrusted and the user has never interacted with the frame.
++
++CONSOLE MESSAGE: Unsafe JavaScript attempt to initiate navigation for frame with URL 'http://127.0.0.1:8000/' from frame with URL 'http://localhost:8000/security/resources/navigate-top-level-frame-to-failure-page-different-scheme.html'. The frame attempting navigation of the top-level window is cross-origin or untrusted and the user has never interacted with the frame.
++
++Test blocking of suspicious top-level navigations by a third-party iframe (same-site but different scheme)
++
++On success, you will see a series of "PASS" messages, followed by "TEST COMPLETE".
++
++
++PASS All navigations by subframes have been blocked
++PASS successfullyParsed is true
++
++TEST COMPLETE
++
+diff --git a/LayoutTests/platform/mac-site-isolation/http/tests/security/block-top-level-navigations-by-third-party-iframes-expected.txt b/LayoutTests/platform/mac-site-isolation/http/tests/security/block-top-level-navigations-by-third-party-iframes-expected.txt
+new file mode 100644
+index 0000000000000..c3b71e2720480
+--- /dev/null
++++ b/LayoutTests/platform/mac-site-isolation/http/tests/security/block-top-level-navigations-by-third-party-iframes-expected.txt
+@@ -0,0 +1,14 @@
++CONSOLE MESSAGE: Unsafe JavaScript attempt to initiate navigation for frame with URL 'http://127.0.0.1:8000/' from frame with URL 'http://localhost:8000/security/resources/navigate-top-level-frame-to-failure-page.html'. The frame attempting navigation of the top-level window is cross-origin or untrusted and the user has never interacted with the frame.
++
++CONSOLE MESSAGE: Unsafe JavaScript attempt to initiate navigation for frame with URL 'http://127.0.0.1:8000/' from frame with URL 'http://localhost:8000/security/resources/navigate-top-level-frame-to-failure-page.html'. The frame attempting navigation of the top-level window is cross-origin or untrusted and the user has never interacted with the frame.
++
++Test blocking of suspicious top-level navigations by a third-party iframe
++
++On success, you will see a series of "PASS" messages, followed by "TEST COMPLETE".
++
++
++PASS All navigations by subframes have been blocked
++PASS successfullyParsed is true
++
++TEST COMPLETE
++
+diff --git a/LayoutTests/platform/mac-site-isolation/http/tests/security/block-top-level-navigations-by-third-party-sandboxed-iframe-expected.txt b/LayoutTests/platform/mac-site-isolation/http/tests/security/block-top-level-navigations-by-third-party-sandboxed-iframe-expected.txt
+new file mode 100644
+index 0000000000000..129dba4cfce75
+--- /dev/null
++++ b/LayoutTests/platform/mac-site-isolation/http/tests/security/block-top-level-navigations-by-third-party-sandboxed-iframe-expected.txt
+@@ -0,0 +1,13 @@
++CONSOLE MESSAGE: Unsafe JavaScript attempt to initiate navigation for frame with URL 'http://127.0.0.1:8000/' from frame with URL 'data:text/html;base64,PGh0bWw+PGJvZHk+U3VjY2VzcyEgVGhlIG5hdmlnYXRpb24gd2FzIGJsb2NrZWQ8c2NyaXB0IHR5cGU9InRleHQvamF2YXNjcmlwdCI+IHdpbmRvdy50b3AubG9jYXRpb24gPSAiaHR0cDovL2xvY2FsaG9zdDo4MDAwL3NlY3VyaXR5L3Jlc291cmNlcy9zaG91bGQtbm90LWhhdmUtbG9hZGVkLmh0bWwiOzwvc2NyaXB0PjwvYm9keT48L2h0bWw+'. The frame attempting navigation of the top-level window is cross-origin or untrusted and the user has never interacted with the frame.
++
++CONSOLE MESSAGE: SecurityError: The operation is insecure.
++Test blocking of suspicious top-level navigations by a third-party iframe even if sandboxing rules allow top navigation
++
++On success, you will see a series of "PASS" messages, followed by "TEST COMPLETE".
++
++
++PASS All navigations by subframes have been blocked
++PASS successfullyParsed is true
++
++TEST COMPLETE
++

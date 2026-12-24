@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>14.40 canvas reentry witness</title>
+<style>
+  body{background:#0e1014;color:#d6dae2;font:14px/1.55 ui-monospace,Consolas,monospace;margin:0;padding:24px}
+  h1{font-size:16px;color:#7fd1ae;margin:0 0 4px}
+  p.sub{color:#6c7686;margin:0 0 14px;font-size:12px;max-width:74ch}
+  button{background:#1a2230;color:#cfe4dc;border:1px solid #2c3a4c;padding:8px 14px;border-radius:4px;font:inherit;cursor:pointer}
+  button:hover{border-color:#7fd1ae}
+  #out{white-space:pre-wrap;font-size:12px;color:#9aa4b2;border-top:1px solid #232833;padding-top:12px;margin-top:16px}
+  .k{color:#d9c07a}
+  .bad{color:#d98a8a}
+  .good{color:#7fd1ae}
+</style>
+</head>
+<body>
+<h1>canvas getContext reentrancy - behavioural witness</h1>
+<p class="sub">
+  No spray, no GC forcing, no primitive. Two questions: does a dictionary getter still
+  re-enter getContext() on 14.40, and does the outer call still replace the inner context.
+  If the view dies mid-run every step already flushed is still on the host.
+</p>
+<button id="run">run witness</button>
+<div id="out"></div>
+
+<script src="../lib/probe.js"></script>
+<script>
+(function () {
+  R.init("canvas-reentry");
+  var out = document.getElementById("out");
+
+  function log(k, v, cls) {
+    var d = document.createElement("div");
+    d.innerHTML = '<span class="k">' + k + '</span> ' +
+      (cls ? '<span class="' + cls + '">' : '<span>') + String(v) + '</span>';
+    out.appendChild(d);
+  }
+
+  function dump(obj) {
+    try { return JSON.stringify(obj); } catch (e) { return String(obj); }
+  }
+
+  /* settings.alpha is a getter, so convert<IDLDictionary> invokes JS during
+     HTMLCanvasElement::getContext(). The getter creates an inner 2d context on
+     the same canvas. The outer request is bitmaprenderer, a different size
+     class from CanvasRenderingContext2D. */
+  function witness(tag, outerKind) {
+    var result = {
+      tag: tag,
+      outerKind: outerKind,
+      getterCalls: 0,
+      innerCreated: false,
+      outerCreated: false,
+      innerCtor: null,
+      outerCtor: null,
+      sameObject: null
+    };
+
+    var canvas = document.createElement("canvas");
+    canvas.width = 300;
+    canvas.height = 150;
+    document.body.appendChild(canvas);
+
+    var inner = null;
+    var settings = {};
+    try {
+      Object.defineProperty(settings, "alpha", {
+        get: function () {
+          result.getterCalls++;
+          try {
+            inner = canvas.getContext("2d");
+            result.innerCreated = !!inner;
+            result.innerCtor = inner ? inner.constructor.name : null;
+          } catch (e) {
+            result.innerError = String(e).slice(0, 120);
+          }
+          return true;
+        },
+        configurable: true
+      });
+    } catch (e) {
+      result.defineError = String(e).slice(0, 120);
+    }
+
+    var outer = null;
+    try {
+      outer = canvas.getContext(outerKind, settings);
+      result.outerCreated = !!outer;
+      result.outerCtor = outer ? outer.constructor.name : null;
+    } catch (e) {
+      result.outerError = String(e).slice(0, 120);
+    }
+
+    result.sameObject = (inner && outer) ? (inner === outer) : null;
+    return { result: result, canvas: canvas, inner: inner, outer: outer };
+  }
+
+  function probeStale(ctx, label) {
+    if (!ctx) { R.event(label + "-skipped", { reason: "no inner ctx" }); return; }
+
+    var reads = [
+      ["canvas", function () { return ctx.canvas ? "ok" : "null"; }],
+      ["lineWidth", function () { return ctx.lineWidth; }],
+      ["globalAlpha", function () { return ctx.globalAlpha; }],
+      ["miterLimit", function () { return ctx.miterLimit; }],
+      ["fillStyle", function () { return String(ctx.fillStyle).slice(0, 40); }],
+      ["font", function () { return String(ctx.font).slice(0, 40); }],
+      ["getLineDash", function () {
+        var d = ctx.getLineDash();
+        return d.length + ":[" + Array.prototype.join.call(d, ",").slice(0, 60) + "]";
+      }],
+      ["getTransform", function () { return String(ctx.getTransform()); }]
+    ];
+
+    reads.forEach(function (pair) {
+      var name = pair[0], fn = pair[1];
+      try {
+        var v = fn();
+        R.event(label + "-" + name, { ok: true, value: String(v).slice(0, 120) });
+        log("  " + name, String(v), "good");
+      } catch (e) {
+        R.event(label + "-" + name, { ok: false, err: String(e).slice(0, 120) });
+        log("  " + name, String(e).slice(0, 120), "bad");
+      }
+      R.flushNow();
+    });
+
+    try {
+      var before = ctx.lineWidth;
+      ctx.lineWidth = 3.5;
+      var after = ctx.lineWidth;
+      R.event(label + "-write", { before: before, after: after });
+      log("  write lineWidth", before + " -> " + after);
+    } catch (e) {
+      R.event(label + "-write", { err: String(e).slice(0, 120) });
+    }
+    R.flushNow();
+  }
+
+  document.getElementById("run").addEventListener("click", function () {
+    out.innerHTML = "";
+    var a = witness("bmr-outer", "bitmaprenderer");
+    log("bitmaprenderer outer", dump(a.result));
+    R.event("witness", a.result);
+    R.flushNow();
+
+    probeStale(a.inner, "stale-bmr");
+
+    /* Control: 2d outer. Historically did not corrupt because both allocations
+       share a size class. */
+    var b = witness("2d-outer", "2d");
+    log("2d outer (control)", dump(b.result));
+    R.event("control", b.result);
+    R.flushNow();
+
+    probeStale(b.inner, "stale-2d");
+
+    try {
+      var c = document.createElement("canvas");
+      c.width = c.height = 32;
+      var inner2 = null;
+      var s2 = {};
+      Object.defineProperty(s2, "alpha", {
+        get: function () { inner2 = c.getContext("2d"); return true; }
+      });
+      var outer2 = c.getContext("bitmaprenderer", s2);
+      if (inner2 && outer2) {
+        outer2.transferToImageBitmap();
+        var d = inner2.getLineDash();
+        R.event("alias-alive", { dashLen: d.length });
+        log("alias after transferToImageBitmap", "inner readable, dash=" + d.length, "good");
+      }
+    } catch (e) {
+      R.event("alias-alive", { err: String(e).slice(0, 120) });
+      log("alias after transferToImageBitmap", String(e).slice(0, 120), "bad");
+    }
+    R.flushNow();
+    R.event("done", { fw: R.firmware });
+  });
+
+  if (!/[?&]manual=1/.test(location.search)) {
+    setTimeout(function () {
+      var b = document.getElementById("run");
+      if (b) b.click();
+    }, 500);
+  }
+})();
+</script>
+</body>
+</html>

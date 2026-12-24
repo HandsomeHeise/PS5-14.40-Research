@@ -1,0 +1,475 @@
+From ddfd4a4c55626a255fe4b68ae8e78ce504f36237 Mon Sep 17 00:00:00 2001
+From: Said Abou-Hallawa <said@apple.com>
+Date: Thu, 10 Dec 2026 15:54:27 -0800
+Subject: [PATCH] [HTML-in-Canvas] Cross origin CSS images should not draw
+ https://bugs.webkit.org/show_bug.cgi?id=334997 rdar://194645404
+
+Reviewed by Sam Weinig.
+
+The explainer at [1] says that drawElementImage(), and any other method that draws
+element image snapshots, must not reveal security- or privacy-sensitive information.
+Sensitive information is kept out by excluding it when painting and invalidating.
+Same-origin CSS images still paint, but CSS cross-origin images do not.
+
+To handle the different sub-classes of Style::Image, a new virtual method named
+isOriginClean() is added to this class. The default for this method is to return
+true.
+
+- CachedImage asks its cached resource, and return true if there's no resource.
+- MultiImage asks its selected image, which covers image-set() and cursors.
+- FilterImage asks its input image.
+- CrossfadeImage is clean only if all of its inputs are.
+
+The new Style::Image::isOriginClean() is also used in RenderImage, RenderSVGImage
+and LegacyRenderSVGImage.
+
+[1] https://github.com/WICG/html-in-canvas
+
+* LayoutTests/TestExpectations:
+* LayoutTests/fast/canvas/draw-element-image/2d-drawElementImage-rotated-text.html:
+Local (file:) images are not origin-clean, so drawing them { drawImage() } taints
+the canvas. HTML-in-Canvas applies the same check, so local images are blocked from
+drawing. This test now uses a data URL image instead, which is origin-clean and so
+is still drawn.
+
+* LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/background-png-images-ignored.tentative.https.sub-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/background-svg-images-ignored.tentative.https.sub-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/box-reflect-images-ignored.tentative.https.sub-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/details-content-background-image-ignored.tentative.https.sub-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/first-letter-background-images-ignored.tentative.https.sub-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/first-line-background-images-ignored.tentative.https.sub-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/first-line-background-images-moved-ignored.tentative.https.sub-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/subframe-cross-origin-background-image.tentative.https.sub-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/svg/svg-images-ignored.tentative.https.sub-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/svg/svg-use-chained-outside-subtree-images-ignored.tentative.https.sub-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/svg/svg-use-outside-subtree-images-ignored.tentative.https.sub-expected.txt:
+* Source/WebCore/rendering/RenderImage.cpp:
+(WebCore::RenderImage::paintIntoRect const):
+* Source/WebCore/rendering/RenderLayer.cpp:
+(WebCore::RenderLayer::paintLayerContents):
+* Source/WebCore/rendering/paint/BackgroundPainter.cpp:
+(WebCore::Paint::BackgroundPainter::paintFillLayerImpl const):
+* Source/WebCore/rendering/paint/BorderPainter.cpp:
+(WebCore::Paint::BorderPainter::paintNinePieceImageImpl const):
+* Source/WebCore/rendering/svg/RenderSVGImage.cpp:
+(WebCore::RenderSVGImage::paintIntoRect):
+* Source/WebCore/rendering/svg/legacy/LegacyRenderSVGImage.cpp:
+(WebCore::LegacyRenderSVGImage::paintForeground):
+* Source/WebCore/style/values/images/kinds/StyleCachedImage.cpp:
+(WebCore::Style::CachedImage::isOriginClean const):
+* Source/WebCore/style/values/images/kinds/StyleCachedImage.h:
+* Source/WebCore/style/values/images/kinds/StyleCrossfadeImage.cpp:
+(WebCore::Style::CrossfadeImage::isOriginClean const):
+* Source/WebCore/style/values/images/kinds/StyleCrossfadeImage.h:
+* Source/WebCore/style/values/images/kinds/StyleFilterImage.cpp:
+(WebCore::Style::FilterImage::isOriginClean const):
+* Source/WebCore/style/values/images/kinds/StyleFilterImage.h:
+* Source/WebCore/style/values/images/kinds/StyleImage.h:
+(WebCore::Style::Image::isOriginClean const):
+* Source/WebCore/style/values/images/kinds/StyleMultiImage.cpp:
+(WebCore::Style::MultiImage::isOriginClean const):
+* Source/WebCore/style/values/images/kinds/StyleMultiImage.h:
+
+Canonical link: https://commits.webkit.org/329693@main
+---
+ LayoutTests/TestExpectations                             | 2 +-
+ .../2d-drawElementImage-rotated-text.html                | 2 +-
+ ...d-png-images-ignored.tentative.https.sub-expected.txt | 2 +-
+ ...d-svg-images-ignored.tentative.https.sub-expected.txt | 2 +-
+ ...flect-images-ignored.tentative.https.sub-expected.txt | 2 +-
+ ...ground-image-ignored.tentative.https.sub-expected.txt | 2 +-
+ ...round-images-ignored.tentative.https.sub-expected.txt | 2 +-
+ ...round-images-ignored.tentative.https.sub-expected.txt | 2 +-
+ ...images-moved-ignored.tentative.https.sub-expected.txt | 2 +-
+ ...gin-background-image.tentative.https.sub-expected.txt | 2 +-
+ .../svg-images-ignored.tentative.https.sub-expected.txt  | 2 +-
+ ...btree-images-ignored.tentative.https.sub-expected.txt | 2 +-
+ ...btree-images-ignored.tentative.https.sub-expected.txt | 2 +-
+ Source/WebCore/rendering/RenderImage.cpp                 | 7 +++----
+ Source/WebCore/rendering/RenderLayer.cpp                 | 1 +
+ Source/WebCore/rendering/paint/BackgroundPainter.cpp     | 9 ++++++++-
+ Source/WebCore/rendering/paint/BorderPainter.cpp         | 3 +++
+ Source/WebCore/rendering/svg/RenderSVGImage.cpp          | 3 +++
+ .../rendering/svg/legacy/LegacyRenderSVGImage.cpp        | 3 +++
+ .../style/values/images/kinds/StyleCachedImage.cpp       | 6 ++++++
+ .../WebCore/style/values/images/kinds/StyleCachedImage.h | 1 +
+ .../style/values/images/kinds/StyleCrossfadeImage.cpp    | 9 +++++++++
+ .../style/values/images/kinds/StyleCrossfadeImage.h      | 1 +
+ .../style/values/images/kinds/StyleFilterImage.cpp       | 5 +++++
+ .../WebCore/style/values/images/kinds/StyleFilterImage.h | 1 +
+ Source/WebCore/style/values/images/kinds/StyleImage.h    | 2 ++
+ .../style/values/images/kinds/StyleMultiImage.cpp        | 5 +++++
+ .../WebCore/style/values/images/kinds/StyleMultiImage.h  | 1 +
+ 28 files changed, 65 insertions(+), 18 deletions(-)
+
+diff --git a/LayoutTests/TestExpectations b/LayoutTests/TestExpectations
+index 0412e3725dc89..ab927426da4c1 100644
+--- a/LayoutTests/TestExpectations
++++ b/LayoutTests/TestExpectations
+@@ -8532,6 +8532,7 @@ webkit.org/b/329535 imported/w3c/web-platform-tests/html/canvas/element/manual/d
+ webkit.org/b/329535 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/onpaint-post-tree-order.tentative.html [ Skip ]
+ webkit.org/b/329535 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/onpaint-remove-drawable-element.tentative.html [ Skip ]
+ webkit.org/b/329535 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/onpaint-remove-non-drawable-element.tentative.html [ Skip ]
++webkit.org/b/329535 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/box-reflect-images-ignored.tentative.https.sub.html [ Skip ]
+ webkit.org/b/329535 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/iframes-ignored.tentative.https.sub.html [ Skip ]
+ webkit.org/b/329535 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/nested-tainted-html-in-canvas-ignored.tentative.https.sub.html [ Skip ]
+ webkit.org/b/329535 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/before-after-images-moved-ignored.tentative.https.sub.html [ Skip ]
+@@ -8569,7 +8570,6 @@ webkit.org/b/329524 imported/w3c/web-platform-tests/html/canvas/element/manual/d
+ webkit.org/b/329524 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/css-backdrop-filter-with-blend-mode-over-content.tentative.html [ ImageOnlyFailure ]
+ webkit.org/b/329524 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/css-backdrop-filter-with-sibling.tentative.html [ ImageOnlyFailure ]
+ webkit.org/b/329524 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/css-backdrop-filter.tentative.html [ ImageOnlyFailure ]
+-webkit.org/b/329524 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/css-filter-image.tentative.html [ ImageOnlyFailure ]
+ webkit.org/b/329524 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/css-object-fit-nested-canvas.tentative.html [ ImageOnlyFailure ]
+ webkit.org/b/329524 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/css-transform-on-div.tentative.html [ ImageOnlyFailure ]
+ webkit.org/b/329524 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/dialog-paints-in-top-layer.tentative.html [ ImageOnlyFailure ]
+diff --git a/LayoutTests/fast/canvas/draw-element-image/2d-drawElementImage-rotated-text.html b/LayoutTests/fast/canvas/draw-element-image/2d-drawElementImage-rotated-text.html
+index 74dec04da3fad..9eea758d09dd0 100644
+--- a/LayoutTests/fast/canvas/draw-element-image/2d-drawElementImage-rotated-text.html
++++ b/LayoutTests/fast/canvas/draw-element-image/2d-drawElementImage-rotated-text.html
+@@ -31,7 +31,7 @@ <h3>Test drawing a drawable element that contains text into a 2D canvas.</h3>
+             <p style="writing-mode: vertical-rl;">
+                 这是垂直文本
+             </p>
+-            an inline image (<img width="150" src="resources/wolf.jpg">), and
++            an inline image (<img width="150" src="data:image/png;base64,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">), and
+             <svg width="50" height="50">
+                 <circle cx="25" cy="25" r="20" fill="green" />
+                 <text x="25" y="30" font-size="15" text-anchor="middle" fill="#fff">
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/background-png-images-ignored.tentative.https.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/background-png-images-ignored.tentative.https.sub-expected.txt
+index 1690cebfa027f..ee83fd1e921ef 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/background-png-images-ignored.tentative.https.sub-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/background-png-images-ignored.tentative.https.sub-expected.txt
+@@ -1,3 +1,3 @@
+ 
+-FAIL drawElementImage does not draw cross-origin background images assert_array_equals: Cross origin should not draw expected property 0 to be 0 but got 255 (expected array [0, 128, 0, 255] got object "255,0,0,255")
++PASS drawElementImage does not draw cross-origin background images
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/background-svg-images-ignored.tentative.https.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/background-svg-images-ignored.tentative.https.sub-expected.txt
+index 1690cebfa027f..ee83fd1e921ef 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/background-svg-images-ignored.tentative.https.sub-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/background-svg-images-ignored.tentative.https.sub-expected.txt
+@@ -1,3 +1,3 @@
+ 
+-FAIL drawElementImage does not draw cross-origin background images assert_array_equals: Cross origin should not draw expected property 0 to be 0 but got 255 (expected array [0, 128, 0, 255] got object "255,0,0,255")
++PASS drawElementImage does not draw cross-origin background images
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/box-reflect-images-ignored.tentative.https.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/box-reflect-images-ignored.tentative.https.sub-expected.txt
+index a2b66b8870351..25abe704e1703 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/box-reflect-images-ignored.tentative.https.sub-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/box-reflect-images-ignored.tentative.https.sub-expected.txt
+@@ -1,3 +1,3 @@
+ 
+-FAIL drawElementImage does not draw cross-origin box-reflect images assert_array_equals: Cross origin box-reflect mask should not mask out right side of reflection expected property 1 to be 128 but got 0 (expected array [0, 128, 0, 255] got object "0,0,255,255")
++FAIL drawElementImage does not draw cross-origin box-reflect images assert_array_equals: Cross origin box-reflect mask should not mask out left side of reflection expected property 1 to be 128 but got 0 (expected array [0, 128, 0, 255] got object "0,0,255,255")
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/details-content-background-image-ignored.tentative.https.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/details-content-background-image-ignored.tentative.https.sub-expected.txt
+index 81de74d2e1014..b4afeca3396e7 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/details-content-background-image-ignored.tentative.https.sub-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/details-content-background-image-ignored.tentative.https.sub-expected.txt
+@@ -1,5 +1,5 @@
+ Details
+ A
+ 
+-FAIL drawElementImage does not paint corss-origin background in ::details-content assert_false: The canvas should not paint a cross origin image. expected false got true
++PASS drawElementImage does not paint corss-origin background in ::details-content
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/first-letter-background-images-ignored.tentative.https.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/first-letter-background-images-ignored.tentative.https.sub-expected.txt
+index 0ca4b0496b890..f06532ed48340 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/first-letter-background-images-ignored.tentative.https.sub-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/first-letter-background-images-ignored.tentative.https.sub-expected.txt
+@@ -1,4 +1,4 @@
+ One line of text beginning in a big letter O.
+ 
+-FAIL drawElementImage does not draw cross-origin background images for first-letter assert_array_equals: Cross origin should not draw expected property 0 to be 0 but got 255 (expected array [0, 128, 0, 255] got object "255,0,0,255")
++PASS drawElementImage does not draw cross-origin background images for first-letter
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/first-line-background-images-ignored.tentative.https.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/first-line-background-images-ignored.tentative.https.sub-expected.txt
+index eae4a106198b3..0e12ff04cc8b7 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/first-line-background-images-ignored.tentative.https.sub-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/first-line-background-images-ignored.tentative.https.sub-expected.txt
+@@ -1,4 +1,4 @@
+ Enough test for several lines of content.
+ 
+-FAIL drawElementImage does not draw cross-origin background images for first-line assert_array_equals: Cross origin should not draw expected property 0 to be 0 but got 255 (expected array [0, 128, 0, 255] got object "255,0,0,255")
++PASS drawElementImage does not draw cross-origin background images for first-line
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/first-line-background-images-moved-ignored.tentative.https.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/first-line-background-images-moved-ignored.tentative.https.sub-expected.txt
+index eae4a106198b3..0e12ff04cc8b7 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/first-line-background-images-moved-ignored.tentative.https.sub-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/first-line-background-images-moved-ignored.tentative.https.sub-expected.txt
+@@ -1,4 +1,4 @@
+ Enough test for several lines of content.
+ 
+-FAIL drawElementImage does not draw cross-origin background images for first-line assert_array_equals: Cross origin should not draw expected property 0 to be 0 but got 255 (expected array [0, 128, 0, 255] got object "255,0,0,255")
++PASS drawElementImage does not draw cross-origin background images for first-line
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/subframe-cross-origin-background-image.tentative.https.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/subframe-cross-origin-background-image.tentative.https.sub-expected.txt
+index 9ad3db321c579..9b66c98c005cd 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/subframe-cross-origin-background-image.tentative.https.sub-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/subframe-cross-origin-background-image.tentative.https.sub-expected.txt
+@@ -1,4 +1,4 @@
+ 
+ 
+-FAIL subframe loading background images assert_array_equals: Cross origin should not draw expected property 0 to be 0 but got 255 (expected array [0, 128, 0, 255] got object "255,0,0,255")
++PASS subframe loading background images
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/svg/svg-images-ignored.tentative.https.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/svg/svg-images-ignored.tentative.https.sub-expected.txt
+index da3e569e3df51..997d23f489a71 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/svg/svg-images-ignored.tentative.https.sub-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/svg/svg-images-ignored.tentative.https.sub-expected.txt
+@@ -1,3 +1,3 @@
+ 
+-FAIL drawElementImage does not draw cross-origin SVG images assert_array_equals: Cross origin should not draw expected property 0 to be 0 but got 255 (expected array [0, 128, 0, 255] got object "255,0,0,255")
++PASS drawElementImage does not draw cross-origin SVG images
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/svg/svg-use-chained-outside-subtree-images-ignored.tentative.https.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/svg/svg-use-chained-outside-subtree-images-ignored.tentative.https.sub-expected.txt
+index a379fdbba5748..0432e987e42e6 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/svg/svg-use-chained-outside-subtree-images-ignored.tentative.https.sub-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/svg/svg-use-chained-outside-subtree-images-ignored.tentative.https.sub-expected.txt
+@@ -1,4 +1,4 @@
+ 
+ 
+-FAIL drawElementImage does not use cross-origin SVG use content from outside the subtree assert_array_equals: Cross origin should not draw expected property 0 to be 0 but got 255 (expected array [0, 128, 0, 255] got object "255,0,0,255")
++PASS drawElementImage does not use cross-origin SVG use content from outside the subtree
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/svg/svg-use-outside-subtree-images-ignored.tentative.https.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/svg/svg-use-outside-subtree-images-ignored.tentative.https.sub-expected.txt
+index a379fdbba5748..0432e987e42e6 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/svg/svg-use-outside-subtree-images-ignored.tentative.https.sub-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/svg/svg-use-outside-subtree-images-ignored.tentative.https.sub-expected.txt
+@@ -1,4 +1,4 @@
+ 
+ 
+-FAIL drawElementImage does not use cross-origin SVG use content from outside the subtree assert_array_equals: Cross origin should not draw expected property 0 to be 0 but got 255 (expected array [0, 128, 0, 255] got object "255,0,0,255")
++PASS drawElementImage does not use cross-origin SVG use content from outside the subtree
+ 
+diff --git a/Source/WebCore/rendering/RenderImage.cpp b/Source/WebCore/rendering/RenderImage.cpp
+index 8e21e641260cb..eb9aa6e2eb019 100644
+--- a/Source/WebCore/rendering/RenderImage.cpp
++++ b/Source/WebCore/rendering/RenderImage.cpp
+@@ -1018,12 +1018,11 @@ ImageDrawResult RenderImage::paintIntoRect(PaintInfo& paintInfo, const FloatRect
+     if (!styleImage || !styleImage->canDrawAtSize(*this, rect.size()))
+         return ImageDrawResult::DidNothing;
+ 
+-    RefPtr cachedImage = this->cachedImage();
+-    Ref documentOrigin = protect(document())->securityOrigin();
+-
+-    if (paintInfo.paintBehavior.contains(PaintBehavior::RecordCanvasDrawable) && !cachedImage->isOriginClean(documentOrigin.ptr()))
++    if (paintInfo.paintBehavior.contains(PaintBehavior::RecordCanvasDrawable) && !styleImage->isOriginClean(protect(document())->securityOrigin()))
+         return ImageDrawResult::DidNothing;
+ 
++    RefPtr cachedImage = this->cachedImage();
++
+ #if ENABLE(ADAPTIVE_DARK_MODE)
+     auto invertContent = [&] {
+         if (styleImage->drawsSVGImage())
+diff --git a/Source/WebCore/rendering/RenderLayer.cpp b/Source/WebCore/rendering/RenderLayer.cpp
+index 6520318b77df7..46e49eee12238 100644
+--- a/Source/WebCore/rendering/RenderLayer.cpp
++++ b/Source/WebCore/rendering/RenderLayer.cpp
+@@ -4043,6 +4043,7 @@ void RenderLayer::paintLayerContents(GraphicsContext& context, const LayerPainti
+             PaintBehavior::ExcludeText,
+             PaintBehavior::FixedAndStickyLayersOnly,
+             PaintBehavior::DrawsHDRContent,
++            PaintBehavior::RecordCanvasDrawable,
+             PaintBehavior::IncludeDocumentMarkers,
+         };
+         OptionSet<PaintBehavior> paintBehavior = paintingInfo.paintBehavior & flagsToCopy;
+diff --git a/Source/WebCore/rendering/paint/BackgroundPainter.cpp b/Source/WebCore/rendering/paint/BackgroundPainter.cpp
+index a3fbe673c1148..6383dd656608c 100644
+--- a/Source/WebCore/rendering/paint/BackgroundPainter.cpp
++++ b/Source/WebCore/rendering/paint/BackgroundPainter.cpp
+@@ -281,7 +281,14 @@ template<typename Layer> void BackgroundPainter::paintFillLayerImpl(const Color&
+ 
+     Color bgColor = color;
+     RefPtr bgImage = layer.layer.image().tryStyleImage();
+-    bool shouldPaintBackgroundImage = bgImage && bgImage->canRender(&m_renderer);
++
++    bool shouldPaintBackgroundImage = [&] {
++        if (!bgImage || !bgImage->canRender(&m_renderer))
++            return false;
++        if (!m_paintInfo.paintBehavior.contains(PaintBehavior::RecordCanvasDrawable))
++            return true;
++        return bgImage->isOriginClean(protect(m_renderer.document())->securityOrigin());
++    }();
+ 
+     if (context.detectingContentfulPaint()) {
+         if (!context.contentfulPaintDetected() && shouldPaintBackgroundImage && bgImage->cachedImage()) {
+diff --git a/Source/WebCore/rendering/paint/BorderPainter.cpp b/Source/WebCore/rendering/paint/BorderPainter.cpp
+index d1aa9d6f78630..2a37eb5136ddd 100644
+--- a/Source/WebCore/rendering/paint/BorderPainter.cpp
++++ b/Source/WebCore/rendering/paint/BorderPainter.cpp
+@@ -561,6 +561,9 @@ bool BorderPainter::paintNinePieceImageImpl(const LayoutRect& rect, const UsedSt
+     if (!modelObject)
+         return false;
+ 
++    if (m_paintInfo.paintBehavior.contains(PaintBehavior::RecordCanvasDrawable) && !image->isOriginClean(protect(m_renderer->document())->securityOrigin()))
++        return true;
++
+     // FIXME: border-image is broken with full page zooming when tiling has to happen, since the tiling function
+     // doesn't have any understanding of the zoom that is in effect on the tile.
+     float deviceScaleFactor = documentState().deviceScaleFactor;
+diff --git a/Source/WebCore/rendering/svg/RenderSVGImage.cpp b/Source/WebCore/rendering/svg/RenderSVGImage.cpp
+index eb50d44f5026c..cfe169a3b5a60 100644
+--- a/Source/WebCore/rendering/svg/RenderSVGImage.cpp
++++ b/Source/WebCore/rendering/svg/RenderSVGImage.cpp
+@@ -150,6 +150,9 @@ ImageDrawResult RenderSVGImage::paintIntoRect(PaintInfo& paintInfo, const FloatR
+     if (!styleImage || !styleImage->canDrawAtSize(*this, rect.size()))
+         return ImageDrawResult::DidNothing;
+ 
++    if (paintInfo.paintBehavior.contains(PaintBehavior::RecordCanvasDrawable) && !styleImage->isOriginClean(protect(document())->securityOrigin()))
++        return ImageDrawResult::DidNothing;
++
+     auto descriptor = calculateSVGImageDrawDescriptor(*styleImage, *this, paintInfo.context(), imageRenderingSize, rect.size(), paintInfo.paintBehavior);
+     auto drawResult = styleImage->draw(paintInfo.context(), *this, descriptor, rect, sourceRect);
+     if (drawResult == ImageDrawResult::DidRequestDecoding)
+diff --git a/Source/WebCore/rendering/svg/legacy/LegacyRenderSVGImage.cpp b/Source/WebCore/rendering/svg/legacy/LegacyRenderSVGImage.cpp
+index fa373baf5bac7..ab578e0ee4dcb 100644
+--- a/Source/WebCore/rendering/svg/legacy/LegacyRenderSVGImage.cpp
++++ b/Source/WebCore/rendering/svg/legacy/LegacyRenderSVGImage.cpp
+@@ -181,6 +181,9 @@ void LegacyRenderSVGImage::paintForeground(PaintInfo& paintInfo)
+     if (!styleImage || !styleImage->canDraw(*this))
+         return;
+ 
++    if (paintInfo.paintBehavior.contains(PaintBehavior::RecordCanvasDrawable) && !styleImage->isOriginClean(protect(document())->securityOrigin()))
++        return;
++
+     auto placement = calculateSVGImagePlacement(*styleImage, *this, imageElement().preserveAspectRatio(), m_objectBoundingBox);
+     auto destRect = placement.destination;
+     auto srcRect = placement.source;
+diff --git a/Source/WebCore/style/values/images/kinds/StyleCachedImage.cpp b/Source/WebCore/style/values/images/kinds/StyleCachedImage.cpp
+index d7dcd8230b65a..5d16a62e32e98 100644
+--- a/Source/WebCore/style/values/images/kinds/StyleCachedImage.cpp
++++ b/Source/WebCore/style/values/images/kinds/StyleCachedImage.cpp
+@@ -217,6 +217,12 @@ WebCore::CachedImage* CachedImage::cachedImage() const
+     return m_cachedImage.get();
+ }
+ 
++bool CachedImage::isOriginClean(SecurityOrigin& origin) const
++{
++    RefPtr cachedImage = m_cachedImage;
++    return !cachedImage || cachedImage->isOriginClean(&origin);
++}
++
+ Ref<CSSValue> CachedImage::computedStyleValue(const Style::ComputedStyle& style) const
+ {
+     return m_cssValue->copyForComputedStyle(toCSS(m_url, style));
+diff --git a/Source/WebCore/style/values/images/kinds/StyleCachedImage.h b/Source/WebCore/style/values/images/kinds/StyleCachedImage.h
+index fb47614c962d2..b2eeee38f0042 100644
+--- a/Source/WebCore/style/values/images/kinds/StyleCachedImage.h
++++ b/Source/WebCore/style/values/images/kinds/StyleCachedImage.h
+@@ -66,6 +66,7 @@ class CachedImage final : public Image, private CachedImageClient {
+     bool equals(const CachedImage&) const;
+ 
+     NODELETE WebCore::CachedImage* cachedImage() const final;
++    bool isOriginClean(SecurityOrigin&) const final;
+ 
+     Ref<CSSValue> computedStyleValue(const Style::ComputedStyle&) const final;
+     Ref<DeprecatedCSSOMValue> computedStyleDeprecatedCSSOMValue(CSSValuePool&, const Style::ComputedStyle&, CSSStyleDeclaration&) const final;
+diff --git a/Source/WebCore/style/values/images/kinds/StyleCrossfadeImage.cpp b/Source/WebCore/style/values/images/kinds/StyleCrossfadeImage.cpp
+index 7bca5b82b774f..c4b782dcf1e76 100644
+--- a/Source/WebCore/style/values/images/kinds/StyleCrossfadeImage.cpp
++++ b/Source/WebCore/style/values/images/kinds/StyleCrossfadeImage.cpp
+@@ -142,6 +142,15 @@ bool CrossfadeImage::equalInputImages(const CrossfadeImage& other) const
+     });
+ }
+ 
++bool CrossfadeImage::isOriginClean(SecurityOrigin& origin) const
++{
++    return withInputs([&](const auto& inputs) {
++        return std::ranges::all_of(inputs, [&](const auto& input) {
++            return !input.image || protect(input.image)->isOriginClean(origin);
++        });
++    });
++}
++
+ RefPtr<CrossfadeImage> CrossfadeImage::blend(const CrossfadeImage& from, const BlendingContext& context) const
+ {
+     ASSERT(equalInputImages(from));
+diff --git a/Source/WebCore/style/values/images/kinds/StyleCrossfadeImage.h b/Source/WebCore/style/values/images/kinds/StyleCrossfadeImage.h
+index eafb744030ea8..1cfa0e0df7d9c 100644
+--- a/Source/WebCore/style/values/images/kinds/StyleCrossfadeImage.h
++++ b/Source/WebCore/style/values/images/kinds/StyleCrossfadeImage.h
+@@ -64,6 +64,7 @@ class CrossfadeImage final : public GeneratedImage, private WrappingImageClient<
+     Ref<DeprecatedCSSOMValue> computedStyleDeprecatedCSSOMValue(CSSValuePool&, const Style::ComputedStyle&, CSSStyleDeclaration&) const final;
+     bool isPending() const final;
+     void load(CachedResourceLoader&, const ResourceLoaderOptions&) final;
++    bool isOriginClean(SecurityOrigin&) const final;
+     ImageDrawResult draw(GraphicsContext&, const RenderElement&, const ImageDrawDescriptor&, const FloatRect& destination, const FloatRect& source, bool isForFirstLine) const final;
+     ImageDrawResult drawAsPattern(GraphicsContext&, const RenderElement&, const ImageDrawDescriptor&, const FloatRect& destination, const FloatRect& tile, const AffineTransform&, const FloatPoint& phase, const FloatSize& spacing, bool isForFirstLine) const final;
+     bool currentFrameIsComplete(const RenderElement*) const final;
+diff --git a/Source/WebCore/style/values/images/kinds/StyleFilterImage.cpp b/Source/WebCore/style/values/images/kinds/StyleFilterImage.cpp
+index 5219dd21df338..6b101e2ba257b 100644
+--- a/Source/WebCore/style/values/images/kinds/StyleFilterImage.cpp
++++ b/Source/WebCore/style/values/images/kinds/StyleFilterImage.cpp
+@@ -223,6 +223,11 @@ RefPtr<ImageBuffer> FilterImage::resolvedImage(const RenderElement& renderElemen
+     return filteredImage;
+ }
+ 
++bool FilterImage::isOriginClean(SecurityOrigin& origin) const
++{
++    return !m_image || protect(m_image)->isOriginClean(origin);
++}
++
+ ImageDrawResult FilterImage::draw(GraphicsContext& context, const RenderElement& renderer, const ImageDrawDescriptor& descriptor, const FloatRect& destination, const FloatRect& source, bool isForFirstLine) const
+ {
+     if (isPending())
+diff --git a/Source/WebCore/style/values/images/kinds/StyleFilterImage.h b/Source/WebCore/style/values/images/kinds/StyleFilterImage.h
+index 78902501867c8..bbe80ac8ea312 100644
+--- a/Source/WebCore/style/values/images/kinds/StyleFilterImage.h
++++ b/Source/WebCore/style/values/images/kinds/StyleFilterImage.h
+@@ -64,6 +64,7 @@ class FilterImage final : public GeneratedImage, private WrappingImageClient<Fil
+     Ref<DeprecatedCSSOMValue> computedStyleDeprecatedCSSOMValue(CSSValuePool&, const Style::ComputedStyle&, CSSStyleDeclaration&) const final;
+     bool isPending() const final;
+     void load(CachedResourceLoader&, const ResourceLoaderOptions&) final;
++    bool isOriginClean(SecurityOrigin&) const final;
+     ImageDrawResult draw(GraphicsContext&, const RenderElement&, const ImageDrawDescriptor&, const FloatRect& destination, const FloatRect& source, bool isForFirstLine) const final;
+     ImageDrawResult drawAsPattern(GraphicsContext&, const RenderElement&, const ImageDrawDescriptor&, const FloatRect& destination, const FloatRect& tile, const AffineTransform&, const FloatPoint& phase, const FloatSize& spacing, bool isForFirstLine) const final;
+     ImageDrawResult drawTiled(GraphicsContext&, const RenderElement&, const ImageDrawDescriptor&, const FloatRect& destination, const FloatPoint& phase, const FloatSize& tileSize, const FloatSize& spacing, bool isForFirstLine) const final;
+diff --git a/Source/WebCore/style/values/images/kinds/StyleImage.h b/Source/WebCore/style/values/images/kinds/StyleImage.h
+index 7bb875fe87246..c5d8122d61023 100644
+--- a/Source/WebCore/style/values/images/kinds/StyleImage.h
++++ b/Source/WebCore/style/values/images/kinds/StyleImage.h
+@@ -47,6 +47,7 @@ class CSSStyleDeclaration;
+ class CSSValue;
+ class CSSValuePool;
+ class Document;
++class SecurityOrigin;
+ class ImageBuffer;
+ class ImageSizingContext;
+ class LayoutSize;
+@@ -105,6 +106,7 @@ class Image : public RefCountedAndCanMakeWeakPtr<Image> {
+ 
+     // Platform Image.
+     NODELETE virtual WebCore::CachedImage* cachedImage() const { return nullptr; }
++    virtual bool isOriginClean(SecurityOrigin&) const { return true; }
+     virtual bool currentFrameIsComplete(const RenderElement*) const { return true; }
+     virtual std::optional<IntPoint> hotSpot() const { return std::nullopt; }
+     virtual ColorSpace colorSpace(const ColorSpace& defaultColorSpace = ColorSpace::SRGB()) const { return defaultColorSpace; }
+diff --git a/Source/WebCore/style/values/images/kinds/StyleMultiImage.cpp b/Source/WebCore/style/values/images/kinds/StyleMultiImage.cpp
+index cd327bf2dd3f6..a72b88125949d 100644
+--- a/Source/WebCore/style/values/images/kinds/StyleMultiImage.cpp
++++ b/Source/WebCore/style/values/images/kinds/StyleMultiImage.cpp
+@@ -100,6 +100,11 @@ WebCore::CachedImage* MultiImage::cachedImage() const
+     return m_selectedImage->cachedImage();
+ }
+ 
++bool MultiImage::isOriginClean(SecurityOrigin& origin) const
++{
++    return !m_selectedImage || protect(m_selectedImage)->isOriginClean(origin);
++}
++
+ bool MultiImage::canRender(const RenderElement* renderer) const
+ {
+     return m_selectedImage && protect(m_selectedImage)->canRender(renderer);
+diff --git a/Source/WebCore/style/values/images/kinds/StyleMultiImage.h b/Source/WebCore/style/values/images/kinds/StyleMultiImage.h
+index 4b6beaa97c757..0004bac87e73a 100644
+--- a/Source/WebCore/style/values/images/kinds/StyleMultiImage.h
++++ b/Source/WebCore/style/values/images/kinds/StyleMultiImage.h
+@@ -65,6 +65,7 @@ class MultiImage : public Image, private WrappingImageClient<MultiImage> {
+ 
+     virtual ImageWithResolution selectBestFitImage(const Document&) = 0;
+     NODELETE WebCore::CachedImage* cachedImage() const final;
++    bool isOriginClean(SecurityOrigin&) const final;
+ 
+ private:
+ 

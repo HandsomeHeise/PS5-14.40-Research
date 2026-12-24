@@ -1,0 +1,238 @@
+From 3e20accd2f643e1d360af22da46b40ea0c8fad26 Mon Sep 17 00:00:00 2001
+From: Said Abou-Hallawa <said@apple.com>
+Date: Mon, 7 Dec 2026 09:55:19 -0800
+Subject: [PATCH] [HTML-in-Canvas] Cross origin images should not draw
+ https://bugs.webkit.org/show_bug.cgi?id=334630 rdar://194436853
+
+Reviewed by Cameron McCormack.
+
+The explainer at [1] says that drawElementImage(), and any other method that draws
+element image snapshots, must not reveal security- or privacy-sensitive information.
+Sensitive information is kept out by excluding it when painting and invalidating.
+Cross-origin images count as security-sensitive and must not be painted. Same-
+origin images are still painted.
+
+This change adds a new PaintBehavior named RecordCanvasDrawable. It is set when
+a snapshot is recorded for a canvas drawable element. RenderImage checks for it
+before painting and skips cross-origin images.
+
+[1] https://github.com/WICG/html-in-canvas
+
+* LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/canvas-in-custom-element-images-ignored.tentative-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/embed-image-ignored.tentative.https.sub-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/html-images-ignored.tentative.https.sub-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/picture-images-ignored.tentative.https.sub-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/before-after-images-ignored.tentative.https.sub-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/before-after-images-moved-ignored.tentative.https.sub-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/details-content-after-image-ignored.tentative.https.sub-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/marker-images-ignored.tentative.https.sub-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/subframe-cross-origin-html-images.tentative.https.sub-expected.txt:
+* LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/video-ignored.tentative.https.sub-expected.txt:
+* Source/WebCore/rendering/RenderImage.cpp:
+(WebCore::RenderImage::paintIntoRect):
+* Source/WebCore/rendering/RenderLayer.cpp:
+(WebCore::RenderLayer::paintLayer):
+(WebCore::RenderLayer::paintForegroundForFragments):
+(WebCore::RenderLayer::calculateClipRects const):
+* Source/WebCore/rendering/paint/PaintPhase.h:
+* LayoutTests/TestExpectations:
+
+Canonical link: https://commits.webkit.org/329021@main
+---
+ LayoutTests/TestExpectations                              | 1 +
+ ...n-custom-element-images-ignored.tentative-expected.txt | 2 +-
+ .../embed-image-ignored.tentative.https.sub-expected.txt  | 2 +-
+ .../html-images-ignored.tentative.https.sub-expected.txt  | 2 +-
+ ...icture-images-ignored.tentative.https.sub-expected.txt | 2 +-
+ ...-after-images-ignored.tentative.https.sub-expected.txt | 2 +-
+ ...-images-moved-ignored.tentative.https.sub-expected.txt | 2 +-
+ ...t-after-image-ignored.tentative.https.sub-expected.txt | 2 +-
+ ...marker-images-ignored.tentative.https.sub-expected.txt | 2 +-
+ ...ss-origin-html-images.tentative.https.sub-expected.txt | 2 +-
+ .../video-ignored.tentative.https.sub-expected.txt        | 2 +-
+ Source/WebCore/rendering/RenderImage.cpp                  | 8 +++++++-
+ Source/WebCore/rendering/RenderLayer.cpp                  | 3 +++
+ Source/WebCore/rendering/paint/PaintPhase.h               | 1 +
+ 14 files changed, 22 insertions(+), 11 deletions(-)
+
+diff --git a/LayoutTests/TestExpectations b/LayoutTests/TestExpectations
+index d67ecb743ec8d..87041cbcbe6fe 100644
+--- a/LayoutTests/TestExpectations
++++ b/LayoutTests/TestExpectations
+@@ -8557,6 +8557,7 @@ webkit.org/b/329535 imported/w3c/web-platform-tests/html/canvas/element/manual/d
+ webkit.org/b/329535 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/onpaint-remove-non-drawable-element.tentative.html [ Skip ]
+ webkit.org/b/329535 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/iframes-ignored.tentative.https.sub.html [ Skip ]
+ webkit.org/b/329535 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/nested-tainted-html-in-canvas-ignored.tentative.https.sub.html [ Skip ]
++webkit.org/b/329535 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/before-after-images-moved-ignored.tentative.https.sub.html [ Skip ]
+ webkit.org/b/329535 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/before-background-image-iframe-modified-ignored.tentative.https.sub.html [ Skip ]
+ webkit.org/b/329535 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/details-content-after-image-ignored.tentative.https.sub.html [ Skip ]
+ webkit.org/b/329535 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/selection-colors-default.tentative.html [ Skip ]
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/canvas-in-custom-element-images-ignored.tentative-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/canvas-in-custom-element-images-ignored.tentative-expected.txt
+index 10cb6b5f7d340..d36e7e573a9ef 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/canvas-in-custom-element-images-ignored.tentative-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/canvas-in-custom-element-images-ignored.tentative-expected.txt
+@@ -1,3 +1,3 @@
+ 
+-FAIL Canvas in a custom element image privacy test assert_array_equals: Cross origin should not draw expected property 0 to be 0 but got 255 (expected array [0, 0, 255, 255] got object "255,0,0,255")
++PASS Canvas in a custom element image privacy test
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/embed-image-ignored.tentative.https.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/embed-image-ignored.tentative.https.sub-expected.txt
+index dba0e339cd6d3..bb09569be2cd2 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/embed-image-ignored.tentative.https.sub-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/embed-image-ignored.tentative.https.sub-expected.txt
+@@ -1,4 +1,4 @@
+ 
+ 
+-FAIL drawElementImage does not draw cross-origin embed element content assert_array_equals: Cross origin should not draw expected property 0 to be 0 but got 255 (expected array [0, 128, 0, 255] got object "255,0,0,255")
++PASS drawElementImage does not draw cross-origin embed element content
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/html-images-ignored.tentative.https.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/html-images-ignored.tentative.https.sub-expected.txt
+index 728eab48b916f..5344b2f838263 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/html-images-ignored.tentative.https.sub-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/html-images-ignored.tentative.https.sub-expected.txt
+@@ -1,4 +1,4 @@
+ 
+ 
+-FAIL drawElementImage does not draw cross-origin HTML images assert_array_equals: Cross origin should not draw expected property 0 to be 0 but got 255 (expected array [0, 128, 0, 255] got object "255,0,0,255")
++PASS drawElementImage does not draw cross-origin HTML images
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/picture-images-ignored.tentative.https.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/picture-images-ignored.tentative.https.sub-expected.txt
+index e1be98a5b6a21..6b1b00dfbd6aa 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/picture-images-ignored.tentative.https.sub-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/picture-images-ignored.tentative.https.sub-expected.txt
+@@ -1,4 +1,4 @@
+ 
+ 
+-FAIL drawElementImage does not draw cross-origin picture element images assert_array_equals: Cross origin should not draw expected property 0 to be 0 but got 255 (expected array [0, 128, 0, 255] got object "255,0,0,255")
++PASS drawElementImage does not draw cross-origin picture element images
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/before-after-images-ignored.tentative.https.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/before-after-images-ignored.tentative.https.sub-expected.txt
+index 4e6b94f535e8e..5f5ebe3745c3b 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/before-after-images-ignored.tentative.https.sub-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/before-after-images-ignored.tentative.https.sub-expected.txt
+@@ -1,5 +1,5 @@
+ Before/After
+ 
+ 
+-FAIL drawElementImage does not draw cross-origin images for before/after assert_array_equals: Cross origin ::before should not draw expected property 0 to be 0 but got 255 (expected array [0, 128, 0, 255] got object "255,0,0,255")
++PASS drawElementImage does not draw cross-origin images for before/after
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/before-after-images-moved-ignored.tentative.https.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/before-after-images-moved-ignored.tentative.https.sub-expected.txt
+index 4e6b94f535e8e..5f5ebe3745c3b 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/before-after-images-moved-ignored.tentative.https.sub-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/before-after-images-moved-ignored.tentative.https.sub-expected.txt
+@@ -1,5 +1,5 @@
+ Before/After
+ 
+ 
+-FAIL drawElementImage does not draw cross-origin images for before/after assert_array_equals: Cross origin ::before should not draw expected property 0 to be 0 but got 255 (expected array [0, 128, 0, 255] got object "255,0,0,255")
++PASS drawElementImage does not draw cross-origin images for before/after
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/details-content-after-image-ignored.tentative.https.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/details-content-after-image-ignored.tentative.https.sub-expected.txt
+index 6ff1c081b26fc..c11540600d907 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/details-content-after-image-ignored.tentative.https.sub-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/details-content-after-image-ignored.tentative.https.sub-expected.txt
+@@ -2,5 +2,5 @@ Details
+ A
+ 
+ 
+-FAIL drawElementImage does not paint corss-origin ::after image in ::details-content assert_false: The canvas should not paint a cross origin image. expected false got true
++PASS drawElementImage does not paint corss-origin ::after image in ::details-content
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/marker-images-ignored.tentative.https.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/marker-images-ignored.tentative.https.sub-expected.txt
+index 70235ecf8694d..734946ecc61cf 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/marker-images-ignored.tentative.https.sub-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/marker-images-ignored.tentative.https.sub-expected.txt
+@@ -1,5 +1,5 @@
+ One
+ Two
+ 
+-FAIL drawElementImage does not draw cross-origin images for ::marker assert_false: Cross origin ::marker should not draw expected false got true
++PASS drawElementImage does not draw cross-origin images for ::marker
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/subframe-cross-origin-html-images.tentative.https.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/subframe-cross-origin-html-images.tentative.https.sub-expected.txt
+index eed308b426bdf..cf9be60de80f6 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/subframe-cross-origin-html-images.tentative.https.sub-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/subframe-cross-origin-html-images.tentative.https.sub-expected.txt
+@@ -1,4 +1,4 @@
+ 
+ 
+-FAIL subframe that draws HTML images assert_array_equals: Cross origin should not draw expected property 0 to be 0 but got 255 (expected array [0, 128, 0, 255] got object "255,0,0,255")
++PASS subframe that draws HTML images
+ 
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/video-ignored.tentative.https.sub-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/video-ignored.tentative.https.sub-expected.txt
+index 12b4d41ab090b..732403ae1b443 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/video-ignored.tentative.https.sub-expected.txt
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/video-ignored.tentative.https.sub-expected.txt
+@@ -1,4 +1,4 @@
+ 
+ 
+-FAIL drawElementImage does not draw cross-origin images assert_array_equals: Cross origin should not draw expected property 0 to be 0 but got 255 (expected array [0, 128, 0, 255] got object "255,0,0,255")
++PASS drawElementImage does not draw cross-origin images
+ 
+diff --git a/Source/WebCore/rendering/RenderImage.cpp b/Source/WebCore/rendering/RenderImage.cpp
+index 21ab6f3a75442..cc9b9d83f3a61 100644
+--- a/Source/WebCore/rendering/RenderImage.cpp
++++ b/Source/WebCore/rendering/RenderImage.cpp
+@@ -990,6 +990,12 @@ ImageDrawResult RenderImage::paintIntoRect(PaintInfo& paintInfo, const FloatRect
+     if (!styleImage || !styleImage->canDrawAtSize(*this, rect.size()))
+         return ImageDrawResult::DidNothing;
+ 
++    RefPtr cachedImage = this->cachedImage();
++    Ref documentOrigin = protect(document())->securityOrigin();
++
++    if (paintInfo.paintBehavior.contains(PaintBehavior::RecordCanvasDrawable) && !cachedImage->isOriginClean(documentOrigin.ptr()))
++        return ImageDrawResult::DidNothing;
++
+ #if ENABLE(ADAPTIVE_DARK_MODE)
+     auto invertContent = [&] {
+         if (styleImage->drawsSVGImage())
+@@ -1024,7 +1030,7 @@ ImageDrawResult RenderImage::paintIntoRect(PaintInfo& paintInfo, const FloatRect
+ 
+     auto drawResult = ImageDrawResult::DidNothing;
+ #if ENABLE(MULTI_REPRESENTATION_HEIC)
+-    if (RefPtr cachedImage = this->cachedImage(); cachedImage && isMultiRepresentationHEIC())
++    if (cachedImage && isMultiRepresentationHEIC())
+         drawResult = protect(cachedImage->image())->adapter().drawMultiRepresentationHEIC(paintInfo.context(), style().fontCascade().primaryFont(), rect, descriptor);
+ #endif
+ 
+diff --git a/Source/WebCore/rendering/RenderLayer.cpp b/Source/WebCore/rendering/RenderLayer.cpp
+index 67a3689d2c7b0..986081609ab64 100644
+--- a/Source/WebCore/rendering/RenderLayer.cpp
++++ b/Source/WebCore/rendering/RenderLayer.cpp
+@@ -3631,6 +3631,7 @@ void RenderLayer::paintLayer(GraphicsContext& context, const LayerPaintingInfo&
+         auto localPaintingInfo = paintingInfo;
+         // FIXME: Using an infinite dirty rect works around the DisplayList partial-repaint problem for now.
+         localPaintingInfo.paintDirtyRect = LayoutRect::infiniteRect();
++        localPaintingInfo.paintBehavior.add(PaintBehavior::RecordCanvasDrawable);
+         paintLayerWithEffects(*recorder, localPaintingInfo, paintFlags);
+         return;
+     }
+@@ -4620,6 +4621,7 @@ void RenderLayer::paintForegroundForFragments(const LayerFragments& layerFragmen
+         PaintBehavior::FixedAndStickyLayersOnly,
+         PaintBehavior::DontShowVisitedLinks,
+         PaintBehavior::DrawsHDRContent,
++        PaintBehavior::RecordCanvasDrawable,
+     };
+     localPaintBehavior.add(localPaintingInfo.paintBehavior & flagsToCopy);
+ 
+@@ -7269,6 +7271,7 @@ TextStream& operator<<(TextStream& ts, PaintBehavior behavior)
+     case PaintBehavior::DraggableSnapshot: ts << "DraggableSnapshot"_s; break;
+     case PaintBehavior::IncludeDocumentMarkers: ts << "IncludeDocumentMarkers"_s; break;
+     case PaintBehavior::FastAndLowQualityFilters: ts << "FastAndLowQualityFilters"_s; break;
++    case PaintBehavior::RecordCanvasDrawable: ts << "RecordCanvasDrawable"_s; break;
+     }
+ 
+     return ts;
+diff --git a/Source/WebCore/rendering/paint/PaintPhase.h b/Source/WebCore/rendering/paint/PaintPhase.h
+index ada44ef443b32..79728ca12ffe5 100644
+--- a/Source/WebCore/rendering/paint/PaintPhase.h
++++ b/Source/WebCore/rendering/paint/PaintPhase.h
+@@ -86,6 +86,7 @@ enum class PaintBehavior : uint32_t {
+     DraggableSnapshot                           = 1 << 23,
+     IncludeDocumentMarkers                      = 1 << 24,
+     FastAndLowQualityFilters                    = 1 << 25,
++    RecordCanvasDrawable                        = 1 << 26,
+ };
+ 
+ } // namespace WebCore

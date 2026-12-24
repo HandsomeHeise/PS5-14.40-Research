@@ -1,0 +1,1111 @@
+From b92123deec077e0781c57c25bb6efcae89cd72d8 Mon Sep 17 00:00:00 2001
+From: Darryl Parkinson <d_parkinson@apple.com>
+Date: Sun, 15 Nov 2026 01:23:30 -0800
+Subject: [PATCH] Add a flag to use Enhanced Security for the Site Isolation
+ shared process https://bugs.webkit.org/show_bug.cgi?id=331280
+ rdar://192578600
+
+Reviewed by Ryosuke Niwa and Anne van Kesteren.
+
+Add the internal SiteIsolationSharedProcessEnhancedSecurityEnabled preference, off by default. When it is
+on, a new Site Isolation shared process, which hosts cross site frames such as ads, gets Enhanced Security.
+The page itself is unchanged.
+
+The shared process can then differ from its page in Enhanced Security, so with the flag on:
+
+- Empty site navigations (about:blank, about:srcdoc, data:, opaque origin blob:) no longer take the state of
+whatever process shares their process map key. A subframe keeps at least its process's state, and except for
+about:blank and about:srcdoc, the initiating process's state. Without this, an ad frame that navigates to
+about:blank or data: is moved out of the shared process.
+- History items created by subframes record the main frame process's state, so going back to such an item
+does not automatically turn on Enhanced Security for the page.
+- The processes of a browsing context group must match its Enhanced Security, except for Enhanced Security
+processes created for subframes rather than for a main frame, such as the shared process, which can also host
+the main frame of a popup in the group. A popup opened from such a process keeps its opener's browsing
+context group.
+
+Test: Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurityPolicies.mm
+
+* Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml:
+* Source/WebKit/UIProcess/BrowsingContextGroup.cpp:
+(WebKit::BrowsingContextGroup::sharedProcessForSite):
+(WebKit::BrowsingContextGroup::canUseProcessForEnhancedSecurity const):
+(WebKit::BrowsingContextGroup::ensureProcessForSite):
+* Source/WebKit/UIProcess/BrowsingContextGroup.h:
+* Source/WebKit/UIProcess/WebBackForwardList.cpp:
+(WebKit::WebBackForwardList::backForwardAddItemShared):
+* Source/WebKit/UIProcess/WebBackForwardList.swift:
+* Source/WebKit/UIProcess/WebBackForwardListSwiftUtilities.h:
+(frameProcessEnhancedSecurity):
+* Source/WebKit/UIProcess/WebPageProxy.cpp:
+(WebKit::getOrCreateBrowsingContextGroup):
+(WebKit::WebPageProxy::receivedNavigationActionPolicyDecision):
+* Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurityPolicies.mm:
+(enhancedSecurityTestConfiguration):
+(sharedProcessTestWebView):
+(processVariantForFrame):
+(checkCrossSiteFramesInSharedProcess):
+(TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityForCrossSiteFrames)):
+(TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityFlagOff)):
+(TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityRespectsForceDisabled)):
+(TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityNotUsedForLockdownPage)):
+(TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityWhenPageOptsOutOfEnhancedSecurity)):
+(loadPageWithAdFrameInSharedProcess):
+(loadPageWithAdFrameInEnhancedSecuritySharedProcess):
+(TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityFrameNavigatesItselfToAboutBlank)):
+(TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityMainFrameNavigatesFrameToAboutBlank)):
+(TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityMainFrameSetsFrameSrcdoc)):
+(TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityFrameNavigatesItselfToDataURL)):
+(TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityMainFrameNavigatesFrameToDataURL)):
+(TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityFrameNavigatesStandardDescendantToDataURL)):
+(TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityFrameNavigatesItselfCrossSite)):
+(TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityFrameCreatesAboutBlankFrame)):
+(TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityAboutBlankFrameAfterFrameNavigatesToOtherAboutURL)):
+(isMainFrameEnhancedSecurityEnabled):
+(checkMainFrameInStandardProcess):
+(TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityBackToPageAfterFrameNavigationDoesNotEnableEnhancedSecurity)):
+(TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityMainFrameNavigatesToSharedProcessSite)):
+(TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityMainFrameLoadsSharedProcessSite)):
+(TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityPopupToSharedProcessSiteStaysInSharedProcess)):
+(TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityPopupFromFrameKeepsOpener)):
+(TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityCrossSitePopupFromFrameKeepsOpener)):
+(TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityNoOpenerPopupToSharedProcessSite)):
+(optOutOfEnhancedSecurityForAllNavigations):
+(TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityPageOptsOutFrameNavigatesItselfToDataURL)):
+(TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityPageOptsOutFrameNavigatesItselfToAboutBlank)):
+(TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityFrameNavigatesStandardFrameToAboutBlank)):
+(TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityFrameNavigatesItselfToOpaqueBlob)):
+(TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityFrameNavigatesItselfToSameOriginBlob)):
+(TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityMainFrameNavigatesToAboutBlank)):
+(TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityMainFrameNavigatesToAboutBlankAfterFrameNavigatesToOtherAboutURL)):
+(TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityFlagOffFrameNavigatesItselfToDataURL)):
+(TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityFlagOffFrameNavigatesItselfToAboutBlank)):
+
+Canonical link: https://commits.webkit.org/326817@main
+---
+ .../Preferences/UnifiedWebPreferences.yaml    |  10 +
+ .../WebKit/UIProcess/BrowsingContextGroup.cpp |  18 +-
+ .../WebKit/UIProcess/BrowsingContextGroup.h   |   1 +
+ .../WebKit/UIProcess/WebBackForwardList.cpp   |  10 +-
+ .../WebKit/UIProcess/WebBackForwardList.swift |   8 +-
+ .../WebBackForwardListSwiftUtilities.h        |   6 +
+ Source/WebKit/UIProcess/WebPageProxy.cpp      |  16 +-
+ .../WKWebView/EnhancedSecurityPolicies.mm     | 799 +++++++++++++++++-
+ 8 files changed, 857 insertions(+), 11 deletions(-)
+
+diff --git a/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml b/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml
+index b23c8aedbb3dd..4a8664743918e 100644
+--- a/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml
++++ b/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml
+@@ -6080,6 +6080,16 @@ SiteIsolationSharedProcessEnabled:
+   defaultValue: true
+   sharedPreferenceForWebProcess: true
+ 
++SiteIsolationSharedProcessEnhancedSecurityEnabled:
++  type: bool
++  status: internal
++  defaultsOverridable: true
++  category: security
++  humanReadableName: "Site Isolation: Enhanced Security for shared process"
++  humanReadableDescription: "Use Enhanced Security for the Site Isolation shared Web process"
++  excludeFrom: [ WebKitLegacy, WebCore ]
++  defaultValue: false
++
+ SlowFrameIndicatorVisible:
+   type: bool
+   status: internal
+diff --git a/Source/WebKit/UIProcess/BrowsingContextGroup.cpp b/Source/WebKit/UIProcess/BrowsingContextGroup.cpp
+index 732fa1789296f..32aae92b6a2e5 100644
+--- a/Source/WebKit/UIProcess/BrowsingContextGroup.cpp
++++ b/Source/WebKit/UIProcess/BrowsingContextGroup.cpp
+@@ -122,6 +122,10 @@ void BrowsingContextGroup::sharedProcessForSite(WebsiteDataStore& websiteDataSto
+         return completionHandler(existingSharedProcess.get());
+     }
+ 
++    if (!isEnhancedSecurityEnabledForState(enhancedSecurity) && lockdownMode == WebProcessProxy::LockdownMode::Disabled
++        && preferences.siteIsolationSharedProcessEnhancedSecurityEnabled() && !preferences.enhancedSecurityForceDisabled())
++        enhancedSecurity = EnhancedSecurity::EnabledPolicy;
++
+     Ref process = protect(pageConfiguration.processPool())->processForSite(websiteDataStore, WebProcessProxy::IsolatedProcessType::Shared, site, mainFrameSite, lockdownMode, enhancedSecurity, pageConfiguration, processCrossOriginIsolationForBrowsingContextGroup(m_crossOriginMode));
+     ASSERT(!process->isInProcessCache());
+     Ref frameProcess = FrameProcess::create(process, *this, std::nullopt, mainFrameSite, preferences, LoadedWebArchive::No, BrowsingContextGroupUpdate::AddProcessAndInjectBrowsingContext);
+@@ -129,7 +133,7 @@ void BrowsingContextGroup::sharedProcessForSite(WebsiteDataStore& websiteDataSto
+     ASSERT(frameProcess->process().isSharedProcess());
+     frameProcess->process().addSharedProcessDomain(site.domain());
+     m_sharedProcess = frameProcess.ptr();
+-    BROWSINGCONTEXTGROUP_RELEASE_LOG("sharedProcessForSite: created shared process %d for site %" SENSITIVE_LOG_STRING, process->processID(), site.loggingString().utf8());
++    BROWSINGCONTEXTGROUP_RELEASE_LOG("sharedProcessForSite: created shared process %d (enhancedSecurity=%d) for site %" SENSITIVE_LOG_STRING, process->processID(), isEnhancedSecurityEnabledForState(process->enhancedSecurity()), site.loggingString().utf8());
+     completionHandler(frameProcess.ptr());
+ }
+ 
+@@ -140,11 +144,21 @@ bool BrowsingContextGroup::canUseProcessForCrossOriginIsolation(const WebProcess
+     return process.crossOriginIsolation() != ProcessCrossOriginIsolation::BrowsingContextGroup;
+ }
+ 
++bool BrowsingContextGroup::canUseProcessForEnhancedSecurity(const WebProcessProxy& process, const WebPreferences& preferences) const
++{
++    if (enhancedSecurityStatesAreConsistent(process.enhancedSecurity(), m_enhancedSecurity))
++        return true;
++
++    // A process created for subframes, such as the shared process, can have Enhanced Security when the group does not.
++    return preferences.siteIsolationSharedProcessEnhancedSecurityEnabled() && isEnhancedSecurityEnabledForState(process.enhancedSecurity())
++        && (process.isolatedProcessType() == WebProcessProxy::IsolatedProcessType::SubFrame || process.isolatedProcessType() == WebProcessProxy::IsolatedProcessType::Shared);
++}
++
+ Ref<FrameProcess> BrowsingContextGroup::ensureProcessForSite(const Site& site, const Site& mainFrameSite, WebProcessProxy& process, const WebPreferences& preferences, LoadedWebArchive loadedWebArchive, BrowsingContextGroupUpdate browsingContextGroupUpdate)
+ {
+     ASSERT(process.isDummyProcessProxy() || canUseProcessForCrossOriginIsolation(process));
+     ASSERT(process.isDummyProcessProxy() || process.websiteDataStore() == m_websiteDataStore.get());
+-    ASSERT(process.isDummyProcessProxy() || enhancedSecurityStatesAreConsistent(process.enhancedSecurity(), m_enhancedSecurity));
++    ASSERT(process.isDummyProcessProxy() || canUseProcessForEnhancedSecurity(process, preferences));
+ 
+     if (preferences.siteIsolationEnabled()) {
+         RefPtr sharedProcess = liveSharedProcess();
+diff --git a/Source/WebKit/UIProcess/BrowsingContextGroup.h b/Source/WebKit/UIProcess/BrowsingContextGroup.h
+index 22e4da23e6c45..1be895c83bc5d 100644
+--- a/Source/WebKit/UIProcess/BrowsingContextGroup.h
++++ b/Source/WebKit/UIProcess/BrowsingContextGroup.h
+@@ -77,6 +77,7 @@ class BrowsingContextGroup : public RefCountedAndCanMakeWeakPtr<BrowsingContextG
+     WebsiteDataStore* websiteDataStore() const { return m_websiteDataStore.get(); }
+     EnhancedSecurity enhancedSecurity() const { return m_enhancedSecurity; }
+     NODELETE bool canUseProcessForCrossOriginIsolation(const WebProcessProxy&) const;
++    NODELETE bool canUseProcessForEnhancedSecurity(const WebProcessProxy&, const WebPreferences&) const;
+ 
+     void sharedProcessForSite(WebsiteDataStore&, API::WebsitePolicies*, const WebPreferences&, const WebCore::Site&, const WebCore::Site& mainFrameSite, WebProcessProxy::LockdownMode, EnhancedSecurity, API::PageConfiguration&, IsMainFrame, CompletionHandler<void(FrameProcess*)>&&);
+     Ref<FrameProcess> ensureProcessForSite(const WebCore::Site&, const WebCore::Site& mainFrameSite, WebProcessProxy&, const WebPreferences&, LoadedWebArchive = LoadedWebArchive::No, BrowsingContextGroupUpdate = BrowsingContextGroupUpdate::AddProcessAndInjectBrowsingContext);
+diff --git a/Source/WebKit/UIProcess/WebBackForwardList.cpp b/Source/WebKit/UIProcess/WebBackForwardList.cpp
+index 70e6e687f4784..31831ed8fc977 100644
+--- a/Source/WebKit/UIProcess/WebBackForwardList.cpp
++++ b/Source/WebKit/UIProcess/WebBackForwardList.cpp
+@@ -818,7 +818,8 @@ void WebBackForwardList::backForwardAddItemShared(IPC::Connection& connection, R
+     if (!messageCheckItemURLs(navigatedFrameState, process))
+         return;
+ 
+-    if (RefPtr targetFrame = WebFrameProxy::webFrame(navigatedFrameState->frameID)) {
++    RefPtr targetFrame = WebFrameProxy::webFrame(navigatedFrameState->frameID);
++    if (targetFrame) {
+         MESSAGE_CHECK(process, targetFrame->page() == m_page.get());
+         if (targetFrame->isPendingInitialHistoryItem()) {
+             targetFrame->setIsPendingInitialHistoryItem(false);
+@@ -838,7 +839,12 @@ void WebBackForwardList::backForwardAddItemShared(IPC::Connection& connection, R
+         auto navigatedFrameID = navigatedFrameState->frameID;
+         Ref item = WebBackForwardListItem::create(completeFrameStateForNavigation(WTF::move(navigatedFrameState)), webPageProxy->identifier(), navigatedFrameID, &browsingContextGroup);
+         item->setResourceDirectoryURL(webPageProxy->currentResourceDirectoryURL());
+-        item->setEnhancedSecurity(process->enhancedSecurity());
++        auto enhancedSecurity = process->enhancedSecurity();
++        if (!targetFrame->isMainFrame() && webPageProxy->preferences().siteIsolationSharedProcessEnhancedSecurityEnabled()) {
++            if (RefPtr mainFrame = webPageProxy->mainFrame())
++                enhancedSecurity = mainFrame->process().enhancedSecurity();
++        }
++        item->setEnhancedSecurity(enhancedSecurity);
+         if (loadedWebArchive == LoadedWebArchive::Yes)
+             item->setDataStoreForWebArchive(protect(process->websiteDataStore()));
+         addItem(WTF::move(item));
+diff --git a/Source/WebKit/UIProcess/WebBackForwardList.swift b/Source/WebKit/UIProcess/WebBackForwardList.swift
+index 3885372974703..f7a8437574d1d 100644
+--- a/Source/WebKit/UIProcess/WebBackForwardList.swift
++++ b/Source/WebKit/UIProcess/WebBackForwardList.swift
+@@ -1191,7 +1191,13 @@ final class WebBackForwardList {
+             )
+             .ptr()
+         item.setResourceDirectoryURL(consuming: webPageProxy.currentResourceDirectoryURL())
+-        item.setEnhancedSecurity(process.ptr().enhancedSecurity())
++        var enhancedSecurity = process.ptr().enhancedSecurity()
++        if !targetFrame.isMainFrame() && webPageProxy.preferences().siteIsolationSharedProcessEnhancedSecurityEnabled(),
++            let mainFrame = webPageProxy.mainFrame()
++        {
++            enhancedSecurity = frameProcessEnhancedSecurity(mainFrame)
++        }
++        item.setEnhancedSecurity(enhancedSecurity)
+         if loadedWebArchive == WebKit.LoadedWebArchive.Yes {
+             item.setDataStoreForWebArchive(process.ptr().websiteDataStore())
+         }
+diff --git a/Source/WebKit/UIProcess/WebBackForwardListSwiftUtilities.h b/Source/WebKit/UIProcess/WebBackForwardListSwiftUtilities.h
+index 46f3479066cbc..43fea88925a91 100644
+--- a/Source/WebKit/UIProcess/WebBackForwardListSwiftUtilities.h
++++ b/Source/WebKit/UIProcess/WebBackForwardListSwiftUtilities.h
+@@ -76,6 +76,12 @@ inline WebKit::FrameState* getFrameState(WebKit::WebBackForwardListFrameItem& it
+     return &item.frameState();
+ }
+ 
++// Swift cannot call WebFrameProxy::process() because it returns a reference to a foreign reference type (rdar://168057355).
++inline WebKit::EnhancedSecurity frameProcessEnhancedSecurity(const WebKit::WebFrameProxy& frame)
++{
++    return frame.process().enhancedSecurity();
++}
++
+ void setFrameStateBackForwardItemIdentifier(WebKit::FrameState&, const WebCore::BackForwardItemIdentifier&);
+ 
+ // Workarounds for rdar://171011011
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
+index c40d3f0702162..eb7022f16850b 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.cpp
++++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
+@@ -955,7 +955,7 @@ WebPageProxy* WebPageProxy::fromIdentifier(std::optional<WebPageProxyIdentifier>
+ static Ref<BrowsingContextGroup> getOrCreateBrowsingContextGroup(const API::PageConfiguration& configuration, const WebProcessProxy& process)
+ {
+     Ref websiteDataStore = configuration.websiteDataStore();
+-    if (RefPtr preferredBrowsingContextGroup = configuration.preferredBrowsingContextGroup(); preferredBrowsingContextGroup && preferredBrowsingContextGroup->websiteDataStore() == websiteDataStore.ptr() && enhancedSecurityStatesAreConsistent(preferredBrowsingContextGroup->enhancedSecurity(), process.enhancedSecurity()))
++    if (RefPtr preferredBrowsingContextGroup = configuration.preferredBrowsingContextGroup(); preferredBrowsingContextGroup && preferredBrowsingContextGroup->websiteDataStore() == websiteDataStore.ptr() && preferredBrowsingContextGroup->canUseProcessForEnhancedSecurity(process, protect(configuration.preferences())))
+         return *preferredBrowsingContextGroup;
+ 
+     return BrowsingContextGroup::create(CrossOriginMode::Shared, websiteDataStore, process.enhancedSecurity());
+@@ -6773,8 +6773,17 @@ void WebPageProxy::receivedNavigationActionPolicyDecision(WebProcessProxy& proce
+ 
+     Ref browsingContextGroup = browsingContextGroupForNavigation(frame, navigation, websiteDataStore, enhancedSecurity, enhancedSecurityExplicitlySet ? IsEnhancedSecurityExplicitlySet::Yes : IsEnhancedSecurityExplicitlySet::No, processSwapRequestedByClient);
+ 
+-    if (!enhancedSecurityExplicitlySet) {
+-        if (RefPtr process = browsingContextGroup->processForSite(Site { navigation.currentRequest().url() }))
++    Site site { navigation.currentRequest().url() };
++    if (!frame.isMainFrame() && site.isEmpty() && preferences->siteIsolationSharedProcessEnhancedSecurityEnabled() && !preferences->enhancedSecurityForceDisabled()) {
++        // Empty sites share a process map key, so that entry can belong to an unrelated frame.
++        if (!isEnhancedSecurityEnabledForState(enhancedSecurity)) {
++            enhancedSecurity = frame.process().enhancedSecurity();
++            auto& url = navigation.currentRequest().url();
++            if (!isEnhancedSecurityEnabledForState(enhancedSecurity) && !url.isAboutBlank() && !url.isAboutSrcDoc())
++                enhancedSecurity = processInitiatingNavigation.enhancedSecurity();
++        }
++    } else if (!enhancedSecurityExplicitlySet) {
++        if (RefPtr process = site.isEmpty() && preferences->siteIsolationSharedProcessEnhancedSecurityEnabled() ? nullptr : browsingContextGroup->processForSite(site))
+             enhancedSecurity = process->process().enhancedSecurity();
+         else if (frame.isMainFrame() && !enhancedSecurityStatesAreConsistent(enhancedSecurity, browsingContextGroup->enhancedSecurity()))
+             enhancedSecurity = browsingContextGroup->enhancedSecurity();
+@@ -6783,7 +6792,6 @@ void WebPageProxy::receivedNavigationActionPolicyDecision(WebProcessProxy& proce
+     if (shouldUseEnhancedSecurityHeuristics(preferences) && enhancedSecurity != EnhancedSecurity::EnabledPolicy)
+         protect(this->websiteDataStore())->trackEnhancedSecurityForDomain(RegistrableDomain { navigation.currentRequest().url() }, enhancedSecurity);
+ 
+-    Site site { navigation.currentRequest().url() };
+     // A subframe belongs to the committed main frame document, not to a pending main frame load. The decision for a
+     // removed subframe can arrive after the web process exited, when there is no main frame.
+     Site mainFrameSite = frame.isMainFrame() ? site : Site { m_mainFrame ? m_mainFrame->url() : pageLoadState().url() };
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurityPolicies.mm b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurityPolicies.mm
+index b8dc7d55372c9..67d6a4ce6af9b 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurityPolicies.mm
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/EnhancedSecurityPolicies.mm
+@@ -25,6 +25,7 @@
+ 
+ #import "config.h"
+ 
++#import "FrameTreeChecks.h"
+ #import "Helpers/cocoa/HTTPServer.h"
+ #import "Helpers/PlatformUtilities.h"
+ #import "Helpers/Test.h"
+@@ -181,7 +182,7 @@ static void testAlertWithEnhancedSecurity(RetainPtr<TestUIDelegate> uiDelegate,
+     }
+ }
+ 
+-enum class UseSharedProcess : bool { No, Yes };
++enum class UseSharedProcess : uint8_t { No, Yes, YesWithEnhancedSecurity };
+ 
+ static RetainPtr<TestWKWebView> enhancedSecurityTestConfiguration(
+     const TestWebKitAPI::HTTPServer* plaintextServer,
+@@ -203,7 +204,9 @@ static void testAlertWithEnhancedSecurity(RetainPtr<TestUIDelegate> uiDelegate,
+         // Stated explicitly because these tests depend on whether a cross-site subframe gets a
+         // process of its own.
+         if ([feature.key isEqualToString:@"SiteIsolationSharedProcessEnabled"])
+-            [preferences _setEnabled:useSharedProcess == UseSharedProcess::Yes forFeature:feature];
++            [preferences _setEnabled:useSharedProcess != UseSharedProcess::No forFeature:feature];
++        if ([feature.key isEqualToString:@"SiteIsolationSharedProcessEnhancedSecurityEnabled"])
++            [preferences _setEnabled:useSharedProcess == UseSharedProcess::YesWithEnhancedSecurity forFeature:feature];
+     }
+ 
+     auto storeConfiguration = useNonPersistentStore
+@@ -625,6 +628,798 @@ HTTPServer plaintextServer({
+     EXPECT_EQ(plaintextServer.totalRequests(), 3u);
+ }
+ 
++// MARK: - Site Isolation Shared Process Tests
++
++static std::pair<RetainPtr<TestWKWebView>, RetainPtr<TestNavigationDelegate>> sharedProcessTestWebView(const HTTPServer& secureServer, UseSharedProcess useSharedProcess = UseSharedProcess::YesWithEnhancedSecurity)
++{
++    RetainPtr webView = enhancedSecurityTestConfiguration(nullptr, &secureServer, true, true, useSharedProcess);
++    RetainPtr navigationDelegate = adoptNS([TestNavigationDelegate new]);
++    [navigationDelegate allowAnyTLSCertificate];
++    [webView setNavigationDelegate:navigationDelegate.get()];
++    return { WTF::move(webView), WTF::move(navigationDelegate) };
++}
++
++static NSString *processVariantForFrame(WKWebView *webView, WKFrameInfo *frame)
++{
++    return [webView _webContentProcessVariantForFrame:frame._handle];
++}
++
++static void checkCrossSiteFramesInSharedProcess(TestWKWebView *webView, const char* expectedVariant)
++{
++    RetainPtr mainFrame = [webView mainFrame];
++    RetainPtr<NSArray<_WKFrameTreeNode *>> childFrames = mainFrame.get().childFrames;
++    ASSERT_EQ([childFrames count], 3u);
++
++    pid_t mainFramePID = mainFrame.get().info._processIdentifier;
++    pid_t sharedProcessPID = [childFrames objectAtIndex:1].info._processIdentifier;
++    EXPECT_NE(mainFramePID, 0);
++    EXPECT_NE(sharedProcessPID, 0);
++    EXPECT_NE(sharedProcessPID, mainFramePID);
++    EXPECT_EQ([childFrames objectAtIndex:0].info._processIdentifier, mainFramePID);
++    EXPECT_EQ([childFrames objectAtIndex:2].info._processIdentifier, sharedProcessPID);
++
++    EXPECT_WK_STREQ(processVariantForFrame(webView, mainFrame.get().info), "standard");
++    EXPECT_WK_STREQ(processVariantForFrame(webView, [childFrames objectAtIndex:0].info), "standard");
++    EXPECT_WK_STREQ(processVariantForFrame(webView, [childFrames objectAtIndex:1].info), expectedVariant);
++    EXPECT_WK_STREQ(processVariantForFrame(webView, [childFrames objectAtIndex:2].info), expectedVariant);
++}
++
++static constexpr auto mainPageWithSameSiteAndCrossSiteFrames = "<iframe src='https://example.com/same'></iframe><iframe src='https://webkit.org/ad'></iframe><iframe src='https://apple.com/ad2'></iframe>"_s;
++static constexpr auto mainPageWithAdFrame = "<iframe id='ad' src='https://webkit.org/ad'></iframe>"_s;
++static NSString * const addFriendlyFrameScript = @"document.body.insertAdjacentHTML('beforeend', \"<iframe id='friendly' src='about:blank'></iframe>\"); true";
++static NSString * const writeAndReadFriendlyFrameScript = @"document.getElementById('friendly').contentDocument.body.textContent = 'friendly'; document.getElementById('friendly').contentDocument.body.textContent";
++
++TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityForCrossSiteFrames)
++{
++    HTTPServer secureServer({
++        { "/main"_s, { mainPageWithSameSiteAndCrossSiteFrames } },
++        { "/same"_s, { "same"_s } },
++        { "/ad"_s, { "ad"_s } },
++        { "/ad2"_s, { "ad2"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [webView, navigationDelegate] = sharedProcessTestWebView(secureServer);
++    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/main"]]];
++    [navigationDelegate waitForDidFinishNavigation];
++
++    checkCrossSiteFramesInSharedProcess(webView.get(), "security");
++}
++
++TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityFlagOff)
++{
++    HTTPServer secureServer({
++        { "/main"_s, { mainPageWithSameSiteAndCrossSiteFrames } },
++        { "/same"_s, { "same"_s } },
++        { "/ad"_s, { "ad"_s } },
++        { "/ad2"_s, { "ad2"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [webView, navigationDelegate] = sharedProcessTestWebView(secureServer, UseSharedProcess::Yes);
++    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/main"]]];
++    [navigationDelegate waitForDidFinishNavigation];
++
++    checkCrossSiteFramesInSharedProcess(webView.get(), "standard");
++}
++
++TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityRespectsForceDisabled)
++{
++    HTTPServer secureServer({
++        { "/main"_s, { mainPageWithSameSiteAndCrossSiteFrames } },
++        { "/same"_s, { "same"_s } },
++        { "/ad"_s, { "ad"_s } },
++        { "/ad2"_s, { "ad2"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [webView, navigationDelegate] = sharedProcessTestWebView(secureServer);
++    for (_WKFeature *feature in [WKPreferences _features]) {
++        if ([feature.key isEqualToString:@"EnhancedSecurityForceDisabled"])
++            [webView.get().configuration.preferences _setEnabled:YES forFeature:feature];
++    }
++
++    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/main"]]];
++    [navigationDelegate waitForDidFinishNavigation];
++
++    checkCrossSiteFramesInSharedProcess(webView.get(), "standard");
++}
++
++TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityNotUsedForLockdownPage)
++{
++    HTTPServer secureServer({
++        { "/main"_s, { mainPageWithAdFrame } },
++        { "/ad"_s, { "ad"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [webView, navigationDelegate] = sharedProcessTestWebView(secureServer);
++    RetainPtr preferences = adoptNS([WKWebpagePreferences new]);
++    preferences.get().lockdownModeEnabled = YES;
++    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/main"]]];
++    [navigationDelegate waitForDidFinishNavigationWithPreferences:preferences.get()];
++
++    RetainPtr adFrame = [webView firstChildFrame];
++    EXPECT_NE(adFrame.get()._processIdentifier, 0);
++    EXPECT_NE(adFrame.get()._processIdentifier, [webView mainFrame].info._processIdentifier);
++    EXPECT_WK_STREQ(processVariantForFrame(webView.get(), [webView mainFrame].info), "lockdown");
++    EXPECT_WK_STREQ(processVariantForFrame(webView.get(), adFrame.get()), "lockdown");
++}
++
++TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityWhenPageOptsOutOfEnhancedSecurity)
++{
++    HTTPServer secureServer({
++        { "/main"_s, { mainPageWithAdFrame } },
++        { "/ad"_s, { "ad"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [webView, navigationDelegate] = sharedProcessTestWebView(secureServer);
++    RetainPtr preferences = adoptNS([WKWebpagePreferences new]);
++    preferences.get().securityRestrictionMode = WKSecurityRestrictionModeNone;
++    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/main"]]];
++    [navigationDelegate waitForDidFinishNavigationWithPreferences:preferences.get()];
++
++    RetainPtr adFrame = [webView firstChildFrame];
++    EXPECT_NE(adFrame.get()._processIdentifier, [webView mainFrame].info._processIdentifier);
++    EXPECT_WK_STREQ(processVariantForFrame(webView.get(), [webView mainFrame].info), "standard");
++    EXPECT_WK_STREQ(processVariantForFrame(webView.get(), adFrame.get()), "security");
++}
++
++static pid_t loadPageWithAdFrameInSharedProcess(TestWKWebView *webView, TestNavigationDelegate *navigationDelegate, const char* expectedVariant)
++{
++    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/main"]]];
++    [navigationDelegate waitForDidFinishNavigation];
++
++    RetainPtr adFrame = [webView firstChildFrame];
++    pid_t sharedProcessPID = adFrame.get()._processIdentifier;
++    EXPECT_NE(sharedProcessPID, 0);
++    EXPECT_NE(sharedProcessPID, [webView mainFrame].info._processIdentifier);
++    EXPECT_WK_STREQ(processVariantForFrame(webView, adFrame.get()), expectedVariant);
++
++    [webView objectByEvaluatingJavaScript:@"document.getElementById('ad').onload = () => alert('ad-loaded'); true"];
++    return sharedProcessPID;
++}
++
++static pid_t loadPageWithAdFrameInEnhancedSecuritySharedProcess(TestWKWebView *webView, TestNavigationDelegate *navigationDelegate)
++{
++    return loadPageWithAdFrameInSharedProcess(webView, navigationDelegate, "security");
++}
++
++TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityFrameNavigatesItselfToAboutBlank)
++{
++    HTTPServer secureServer({
++        { "/main"_s, { mainPageWithAdFrame } },
++        { "/ad"_s, { "ad"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [webView, navigationDelegate] = sharedProcessTestWebView(secureServer);
++    pid_t sharedProcessPID = loadPageWithAdFrameInEnhancedSecuritySharedProcess(webView.get(), navigationDelegate.get());
++
++    [webView _evaluateJavaScript:@"location = 'about:blank'" withSourceURL:nil inFrame:[webView firstChildFrame] inContentWorld:WKContentWorld.pageWorld withUserGesture:NO completionHandler:nil];
++    EXPECT_WK_STREQ([webView _test_waitForAlert], "ad-loaded");
++
++    RetainPtr adFrame = [webView firstChildFrame];
++    EXPECT_EQ(adFrame.get()._processIdentifier, sharedProcessPID);
++    EXPECT_WK_STREQ(processVariantForFrame(webView.get(), adFrame.get()), "security");
++}
++
++TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityMainFrameNavigatesFrameToAboutBlank)
++{
++    HTTPServer secureServer({
++        { "/main"_s, { mainPageWithAdFrame } },
++        { "/ad"_s, { "ad"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [webView, navigationDelegate] = sharedProcessTestWebView(secureServer);
++    pid_t sharedProcessPID = loadPageWithAdFrameInEnhancedSecuritySharedProcess(webView.get(), navigationDelegate.get());
++
++    [webView evaluateJavaScript:@"document.getElementById('ad').src = 'about:blank'" completionHandler:nil];
++    EXPECT_WK_STREQ([webView _test_waitForAlert], "ad-loaded");
++
++    RetainPtr mainFrame = [webView mainFrame];
++    RetainPtr<WKFrameInfo> adFrame = mainFrame.get().childFrames.firstObject.info;
++    EXPECT_NE(adFrame.get()._processIdentifier, sharedProcessPID);
++    EXPECT_EQ(adFrame.get()._processIdentifier, mainFrame.get().info._processIdentifier);
++    EXPECT_WK_STREQ(adFrame.get().securityOrigin.host, "example.com");
++    EXPECT_WK_STREQ(processVariantForFrame(webView.get(), adFrame.get()), "standard");
++}
++
++TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityMainFrameSetsFrameSrcdoc)
++{
++    HTTPServer secureServer({
++        { "/main"_s, { mainPageWithAdFrame } },
++        { "/ad"_s, { "ad"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [webView, navigationDelegate] = sharedProcessTestWebView(secureServer);
++    pid_t sharedProcessPID = loadPageWithAdFrameInEnhancedSecuritySharedProcess(webView.get(), navigationDelegate.get());
++
++    [webView evaluateJavaScript:@"document.getElementById('ad').srcdoc = 'srcdoc content'" completionHandler:nil];
++    EXPECT_WK_STREQ([webView _test_waitForAlert], "ad-loaded");
++
++    RetainPtr mainFrame = [webView mainFrame];
++    RetainPtr<WKFrameInfo> adFrame = mainFrame.get().childFrames.firstObject.info;
++    EXPECT_NE(adFrame.get()._processIdentifier, sharedProcessPID);
++    EXPECT_EQ(adFrame.get()._processIdentifier, mainFrame.get().info._processIdentifier);
++    EXPECT_WK_STREQ(processVariantForFrame(webView.get(), adFrame.get()), "standard");
++    EXPECT_WK_STREQ([webView stringByEvaluatingJavaScript:@"document.getElementById('ad').contentDocument.body.textContent"], "srcdoc content");
++}
++
++TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityFrameNavigatesItselfToDataURL)
++{
++    HTTPServer secureServer({
++        { "/main"_s, { mainPageWithAdFrame } },
++        { "/ad"_s, { "ad"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [webView, navigationDelegate] = sharedProcessTestWebView(secureServer);
++    pid_t sharedProcessPID = loadPageWithAdFrameInEnhancedSecuritySharedProcess(webView.get(), navigationDelegate.get());
++
++    [webView _evaluateJavaScript:@"location = 'data:text/html,data'" withSourceURL:nil inFrame:[webView firstChildFrame] inContentWorld:WKContentWorld.pageWorld withUserGesture:NO completionHandler:nil];
++    EXPECT_WK_STREQ([webView _test_waitForAlert], "ad-loaded");
++
++    RetainPtr adFrame = [webView firstChildFrame];
++    EXPECT_EQ(adFrame.get()._processIdentifier, sharedProcessPID);
++    EXPECT_WK_STREQ(processVariantForFrame(webView.get(), adFrame.get()), "security");
++}
++
++TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityMainFrameNavigatesFrameToDataURL)
++{
++    HTTPServer secureServer({
++        { "/main"_s, { mainPageWithAdFrame } },
++        { "/ad"_s, { "ad"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [webView, navigationDelegate] = sharedProcessTestWebView(secureServer);
++    pid_t sharedProcessPID = loadPageWithAdFrameInEnhancedSecuritySharedProcess(webView.get(), navigationDelegate.get());
++
++    [webView evaluateJavaScript:@"document.getElementById('ad').src = 'data:text/html,data'" completionHandler:nil];
++    EXPECT_WK_STREQ([webView _test_waitForAlert], "ad-loaded");
++
++    RetainPtr adFrame = [webView firstChildFrame];
++    EXPECT_EQ(adFrame.get()._processIdentifier, sharedProcessPID);
++    EXPECT_WK_STREQ(processVariantForFrame(webView.get(), adFrame.get()), "security");
++}
++
++TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityFrameNavigatesStandardDescendantToDataURL)
++{
++    HTTPServer secureServer({
++        { "/main"_s, { mainPageWithAdFrame } },
++        { "/ad"_s, { "<iframe id='child' src='https://example.com/child'></iframe>"_s } },
++        { "/child"_s, { "child"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [webView, navigationDelegate] = sharedProcessTestWebView(secureServer);
++    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/main"]]];
++    [navigationDelegate waitForDidFinishNavigation];
++
++    RetainPtr mainFrame = [webView mainFrame];
++    pid_t mainFramePID = mainFrame.get().info._processIdentifier;
++    RetainPtr<_WKFrameTreeNode> adFrame = mainFrame.get().childFrames.firstObject;
++    pid_t sharedProcessPID = adFrame.get().info._processIdentifier;
++    EXPECT_NE(sharedProcessPID, mainFramePID);
++    EXPECT_EQ(adFrame.get().childFrames.firstObject.info._processIdentifier, mainFramePID);
++
++    [webView objectByEvaluatingJavaScript:@"document.getElementById('child').onload = () => alert('child-loaded'); true" inFrame:adFrame.get().info];
++    [webView _evaluateJavaScript:@"document.getElementById('child').src = 'data:text/html,data'" withSourceURL:nil inFrame:adFrame.get().info inContentWorld:WKContentWorld.pageWorld withUserGesture:NO completionHandler:nil];
++    EXPECT_WK_STREQ([webView _test_waitForAlert], "child-loaded");
++
++    RetainPtr<WKFrameInfo> childFrame = [webView mainFrame].childFrames.firstObject.childFrames.firstObject.info;
++    EXPECT_NE(childFrame.get()._processIdentifier, 0);
++    EXPECT_NE(childFrame.get()._processIdentifier, mainFramePID);
++    EXPECT_WK_STREQ(processVariantForFrame(webView.get(), childFrame.get()), "security");
++}
++
++TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityFrameNavigatesItselfCrossSite)
++{
++    HTTPServer secureServer({
++        { "/main"_s, { mainPageWithAdFrame } },
++        { "/ad"_s, { "ad"_s } },
++        { "/landing"_s, { "landing"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [webView, navigationDelegate] = sharedProcessTestWebView(secureServer);
++    pid_t sharedProcessPID = loadPageWithAdFrameInEnhancedSecuritySharedProcess(webView.get(), navigationDelegate.get());
++
++    [webView _evaluateJavaScript:@"location = 'https://apple.com/landing'" withSourceURL:nil inFrame:[webView firstChildFrame] inContentWorld:WKContentWorld.pageWorld withUserGesture:NO completionHandler:nil];
++    EXPECT_WK_STREQ([webView _test_waitForAlert], "ad-loaded");
++
++    RetainPtr adFrame = [webView firstChildFrame];
++    EXPECT_WK_STREQ(adFrame.get().securityOrigin.host, "apple.com");
++    EXPECT_EQ(adFrame.get()._processIdentifier, sharedProcessPID);
++    EXPECT_WK_STREQ(processVariantForFrame(webView.get(), adFrame.get()), "security");
++}
++
++TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityFrameCreatesAboutBlankFrame)
++{
++    HTTPServer secureServer({
++        { "/main"_s, { mainPageWithAdFrame } },
++        { "/ad"_s, { "ad"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [webView, navigationDelegate] = sharedProcessTestWebView(secureServer);
++    pid_t sharedProcessPID = loadPageWithAdFrameInEnhancedSecuritySharedProcess(webView.get(), navigationDelegate.get());
++
++    RetainPtr adFrame = [webView firstChildFrame];
++    [webView objectByEvaluatingJavaScript:addFriendlyFrameScript inFrame:adFrame.get()];
++    [webView waitForNextPresentationUpdate];
++    EXPECT_WK_STREQ([webView stringByEvaluatingJavaScript:writeAndReadFriendlyFrameScript inFrame:adFrame.get()], "friendly");
++
++    RetainPtr<WKFrameInfo> friendlyFrame = [webView mainFrame].childFrames.firstObject.childFrames.firstObject.info;
++    EXPECT_EQ(friendlyFrame.get()._processIdentifier, sharedProcessPID);
++    EXPECT_WK_STREQ(processVariantForFrame(webView.get(), friendlyFrame.get()), "security");
++}
++
++TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityAboutBlankFrameAfterFrameNavigatesToOtherAboutURL)
++{
++    HTTPServer secureServer({
++        { "/main"_s, { mainPageWithAdFrame } },
++        { "/ad"_s, { "ad"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [webView, navigationDelegate] = sharedProcessTestWebView(secureServer);
++    loadPageWithAdFrameInEnhancedSecuritySharedProcess(webView.get(), navigationDelegate.get());
++
++    __block bool decidedAboutFooPolicy = false;
++    navigationDelegate.get().decidePolicyForNavigationAction = ^(WKNavigationAction *action, void (^decisionHandler)(WKNavigationActionPolicy)) {
++        if ([action.request.URL.absoluteString isEqualToString:@"about:foo"])
++            decidedAboutFooPolicy = true;
++        decisionHandler(WKNavigationActionPolicyAllow);
++    };
++    [webView _evaluateJavaScript:@"location = 'about:foo'" withSourceURL:nil inFrame:[webView firstChildFrame] inContentWorld:WKContentWorld.pageWorld withUserGesture:NO completionHandler:nil];
++    bool* decided = &decidedAboutFooPolicy;
++    EXPECT_TRUE(TestWebKitAPI::Util::waitFor([decided] {
++        return *decided;
++    }));
++    [webView waitForNextPresentationUpdate];
++    EXPECT_WK_STREQ(processVariantForFrame(webView.get(), [webView firstChildFrame]), "security");
++
++    [webView objectByEvaluatingJavaScript:addFriendlyFrameScript];
++    [webView waitForNextPresentationUpdate];
++    EXPECT_WK_STREQ([webView stringByEvaluatingJavaScript:writeAndReadFriendlyFrameScript], "friendly");
++
++    RetainPtr mainFrame = [webView mainFrame];
++    RetainPtr<NSArray<_WKFrameTreeNode *>> childFrames = mainFrame.get().childFrames;
++    ASSERT_EQ([childFrames count], 2u);
++    RetainPtr<WKFrameInfo> friendlyFrame = [childFrames objectAtIndex:1].info;
++    EXPECT_EQ(friendlyFrame.get()._processIdentifier, mainFrame.get().info._processIdentifier);
++    EXPECT_WK_STREQ(processVariantForFrame(webView.get(), friendlyFrame.get()), "standard");
++}
++
++static bool isMainFrameEnhancedSecurityEnabled(WKWebView *webView)
++{
++    __block bool done = false;
++    __block bool result = false;
++    [webView _isEnhancedSecurityEnabled:^(BOOL isEnhancedSecurityEnabled) {
++        result = isEnhancedSecurityEnabled;
++        done = true;
++    }];
++    TestWebKitAPI::Util::run(&done);
++    return result;
++}
++
++static void checkMainFrameInStandardProcess(TestWKWebView *webView, pid_t sharedProcessPID)
++{
++    RetainPtr<WKFrameInfo> mainFrame = [webView mainFrame].info;
++    EXPECT_NE(mainFrame.get()._processIdentifier, 0);
++    EXPECT_NE(mainFrame.get()._processIdentifier, sharedProcessPID);
++    EXPECT_WK_STREQ(processVariantForFrame(webView, mainFrame.get()), "standard");
++    EXPECT_FALSE(isMainFrameEnhancedSecurityEnabled(webView));
++}
++
++TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityBackToPageAfterFrameNavigationDoesNotEnableEnhancedSecurity)
++{
++    HTTPServer secureServer({
++        { "/main"_s, { mainPageWithAdFrame } },
++        { "/ad"_s, { "ad"_s } },
++        { "/ad2"_s, { "ad2"_s } },
++        { "/landing"_s, { "landing"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [webView, navigationDelegate] = sharedProcessTestWebView(secureServer);
++    pid_t sharedProcessPID = loadPageWithAdFrameInEnhancedSecuritySharedProcess(webView.get(), navigationDelegate.get());
++
++    [webView _evaluateJavaScript:@"location.href = 'https://webkit.org/ad2'" withSourceURL:nil inFrame:[webView firstChildFrame] inContentWorld:WKContentWorld.pageWorld withUserGesture:NO completionHandler:nil];
++    EXPECT_WK_STREQ([webView _test_waitForAlert], "ad-loaded");
++    EXPECT_EQ([webView backForwardList].backList.count, 1u);
++    RetainPtr adFrame = [webView firstChildFrame];
++    EXPECT_EQ(adFrame.get()._processIdentifier, sharedProcessPID);
++    EXPECT_WK_STREQ(processVariantForFrame(webView.get(), adFrame.get()), "security");
++
++    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://apple.com/landing"]]];
++    [navigationDelegate waitForDidFinishNavigation];
++    EXPECT_EQ([webView backForwardList].backList.count, 2u);
++
++    [webView goBack];
++    [navigationDelegate waitForDidFinishNavigation];
++    EXPECT_WK_STREQ([webView URL].absoluteString, @"https://example.com/main");
++    EXPECT_WK_STREQ([webView stringByEvaluatingJavaScript:@"location.href" inFrame:[webView firstChildFrame]], "https://webkit.org/ad2");
++    checkMainFrameInStandardProcess(webView.get(), sharedProcessPID);
++
++    sharedProcessPID = loadPageWithAdFrameInEnhancedSecuritySharedProcess(webView.get(), navigationDelegate.get());
++    checkMainFrameInStandardProcess(webView.get(), sharedProcessPID);
++}
++
++TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityMainFrameNavigatesToSharedProcessSite)
++{
++    HTTPServer secureServer({
++        { "/main"_s, { mainPageWithAdFrame } },
++        { "/ad"_s, { "ad"_s } },
++        { "/landing"_s, { "landing"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [webView, navigationDelegate] = sharedProcessTestWebView(secureServer);
++    pid_t sharedProcessPID = loadPageWithAdFrameInEnhancedSecuritySharedProcess(webView.get(), navigationDelegate.get());
++
++    [webView evaluateJavaScript:@"location.href = 'https://webkit.org/landing'" completionHandler:nil];
++    [navigationDelegate waitForDidFinishNavigation];
++
++    EXPECT_WK_STREQ([webView URL].absoluteString, @"https://webkit.org/landing");
++    checkMainFrameInStandardProcess(webView.get(), sharedProcessPID);
++}
++
++TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityMainFrameLoadsSharedProcessSite)
++{
++    HTTPServer secureServer({
++        { "/main"_s, { mainPageWithAdFrame } },
++        { "/ad"_s, { "ad"_s } },
++        { "/landing"_s, { "landing"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [webView, navigationDelegate] = sharedProcessTestWebView(secureServer);
++    pid_t sharedProcessPID = loadPageWithAdFrameInEnhancedSecuritySharedProcess(webView.get(), navigationDelegate.get());
++
++    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://webkit.org/landing"]]];
++    [navigationDelegate waitForDidFinishNavigation];
++
++    EXPECT_WK_STREQ([webView URL].absoluteString, @"https://webkit.org/landing");
++    checkMainFrameInStandardProcess(webView.get(), sharedProcessPID);
++}
++
++TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityPopupToSharedProcessSiteStaysInSharedProcess)
++{
++    HTTPServer secureServer({
++        { "/main"_s, { mainPageWithAdFrame } },
++        { "/ad"_s, { "ad"_s } },
++        { "/landing"_s, { "landing"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [webView, navigationDelegate] = sharedProcessTestWebView(secureServer);
++    pid_t sharedProcessPID = loadPageWithAdFrameInEnhancedSecuritySharedProcess(webView.get(), navigationDelegate.get());
++
++    RetainPtr popupNavigationDelegate = adoptNS([TestNavigationDelegate new]);
++    [popupNavigationDelegate allowAnyTLSCertificate];
++    RetainPtr uiDelegate = adoptNS([TestUIDelegate new]);
++    __block RetainPtr<TestWKWebView> popup;
++    uiDelegate.get().createWebViewWithConfiguration = ^(WKWebViewConfiguration *configuration, WKNavigationAction *, WKWindowFeatures *) {
++        popup = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectZero configuration:configuration]);
++        popup.get().navigationDelegate = popupNavigationDelegate.get();
++        return popup.get();
++    };
++    [webView setUIDelegate:uiDelegate.get()];
++
++    [webView evaluateJavaScript:@"window.open('https://webkit.org/landing'); true" completionHandler:nil];
++    [popupNavigationDelegate waitForDidFinishNavigation];
++
++    ASSERT_TRUE(!!popup);
++    EXPECT_WK_STREQ([popup URL].absoluteString, @"https://webkit.org/landing");
++    RetainPtr<WKFrameInfo> popupMainFrame = [popup mainFrame].info;
++    EXPECT_EQ(popupMainFrame.get()._processIdentifier, sharedProcessPID);
++    EXPECT_WK_STREQ(processVariantForFrame(popup.get(), popupMainFrame.get()), "security");
++
++    [webView setUIDelegate:nil];
++}
++
++static constexpr auto adPageAlertingMessages = "<script>onmessage = (event) => alert(event.data)</script>"_s;
++
++TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityPopupFromFrameKeepsOpener)
++{
++    HTTPServer secureServer({
++        { "/main"_s, { mainPageWithAdFrame } },
++        { "/ad"_s, { adPageAlertingMessages } },
++        { "/landing"_s, { "landing"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [webView, navigationDelegate] = sharedProcessTestWebView(secureServer);
++    pid_t sharedProcessPID = loadPageWithAdFrameInEnhancedSecuritySharedProcess(webView.get(), navigationDelegate.get());
++
++    RetainPtr popupNavigationDelegate = adoptNS([TestNavigationDelegate new]);
++    [popupNavigationDelegate allowAnyTLSCertificate];
++    RetainPtr uiDelegate = adoptNS([TestUIDelegate new]);
++    __block RetainPtr<TestWKWebView> popup;
++    uiDelegate.get().createWebViewWithConfiguration = ^(WKWebViewConfiguration *configuration, WKNavigationAction *, WKWindowFeatures *) {
++        popup = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectZero configuration:configuration]);
++        popup.get().navigationDelegate = popupNavigationDelegate.get();
++        return popup.get();
++    };
++    [webView setUIDelegate:uiDelegate.get()];
++
++    [webView _evaluateJavaScript:@"window.open('https://webkit.org/landing'); true" withSourceURL:nil inFrame:[webView firstChildFrame] inContentWorld:WKContentWorld.pageWorld withUserGesture:NO completionHandler:nil];
++    [popupNavigationDelegate waitForDidFinishNavigation];
++
++    ASSERT_TRUE(!!popup);
++    EXPECT_WK_STREQ([popup URL].absoluteString, @"https://webkit.org/landing");
++    RetainPtr<WKFrameInfo> popupMainFrame = [popup mainFrame].info;
++    EXPECT_EQ(popupMainFrame.get()._processIdentifier, sharedProcessPID);
++    EXPECT_WK_STREQ(processVariantForFrame(popup.get(), popupMainFrame.get()), "security");
++    checkFrameTreesInProcesses(popup.get(), { { "https://webkit.org"_s }, { RemoteFrame } });
++    EXPECT_TRUE([[popup objectByEvaluatingJavaScript:@"!!window.opener"] boolValue]);
++
++    [popup evaluateJavaScript:@"window.opener.postMessage('from popup', '*')" completionHandler:nil];
++    EXPECT_WK_STREQ([uiDelegate waitForAlert], "from popup");
++
++    [webView setUIDelegate:nil];
++}
++
++TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityCrossSitePopupFromFrameKeepsOpener)
++{
++    HTTPServer secureServer({
++        { "/main"_s, { mainPageWithAdFrame } },
++        { "/ad"_s, { adPageAlertingMessages } },
++        { "/landing"_s, { "landing"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [webView, navigationDelegate] = sharedProcessTestWebView(secureServer);
++    pid_t sharedProcessPID = loadPageWithAdFrameInEnhancedSecuritySharedProcess(webView.get(), navigationDelegate.get());
++
++    RetainPtr popupNavigationDelegate = adoptNS([TestNavigationDelegate new]);
++    [popupNavigationDelegate allowAnyTLSCertificate];
++    RetainPtr uiDelegate = adoptNS([TestUIDelegate new]);
++    __block RetainPtr<TestWKWebView> popup;
++    uiDelegate.get().createWebViewWithConfiguration = ^(WKWebViewConfiguration *configuration, WKNavigationAction *, WKWindowFeatures *) {
++        popup = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectZero configuration:configuration]);
++        popup.get().navigationDelegate = popupNavigationDelegate.get();
++        return popup.get();
++    };
++    [webView setUIDelegate:uiDelegate.get()];
++
++    [webView _evaluateJavaScript:@"window.open('https://apple.com/landing'); true" withSourceURL:nil inFrame:[webView firstChildFrame] inContentWorld:WKContentWorld.pageWorld withUserGesture:NO completionHandler:nil];
++    [popupNavigationDelegate waitForDidFinishNavigation];
++
++    ASSERT_TRUE(!!popup);
++    EXPECT_WK_STREQ([popup URL].absoluteString, @"https://apple.com/landing");
++    EXPECT_NE([popup mainFrame].info._processIdentifier, [webView mainFrame].info._processIdentifier);
++    checkMainFrameInStandardProcess(popup.get(), sharedProcessPID);
++    EXPECT_TRUE([[popup objectByEvaluatingJavaScript:@"!!window.opener"] boolValue]);
++
++    [popup evaluateJavaScript:@"window.opener.postMessage('from popup', '*')" completionHandler:nil];
++    EXPECT_WK_STREQ([uiDelegate waitForAlert], "from popup");
++
++    [webView setUIDelegate:nil];
++}
++
++TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityNoOpenerPopupToSharedProcessSite)
++{
++    HTTPServer secureServer({
++        { "/main"_s, { mainPageWithAdFrame } },
++        { "/ad"_s, { "ad"_s } },
++        { "/landing"_s, { "landing"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [webView, navigationDelegate] = sharedProcessTestWebView(secureServer);
++    pid_t sharedProcessPID = loadPageWithAdFrameInEnhancedSecuritySharedProcess(webView.get(), navigationDelegate.get());
++
++    RetainPtr popupNavigationDelegate = adoptNS([TestNavigationDelegate new]);
++    [popupNavigationDelegate allowAnyTLSCertificate];
++    RetainPtr uiDelegate = adoptNS([TestUIDelegate new]);
++    __block RetainPtr<TestWKWebView> popup;
++    uiDelegate.get().createWebViewWithConfiguration = ^(WKWebViewConfiguration *configuration, WKNavigationAction *, WKWindowFeatures *) {
++        popup = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectZero configuration:configuration]);
++        popup.get().navigationDelegate = popupNavigationDelegate.get();
++        return popup.get();
++    };
++    [webView setUIDelegate:uiDelegate.get()];
++
++    [webView evaluateJavaScript:@"window.open('https://webkit.org/landing', '_blank', 'noopener'); true" completionHandler:nil];
++    [popupNavigationDelegate waitForDidFinishNavigation];
++
++    ASSERT_TRUE(!!popup);
++    EXPECT_WK_STREQ([popup URL].absoluteString, @"https://webkit.org/landing");
++    checkMainFrameInStandardProcess(popup.get(), sharedProcessPID);
++
++    [webView setUIDelegate:nil];
++}
++
++static void optOutOfEnhancedSecurityForAllNavigations(TestNavigationDelegate *navigationDelegate)
++{
++    navigationDelegate.decidePolicyForNavigationActionWithPreferences = ^(WKNavigationAction *, WKWebpagePreferences *preferences, void (^decisionHandler)(WKNavigationActionPolicy, WKWebpagePreferences *)) {
++        preferences.securityRestrictionMode = WKSecurityRestrictionModeNone;
++        decisionHandler(WKNavigationActionPolicyAllow, preferences);
++    };
++}
++
++TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityPageOptsOutFrameNavigatesItselfToDataURL)
++{
++    HTTPServer secureServer({
++        { "/main"_s, { mainPageWithAdFrame } },
++        { "/ad"_s, { "ad"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [webView, navigationDelegate] = sharedProcessTestWebView(secureServer);
++    optOutOfEnhancedSecurityForAllNavigations(navigationDelegate.get());
++    pid_t sharedProcessPID = loadPageWithAdFrameInEnhancedSecuritySharedProcess(webView.get(), navigationDelegate.get());
++    checkMainFrameInStandardProcess(webView.get(), sharedProcessPID);
++
++    [webView _evaluateJavaScript:@"location = 'data:text/html,data'" withSourceURL:nil inFrame:[webView firstChildFrame] inContentWorld:WKContentWorld.pageWorld withUserGesture:NO completionHandler:nil];
++    EXPECT_WK_STREQ([webView _test_waitForAlert], "ad-loaded");
++
++    RetainPtr adFrame = [webView firstChildFrame];
++    EXPECT_EQ(adFrame.get()._processIdentifier, sharedProcessPID);
++    EXPECT_WK_STREQ(processVariantForFrame(webView.get(), adFrame.get()), "security");
++}
++
++TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityPageOptsOutFrameNavigatesItselfToAboutBlank)
++{
++    HTTPServer secureServer({
++        { "/main"_s, { mainPageWithAdFrame } },
++        { "/ad"_s, { "ad"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [webView, navigationDelegate] = sharedProcessTestWebView(secureServer);
++    optOutOfEnhancedSecurityForAllNavigations(navigationDelegate.get());
++    pid_t sharedProcessPID = loadPageWithAdFrameInEnhancedSecuritySharedProcess(webView.get(), navigationDelegate.get());
++    checkMainFrameInStandardProcess(webView.get(), sharedProcessPID);
++
++    [webView _evaluateJavaScript:@"location = 'about:blank'" withSourceURL:nil inFrame:[webView firstChildFrame] inContentWorld:WKContentWorld.pageWorld withUserGesture:NO completionHandler:nil];
++    EXPECT_WK_STREQ([webView _test_waitForAlert], "ad-loaded");
++
++    RetainPtr adFrame = [webView firstChildFrame];
++    EXPECT_EQ(adFrame.get()._processIdentifier, sharedProcessPID);
++    EXPECT_WK_STREQ(processVariantForFrame(webView.get(), adFrame.get()), "security");
++}
++
++TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityFrameNavigatesStandardFrameToAboutBlank)
++{
++    HTTPServer secureServer({
++        { "/main"_s, { mainPageWithAdFrame } },
++        { "/ad"_s, { "<iframe id='child' src='https://example.com/child'></iframe>"_s } },
++        { "/child"_s, { "child"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [webView, navigationDelegate] = sharedProcessTestWebView(secureServer);
++    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/main"]]];
++    [navigationDelegate waitForDidFinishNavigation];
++
++    RetainPtr mainFrame = [webView mainFrame];
++    pid_t mainFramePID = mainFrame.get().info._processIdentifier;
++    RetainPtr<_WKFrameTreeNode> adFrame = mainFrame.get().childFrames.firstObject;
++    pid_t sharedProcessPID = adFrame.get().info._processIdentifier;
++    EXPECT_NE(sharedProcessPID, mainFramePID);
++    EXPECT_WK_STREQ(processVariantForFrame(webView.get(), adFrame.get().info), "security");
++    EXPECT_EQ(adFrame.get().childFrames.firstObject.info._processIdentifier, mainFramePID);
++
++    [webView objectByEvaluatingJavaScript:@"document.getElementById('child').onload = () => alert('child-loaded'); true" inFrame:adFrame.get().info];
++    [webView _evaluateJavaScript:@"document.getElementById('child').src = 'about:blank'" withSourceURL:nil inFrame:adFrame.get().info inContentWorld:WKContentWorld.pageWorld withUserGesture:NO completionHandler:nil];
++    EXPECT_WK_STREQ([webView _test_waitForAlert], "child-loaded");
++
++    RetainPtr<WKFrameInfo> childFrame = [webView mainFrame].childFrames.firstObject.childFrames.firstObject.info;
++    EXPECT_EQ(childFrame.get()._processIdentifier, sharedProcessPID);
++    EXPECT_WK_STREQ(childFrame.get().securityOrigin.host, "webkit.org");
++    EXPECT_WK_STREQ(processVariantForFrame(webView.get(), childFrame.get()), "security");
++}
++
++TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityFrameNavigatesItselfToOpaqueBlob)
++{
++    HTTPServer secureServer({
++        { "/main"_s, { "<iframe id='ad' sandbox='allow-scripts' src='https://webkit.org/ad'></iframe>"_s } },
++        { "/ad"_s, { "ad"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [webView, navigationDelegate] = sharedProcessTestWebView(secureServer);
++    pid_t sharedProcessPID = loadPageWithAdFrameInEnhancedSecuritySharedProcess(webView.get(), navigationDelegate.get());
++
++    [webView _evaluateJavaScript:@"location = URL.createObjectURL(new Blob(['blob'], { type: 'text/html' }))" withSourceURL:nil inFrame:[webView firstChildFrame] inContentWorld:WKContentWorld.pageWorld withUserGesture:NO completionHandler:nil];
++    EXPECT_WK_STREQ([webView _test_waitForAlert], "ad-loaded");
++
++    RetainPtr adFrame = [webView firstChildFrame];
++    EXPECT_WK_STREQ([webView stringByEvaluatingJavaScript:@"document.body.textContent" inFrame:adFrame.get()], "blob");
++    EXPECT_NE(adFrame.get()._processIdentifier, 0);
++    EXPECT_NE(adFrame.get()._processIdentifier, [webView mainFrame].info._processIdentifier);
++    EXPECT_WK_STREQ(processVariantForFrame(webView.get(), adFrame.get()), "security");
++    checkMainFrameInStandardProcess(webView.get(), sharedProcessPID);
++}
++
++TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityFrameNavigatesItselfToSameOriginBlob)
++{
++    HTTPServer secureServer({
++        { "/main"_s, { mainPageWithAdFrame } },
++        { "/ad"_s, { "ad"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [webView, navigationDelegate] = sharedProcessTestWebView(secureServer);
++    pid_t sharedProcessPID = loadPageWithAdFrameInEnhancedSecuritySharedProcess(webView.get(), navigationDelegate.get());
++
++    [webView _evaluateJavaScript:@"location = URL.createObjectURL(new Blob(['blob'], { type: 'text/html' }))" withSourceURL:nil inFrame:[webView firstChildFrame] inContentWorld:WKContentWorld.pageWorld withUserGesture:NO completionHandler:nil];
++    EXPECT_WK_STREQ([webView _test_waitForAlert], "ad-loaded");
++
++    RetainPtr adFrame = [webView firstChildFrame];
++    EXPECT_WK_STREQ([webView stringByEvaluatingJavaScript:@"document.body.textContent" inFrame:adFrame.get()], "blob");
++    EXPECT_WK_STREQ(adFrame.get().securityOrigin.host, "webkit.org");
++    EXPECT_EQ(adFrame.get()._processIdentifier, sharedProcessPID);
++    EXPECT_WK_STREQ(processVariantForFrame(webView.get(), adFrame.get()), "security");
++}
++
++TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityMainFrameNavigatesToAboutBlank)
++{
++    HTTPServer secureServer({
++        { "/main"_s, { mainPageWithAdFrame } },
++        { "/ad"_s, { "ad"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [webView, navigationDelegate] = sharedProcessTestWebView(secureServer);
++    pid_t sharedProcessPID = loadPageWithAdFrameInEnhancedSecuritySharedProcess(webView.get(), navigationDelegate.get());
++    pid_t mainFramePID = [webView mainFrame].info._processIdentifier;
++
++    [webView evaluateJavaScript:@"location = 'about:blank'" completionHandler:nil];
++    [navigationDelegate waitForDidFinishNavigation];
++
++    EXPECT_WK_STREQ([webView URL].absoluteString, @"about:blank");
++    EXPECT_EQ([webView mainFrame].info._processIdentifier, mainFramePID);
++    checkMainFrameInStandardProcess(webView.get(), sharedProcessPID);
++}
++
++TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityMainFrameNavigatesToAboutBlankAfterFrameNavigatesToOtherAboutURL)
++{
++    HTTPServer secureServer({
++        { "/main"_s, { mainPageWithAdFrame } },
++        { "/ad"_s, { "ad"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [webView, navigationDelegate] = sharedProcessTestWebView(secureServer);
++    pid_t sharedProcessPID = loadPageWithAdFrameInEnhancedSecuritySharedProcess(webView.get(), navigationDelegate.get());
++
++    __block bool decidedAboutFooPolicy = false;
++    navigationDelegate.get().decidePolicyForNavigationAction = ^(WKNavigationAction *action, void (^decisionHandler)(WKNavigationActionPolicy)) {
++        if ([action.request.URL.absoluteString isEqualToString:@"about:foo"])
++            decidedAboutFooPolicy = true;
++        decisionHandler(WKNavigationActionPolicyAllow);
++    };
++    [webView _evaluateJavaScript:@"location = 'about:foo'" withSourceURL:nil inFrame:[webView firstChildFrame] inContentWorld:WKContentWorld.pageWorld withUserGesture:NO completionHandler:nil];
++    bool* decided = &decidedAboutFooPolicy;
++    EXPECT_TRUE(TestWebKitAPI::Util::waitFor([decided] {
++        return *decided;
++    }));
++    [webView waitForNextPresentationUpdate];
++
++    [webView evaluateJavaScript:@"location = 'about:blank'" completionHandler:nil];
++    [navigationDelegate waitForDidFinishNavigation];
++
++    EXPECT_WK_STREQ([webView URL].absoluteString, @"about:blank");
++    checkMainFrameInStandardProcess(webView.get(), sharedProcessPID);
++}
++
++TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityFlagOffFrameNavigatesItselfToDataURL)
++{
++    HTTPServer secureServer({
++        { "/main"_s, { mainPageWithAdFrame } },
++        { "/ad"_s, { "ad"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [webView, navigationDelegate] = sharedProcessTestWebView(secureServer, UseSharedProcess::Yes);
++    pid_t sharedProcessPID = loadPageWithAdFrameInSharedProcess(webView.get(), navigationDelegate.get(), "standard");
++
++    [webView _evaluateJavaScript:@"location = 'data:text/html,data'" withSourceURL:nil inFrame:[webView firstChildFrame] inContentWorld:WKContentWorld.pageWorld withUserGesture:NO completionHandler:nil];
++    EXPECT_WK_STREQ([webView _test_waitForAlert], "ad-loaded");
++
++    RetainPtr adFrame = [webView firstChildFrame];
++    EXPECT_EQ(adFrame.get()._processIdentifier, sharedProcessPID);
++    EXPECT_WK_STREQ(processVariantForFrame(webView.get(), adFrame.get()), "standard");
++}
++
++TEST(EnhancedSecurityPolicies, SharedProcessEnhancedSecurityFlagOffFrameNavigatesItselfToAboutBlank)
++{
++    HTTPServer secureServer({
++        { "/main"_s, { mainPageWithAdFrame } },
++        { "/ad"_s, { "ad"_s } },
++    }, HTTPServer::Protocol::HttpsProxy);
++
++    auto [webView, navigationDelegate] = sharedProcessTestWebView(secureServer, UseSharedProcess::Yes);
++    pid_t sharedProcessPID = loadPageWithAdFrameInSharedProcess(webView.get(), navigationDelegate.get(), "standard");
++
++    [webView _evaluateJavaScript:@"location = 'about:blank'" withSourceURL:nil inFrame:[webView firstChildFrame] inContentWorld:WKContentWorld.pageWorld withUserGesture:NO completionHandler:nil];
++    EXPECT_WK_STREQ([webView _test_waitForAlert], "ad-loaded");
++
++    RetainPtr adFrame = [webView firstChildFrame];
++    EXPECT_EQ(adFrame.get()._processIdentifier, sharedProcessPID);
++    EXPECT_WK_STREQ(processVariantForFrame(webView.get(), adFrame.get()), "standard");
++}
++
+ // MARK: - HTTPS First Upgrade Tests
+ 
+ static void runHttpsFirstUpgradeDisablesEnhancedSecurity(bool useSiteIsolation)

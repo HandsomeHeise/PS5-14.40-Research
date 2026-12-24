@@ -1,0 +1,427 @@
+From ed29bc141774ac319fd1eb727c6652eb5d8e1d14 Mon Sep 17 00:00:00 2001
+From: Anne van Kesteren <annevk@annevk.nl>
+Date: Tue, 27 Oct 2026 08:10:05 -0700
+Subject: [PATCH] Queue the CORP violation reports of a worker's loads on the
+ worker https://bugs.webkit.org/show_bug.cgi?id=328777 rdar://190904873
+
+Reviewed by Ryosuke Niwa.
+
+The Document-Isolation-Policy and Cross-Origin-Embedder-Policy reports for a
+dedicated worker's loads went to its owner document's ReportingObserver, with
+the owner's URL, rather than to the worker. The network process now gets the
+worker's URL with each of its loads and sends their reports to the worker.
+WebKit has no reporting endpoints for workers, so reports still go to the owner
+document's endpoints, now with the worker's URL.
+
+The Cross-Origin-Embedder-Policy "worker initialization" report for a nested
+dedicated worker now goes to the worker that creates it. Content-Security-Policy
+reports the network process queues for a dedicated worker's loads go to the
+worker as well, though still with the owner document's URL.
+
+ThreadableLoaderOptions::isolatedCopy() now also copies the worker identifier,
+which it dropped.
+
+Not covered yet:
+- A worker's memory cache hits don't report, and use its owner's
+  Cross-Origin-Embedder-Policy.
+- The loads of shared and service workers still don't report to them.
+
+Tests: imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-dedicated-worker.tentative.https.html
+Canonical link: https://commits.webkit.org/324847@main
+---
+ ...icated-worker.tentative.https-expected.txt |   4 +
+ ...ting-dedicated-worker.tentative.https.html | 108 ++++++++++++++++++
+ .../document-isolation-policy/w3c-import.log  |   1 +
+ ...resume-bind-to-claimant-message-check.html |   1 +
+ .../ios-site-isolation/TestExpectations       |   1 +
+ .../mac-site-isolation/TestExpectations       |   1 +
+ Source/WebCore/loader/ResourceLoaderOptions.h |   2 +
+ Source/WebCore/loader/ThreadableLoader.cpp    |   2 +
+ .../WebCore/loader/WorkerThreadableLoader.cpp |   2 +
+ Source/WebCore/workers/WorkerGlobalScope.cpp  |   2 +
+ .../NetworkResourceLoadParameters.h           |   1 +
+ ...orkResourceLoadParameters.serialization.in |   1 +
+ .../NetworkProcess/NetworkResourceLoader.cpp  |  11 +-
+ .../Network/NetworkProcessConnection.cpp      |  11 ++
+ .../Network/NetworkProcessConnection.h        |   2 +
+ .../NetworkProcessConnection.messages.in      |   1 +
+ .../WebProcess/Network/WebLoaderStrategy.cpp  |   1 +
+ 17 files changed, 150 insertions(+), 2 deletions(-)
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-dedicated-worker.tentative.https-expected.txt
+ create mode 100644 LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-dedicated-worker.tentative.https.html
+
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-dedicated-worker.tentative.https-expected.txt b/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-dedicated-worker.tentative.https-expected.txt
+new file mode 100644
+index 0000000000000..aa72ff1974189
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-dedicated-worker.tentative.https-expected.txt
+@@ -0,0 +1,4 @@
++
++PASS A dedicated worker's loads report to the worker rather than to its owner
++PASS A nested dedicated worker's loads report to that worker rather than to its owner
++
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-dedicated-worker.tentative.https.html b/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-dedicated-worker.tentative.https.html
+new file mode 100644
+index 0000000000000..dbbeba65bc076
+--- /dev/null
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-dedicated-worker.tentative.https.html
+@@ -0,0 +1,108 @@
++<!doctype html>
++<meta charset="utf-8">
++<meta name="timeout" content="long">
++<title>Document-Isolation-Policy CORP violation reports of a dedicated worker's loads</title>
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<script src="/common/dispatcher/dispatcher.js"></script>
++<script src="/common/utils.js"></script>
++<script src="/common/get-host-info.sub.js"></script>
++<script src="/service-workers/service-worker/resources/test-helpers.sub.js"></script>
++<script src="./resources/common.js"></script>
++<body>
++<script>
++"use strict";
++
++const { ORIGIN, REMOTE_ORIGIN } = get_host_info();
++
++const header = (name, value) => `|header(${name},${value})`;
++const dip = header("document-isolation-policy", "isolate-and-require-corp") +
++  header("document-isolation-policy-report-only", "isolate-and-require-corp");
++
++function checkReport(report, contextURL, blockedURL, disposition) {
++  assert_equals(report.type, "dip", "type");
++  assert_equals(report.url, contextURL, "url");
++  assert_equals(report.body.type, "corp", "body.type");
++  assert_equals(report.body.blockedURL, blockedURL, "body.blockedURL");
++  assert_equals(report.body.disposition, disposition, "body.disposition");
++  assert_equals(report.body.destination, "", "body.destination");
++}
++
++// Has the context identified by uuid start a dedicated worker, which inherits its policy. Resolves
++// with the worker's uuid and URL.
++async function createWorker(uuid) {
++  const workerUUID = token();
++  const workerURL = `${ORIGIN}/common/dispatcher/remote-executor-worker.js?pipe=&uuid=${workerUUID}`;
++  await new RemoteContext(uuid).execute_script(url => { (self.workers ??= []).push(new Worker(url)); }, [workerURL]);
++  return [workerUUID, new URL(workerURL).href];
++}
++
++// Has the context identified by uuid keep the reports it observes, for takeReports().
++function observeReports(uuid) {
++  return new RemoteContext(uuid).execute_script(() => {
++    self.observedReports = [];
++    self.reportingObserver = new ReportingObserver(list => self.observedReports.push(...list));
++    self.reportingObserver.observe();
++  });
++}
++
++function takeReports(uuid) {
++  return new RemoteContext(uuid).execute_script(() => {
++    self.observedReports.push(...self.reportingObserver.takeRecords());
++    return self.observedReports.map(report => report.toJSON());
++  });
++}
++
++// Has the worker identified by uuid fetch url and wait for two reports. Resolves with whether the
++// fetch failed and the reports.
++function fetchAndObserveReports(uuid, url) {
++  return new RemoteContext(uuid).execute_script(async url => {
++    const reports = [];
++    const observed = new Promise(resolve => {
++      new ReportingObserver(list => {
++        reports.push(...list.map(report => report.toJSON()));
++        if (reports.length >= 2)
++          resolve();
++      }).observe();
++    });
++
++    let blocked = false;
++    try {
++      await fetch(url, { mode: "no-cors", cache: "no-store" });
++    } catch {
++      blocked = true;
++    }
++
++    await observed;
++    return { blocked, reports };
++  }, [url]);
++}
++
++async function checkWorkerReports(workerUUID, workerURL) {
++  const url = `${REMOTE_ORIGIN}/common/square.png?${token()}`;
++  const { blocked, reports } = await fetchAndObserveReports(workerUUID, url);
++  assert_true(blocked, "blocked");
++  assert_equals(reports.length, 2);
++  checkReport(reports[0], workerURL, new URL(url).href, "reporting");
++  checkReport(reports[1], workerURL, new URL(url).href, "enforce");
++}
++
++promise_test(async t => {
++  const [frameUUID] = await createIframeContext(t, ORIGIN, dip);
++  await observeReports(frameUUID);
++  const [workerUUID, workerURL] = await createWorker(frameUUID);
++  await checkWorkerReports(workerUUID, workerURL);
++  assert_array_equals(await takeReports(frameUUID), [], "reports of the owner");
++}, "A dedicated worker's loads report to the worker rather than to its owner");
++
++promise_test(async t => {
++  const [frameUUID] = await createIframeContext(t, ORIGIN, dip);
++  await observeReports(frameUUID);
++  const [workerUUID] = await createWorker(frameUUID);
++  await observeReports(workerUUID);
++  const [nestedWorkerUUID, nestedWorkerURL] = await createWorker(workerUUID);
++  await checkWorkerReports(nestedWorkerUUID, nestedWorkerURL);
++  assert_array_equals(await takeReports(workerUUID), [], "reports of the owner");
++  assert_array_equals(await takeReports(frameUUID), [], "reports of the owner's owner");
++}, "A nested dedicated worker's loads report to that worker rather than to its owner");
++</script>
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/w3c-import.log b/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/w3c-import.log
+index 251077ef74b4c..dbe63d809cb81 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/w3c-import.log
++++ b/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/w3c-import.log
+@@ -52,6 +52,7 @@ List of files:
+ /LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/partial-deployment.tentative.https.html
+ /LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-cache-storage-corp.tentative.https.html
+ /LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-cached-and-service-worker-responses.tentative.https.html
++/LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-dedicated-worker.tentative.https.html
+ /LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-subresource-corp.tentative.https.html
+ /LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/reporting.tentative.https.html
+ /LayoutTests/imported/w3c/web-platform-tests/html/document-isolation-policy/service-worker-coep-credentialless-proxy.https.tentative.window.js
+diff --git a/LayoutTests/ipc/scheduleresourceload-resume-bind-to-claimant-message-check.html b/LayoutTests/ipc/scheduleresourceload-resume-bind-to-claimant-message-check.html
+index b368a15702326..af5cfcab5e106 100644
+--- a/LayoutTests/ipc/scheduleresourceload-resume-bind-to-claimant-message-check.html
++++ b/LayoutTests/ipc/scheduleresourceload-resume-bind-to-claimant-message-check.html
+@@ -123,6 +123,7 @@
+         cspResponseHeaders: {},
+         parentFrameURL: { string: '' },
+         frameURL: { string: '' },
++        workerURL: { string: '' },
+         parentCrossOriginEmbedderPolicy: {
+             value: 0,
+             reportOnlyValue: 0,
+diff --git a/LayoutTests/platform/ios-site-isolation/TestExpectations b/LayoutTests/platform/ios-site-isolation/TestExpectations
+index 7f0c94c791c2f..7e2cf164685b7 100644
+--- a/LayoutTests/platform/ios-site-isolation/TestExpectations
++++ b/LayoutTests/platform/ios-site-isolation/TestExpectations
+@@ -80,6 +80,7 @@ imported/w3c/web-platform-tests/html/document-isolation-policy/no-secure-context
+ imported/w3c/web-platform-tests/html/document-isolation-policy/origin-agent-cluster.tentative.https.html [ Pass ]
+ imported/w3c/web-platform-tests/html/document-isolation-policy/partial-deployment.tentative.https.html [ Pass ]
+ imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-cached-and-service-worker-responses.tentative.https.html [ Pass ]
++imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-dedicated-worker.tentative.https.html [ Pass ]
+ imported/w3c/web-platform-tests/html/document-isolation-policy/reporting.tentative.https.html [ Pass ]
+ imported/w3c/web-platform-tests/html/document-isolation-policy/shared-array-buffer.tentative.https.html [ Pass ]
+ imported/w3c/web-platform-tests/html/document-isolation-policy/window-reuse.tentative.https.html [ Pass ]
+diff --git a/LayoutTests/platform/mac-site-isolation/TestExpectations b/LayoutTests/platform/mac-site-isolation/TestExpectations
+index 29c5131db87d6..475d66738255c 100644
+--- a/LayoutTests/platform/mac-site-isolation/TestExpectations
++++ b/LayoutTests/platform/mac-site-isolation/TestExpectations
+@@ -91,6 +91,7 @@ imported/w3c/web-platform-tests/html/document-isolation-policy/no-secure-context
+ imported/w3c/web-platform-tests/html/document-isolation-policy/origin-agent-cluster.tentative.https.html [ Pass ]
+ imported/w3c/web-platform-tests/html/document-isolation-policy/partial-deployment.tentative.https.html [ Pass ]
+ imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-cached-and-service-worker-responses.tentative.https.html [ Pass ]
++imported/w3c/web-platform-tests/html/document-isolation-policy/reporting-dedicated-worker.tentative.https.html [ Pass ]
+ imported/w3c/web-platform-tests/html/document-isolation-policy/reporting.tentative.https.html [ Pass ]
+ imported/w3c/web-platform-tests/html/document-isolation-policy/shared-array-buffer.tentative.https.html [ Pass ]
+ imported/w3c/web-platform-tests/html/document-isolation-policy/window-reuse.tentative.https.html [ Pass ]
+diff --git a/Source/WebCore/loader/ResourceLoaderOptions.h b/Source/WebCore/loader/ResourceLoaderOptions.h
+index 5f51ee73edf1e..9cb16b088390f 100644
+--- a/Source/WebCore/loader/ResourceLoaderOptions.h
++++ b/Source/WebCore/loader/ResourceLoaderOptions.h
+@@ -44,6 +44,7 @@
+ #include <WebCore/SharedWorkerIdentifier.h>
+ #include <WebCore/StoredCredentialsPolicy.h>
+ #include <wtf/HashSet.h>
++#include <wtf/URL.h>
+ #include <wtf/Vector.h>
+ #include <wtf/text/WTFString.h>
+ 
+@@ -249,6 +250,7 @@ struct ResourceLoaderOptions : public FetchOptions {
+     Markable<FetchIdentifier> navigationPreloadIdentifier;
+     String nonce;
+     FetchingWorkerIdentifier workerIdentifier;
++    URL workerURL;
+ };
+ 
+ } // namespace WebCore
+diff --git a/Source/WebCore/loader/ThreadableLoader.cpp b/Source/WebCore/loader/ThreadableLoader.cpp
+index 884c902e80e24..8d2463f303ef3 100644
+--- a/Source/WebCore/loader/ThreadableLoader.cpp
++++ b/Source/WebCore/loader/ThreadableLoader.cpp
+@@ -103,6 +103,8 @@ ThreadableLoaderOptions ThreadableLoaderOptions::isolatedCopy() const
+     copy.navigationPreloadIdentifier = this->navigationPreloadIdentifier;
+     copy.fetchPriority = this->fetchPriority;
+     copy.shouldEnableContentExtensionsCheck = this->shouldEnableContentExtensionsCheck;
++    copy.workerIdentifier = this->workerIdentifier;
++    copy.workerURL = this->workerURL.isolatedCopy();
+ 
+     // ThreadableLoaderOptions
+     copy.contentSecurityPolicyEnforcement = this->contentSecurityPolicyEnforcement;
+diff --git a/Source/WebCore/loader/WorkerThreadableLoader.cpp b/Source/WebCore/loader/WorkerThreadableLoader.cpp
+index 25fbe82824dc4..65e66974310f7 100644
+--- a/Source/WebCore/loader/WorkerThreadableLoader.cpp
++++ b/Source/WebCore/loader/WorkerThreadableLoader.cpp
+@@ -168,6 +168,8 @@ WorkerThreadableLoader::MainThreadBridge::MainThreadBridge(ThreadableLoaderClien
+     }
+     if (!optionsCopy->options.clientIdentifier)
+         optionsCopy->options.clientIdentifier = globalScope.identifier().object();
++    if (is<DedicatedWorkerGlobalScope>(globalScope))
++        optionsCopy->options.workerURL = globalScope.url().isolatedCopy();
+ 
+     if (RefPtr serviceWorkerGlobalScope = dynamicDowncast<ServiceWorkerGlobalScope>(globalScope)) {
+         InspectorInstrumentation::willSendRequest(*serviceWorkerGlobalScope, m_workerRequestIdentifier, request);
+diff --git a/Source/WebCore/workers/WorkerGlobalScope.cpp b/Source/WebCore/workers/WorkerGlobalScope.cpp
+index 18090fc4eae2f..29760b86e2f20 100644
+--- a/Source/WebCore/workers/WorkerGlobalScope.cpp
++++ b/Source/WebCore/workers/WorkerGlobalScope.cpp
+@@ -804,6 +804,8 @@ String WorkerGlobalScope::endpointURIForToken(const String& token) const
+ 
+ void WorkerGlobalScope::sendReportToEndpoints(const URL&, std::span<const String> /*endpointURIs*/, std::span<const String> /*endpointTokens*/, Ref<FormData>&&, ViolationReportType)
+ {
++    // FIXME: Parse Reporting-Endpoints for workers. A policy a worker inherits, such as Document-Isolation-Policy, names its owner's endpoints,
++    // which might need specification changes.
+     notImplemented();
+ }
+ 
+diff --git a/Source/WebKit/NetworkProcess/NetworkResourceLoadParameters.h b/Source/WebKit/NetworkProcess/NetworkResourceLoadParameters.h
+index 5e12e5db0795a..358c9191693ad 100644
+--- a/Source/WebKit/NetworkProcess/NetworkResourceLoadParameters.h
++++ b/Source/WebKit/NetworkProcess/NetworkResourceLoadParameters.h
+@@ -89,6 +89,7 @@ struct NetworkResourceLoadParameters {
+     std::optional<WebCore::ContentSecurityPolicyResponseHeaders> cspResponseHeaders { };
+     URL parentFrameURL { };
+     URL frameURL { };
++    URL workerURL { };
+     WebCore::CrossOriginEmbedderPolicy parentCrossOriginEmbedderPolicy { };
+     WebCore::CrossOriginEmbedderPolicy crossOriginEmbedderPolicy { };
+     WebCore::DocumentIsolationPolicy documentIsolationPolicy { };
+diff --git a/Source/WebKit/NetworkProcess/NetworkResourceLoadParameters.serialization.in b/Source/WebKit/NetworkProcess/NetworkResourceLoadParameters.serialization.in
+index 7d601d2c671b7..8a50b9ac5b681 100644
+--- a/Source/WebKit/NetworkProcess/NetworkResourceLoadParameters.serialization.in
++++ b/Source/WebKit/NetworkProcess/NetworkResourceLoadParameters.serialization.in
+@@ -62,6 +62,7 @@ enum class WebKit::NavigatingToAppBoundDomain : bool;
+     std::optional<WebCore::ContentSecurityPolicyResponseHeaders> cspResponseHeaders;
+     URL parentFrameURL;
+     URL frameURL;
++    URL workerURL;
+     WebCore::CrossOriginEmbedderPolicy parentCrossOriginEmbedderPolicy;
+     WebCore::CrossOriginEmbedderPolicy crossOriginEmbedderPolicy;
+     WebCore::DocumentIsolationPolicy documentIsolationPolicy;
+diff --git a/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp b/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp
+index 887b68618e12d..91c7eb09f7c82 100644
+--- a/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp
++++ b/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp
+@@ -916,12 +916,12 @@ bool NetworkResourceLoader::shouldInterruptWorkerLoadForCrossOriginEmbedderPolic
+         // An owner can only require CORP in a secure context, which its worker inherits.
+         auto responseCOEP = WebCore::obtainCrossOriginEmbedderPolicy(response, WebCore::IsSecureContext::Yes, nullptr);
+         if (m_parameters.crossOriginEmbedderPolicy.reportOnlyValue == WebCore::CrossOriginEmbedderPolicyValue::RequireCORP && responseCOEP.value == WebCore::CrossOriginEmbedderPolicyValue::UnsafeNone)
+-            sendCOEPInheritenceViolation(*this, m_parameters.frameURL.isValid() ? m_parameters.frameURL : aboutBlankURL(), m_parameters.crossOriginEmbedderPolicy.reportOnlyReportingEndpoint, COEPDisposition::Reporting, "worker initialization"_s, m_firstResponseURL);
++            sendCOEPInheritenceViolation(*this, contextURLForReport(), m_parameters.crossOriginEmbedderPolicy.reportOnlyReportingEndpoint, COEPDisposition::Reporting, "worker initialization"_s, m_firstResponseURL);
+ 
+         if (m_parameters.crossOriginEmbedderPolicy.value == WebCore::CrossOriginEmbedderPolicyValue::RequireCORP && responseCOEP.value == WebCore::CrossOriginEmbedderPolicyValue::UnsafeNone) {
+             String errorMessage = makeString("Refused to load '"_s, response.url().stringCenterEllipsizedToLength(), "' worker because of Cross-Origin-Embedder-Policy."_s);
+             send(Messages::WebPage::AddConsoleMessage { frameID(),  MessageSource::Security, MessageLevel::Error, errorMessage, coreIdentifier() }, pageID());
+-            sendCOEPInheritenceViolation(*this, m_parameters.frameURL.isValid() ? m_parameters.frameURL : aboutBlankURL(), m_parameters.crossOriginEmbedderPolicy.reportingEndpoint, COEPDisposition::Enforce, "worker initialization"_s, m_firstResponseURL);
++            sendCOEPInheritenceViolation(*this, contextURLForReport(), m_parameters.crossOriginEmbedderPolicy.reportingEndpoint, COEPDisposition::Enforce, "worker initialization"_s, m_firstResponseURL);
+             return true;
+         }
+     }
+@@ -2997,12 +2997,18 @@ WebCore::FrameIdentifier NetworkResourceLoader::frameIdentifierForReport() const
+ 
+ const URL& NetworkResourceLoader::contextURLForReport() const
+ {
++    if (m_parameters.workerURL.isValid())
++        return m_parameters.workerURL;
+     auto& url = isMainResource() ? m_parameters.parentFrameURL : m_parameters.frameURL;
+     return url.isValid() ? url : aboutBlankURL();
+ }
+ 
+ void NetworkResourceLoader::notifyReportObservers(Ref<Report>&& report)
+ {
++    if (auto& clientIdentifier = m_parameters.options.clientIdentifier; clientIdentifier && m_parameters.workerURL.isValid()) {
++        protect(connectionToWebProcess().connection())->send(Messages::NetworkProcessConnection::NotifyWorkerReportObservers { ScriptExecutionContextIdentifier { *clientIdentifier, connectionToWebProcess().webProcessIdentifier() }, report }, 0);
++        return;
++    }
+     send(Messages::WebPage::NotifyReportObservers { frameIdentifierForReport(), report }, pageID());
+ }
+ 
+@@ -3022,6 +3028,7 @@ void NetworkResourceLoader::sendReportToEndpoints(const URL& baseURL, std::span<
+             updatedEndpointTokens.append(token);
+     }
+ 
++    // FIXME: A worker's reports should go to the worker's endpoints, but workers don't parse Reporting-Endpoints, so this uses its owner document's.
+     auto [targetPageID, targetFrameID, targetConnection] = [&]() -> std::tuple<WebCore::PageIdentifier, WebCore::FrameIdentifier, Ref<NetworkConnectionToWebProcess>> {
+         if (auto& requester = m_parameters.navigationRequester; requester && requester->pageID && requester->frameID && requester->processIdentifier) {
+             if (RefPtr requesterConnection = protect(NetworkProcess::singleton())->webProcessConnection(*requester->processIdentifier))
+diff --git a/Source/WebKit/WebProcess/Network/NetworkProcessConnection.cpp b/Source/WebKit/WebProcess/Network/NetworkProcessConnection.cpp
+index 39e678a67dc25..18e47eb8a093e 100644
+--- a/Source/WebKit/WebProcess/Network/NetworkProcessConnection.cpp
++++ b/Source/WebKit/WebProcess/Network/NetworkProcessConnection.cpp
+@@ -73,7 +73,10 @@
+ #include <WebCore/NavigationScheduler.h>
+ #include <WebCore/Page.h>
+ #include <WebCore/PermissionController.h>
++#include <WebCore/Report.h>
++#include <WebCore/ReportingScope.h>
+ #include <WebCore/SharedBuffer.h>
++#include <WebCore/WorkerGlobalScope.h>
+ #include <pal/SessionID.h>
+ 
+ #if ENABLE(APPLE_PAY_REMOTE_UI)
+@@ -332,6 +335,14 @@ void NetworkProcessConnection::broadcastConsoleMessage(MessageSource source, Mes
+     });
+ }
+ 
++void NetworkProcessConnection::notifyWorkerReportObservers(ScriptExecutionContextIdentifier workerIdentifier, Ref<Report>&& report)
++{
++    ScriptExecutionContext::postTaskTo(workerIdentifier, [report = WTF::move(report)](ScriptExecutionContext& context) mutable {
++        if (RefPtr worker = dynamicDowncast<WorkerGlobalScope>(context))
++            protect(worker->reportingScope())->notifyReportObservers(WTF::move(report));
++    });
++}
++
+ void NetworkProcessConnection::loadCancelledDownloadRedirectRequestInFrame(WebCore::ResourceRequest&& request, WebCore::FrameIdentifier frameID, WebCore::PageIdentifier pageID)
+ {
+     if (RefPtr webPage = WebProcess::singleton().webPage(pageID); webPage && WebProcess::singleton().webFrame(frameID)) {
+diff --git a/Source/WebKit/WebProcess/Network/NetworkProcessConnection.h b/Source/WebKit/WebProcess/Network/NetworkProcessConnection.h
+index f8dba6db8ef80..295a0ef7577ef 100644
+--- a/Source/WebKit/WebProcess/Network/NetworkProcessConnection.h
++++ b/Source/WebKit/WebProcess/Network/NetworkProcessConnection.h
+@@ -40,6 +40,7 @@
+ 
+ namespace WebCore {
+ class RegistrableDomain;
++class Report;
+ class ResourceError;
+ class ResourceRequest;
+ class ResourceResponse;
+@@ -125,6 +126,7 @@ class NetworkProcessConnection final : public RefCounted<NetworkProcessConnectio
+ #endif
+ 
+     void broadcastConsoleMessage(MessageSource, MessageLevel, const String& message);
++    void notifyWorkerReportObservers(WebCore::ScriptExecutionContextIdentifier, Ref<WebCore::Report>&&);
+ 
+     void storageAccessPermissionChanged(const WebCore::RegistrableDomain& topFrameDomain, const WebCore::RegistrableDomain& subFrameDomain);
+ 
+diff --git a/Source/WebKit/WebProcess/Network/NetworkProcessConnection.messages.in b/Source/WebKit/WebProcess/Network/NetworkProcessConnection.messages.in
+index 2166ef7c89b72..35624f0bb624e 100644
+--- a/Source/WebKit/WebProcess/Network/NetworkProcessConnection.messages.in
++++ b/Source/WebKit/WebProcess/Network/NetworkProcessConnection.messages.in
+@@ -49,6 +49,7 @@ messages -> NetworkProcessConnection WantsDispatchMessage {
+     DropNonSerializableInProcessCache(WebCore::NonSerializedDataIdentifier identifier)
+ 
+     BroadcastConsoleMessage(enum:uint8_t JSC::MessageSource messageSource, enum:uint8_t JSC::MessageLevel messageLevel, String message)
++    NotifyWorkerReportObservers(WebCore::ScriptExecutionContextIdentifier workerIdentifier, Ref<WebCore::Report> report)
+     LoadCancelledDownloadRedirectRequestInFrame(WebCore::ResourceRequest request, WebCore::FrameIdentifier frameID, WebCore::PageIdentifier pageID)
+ 
+     StorageAccessPermissionChanged(WebCore::RegistrableDomain topFrameDomain, WebCore::RegistrableDomain subFrameDomain)
+diff --git a/Source/WebKit/WebProcess/Network/WebLoaderStrategy.cpp b/Source/WebKit/WebProcess/Network/WebLoaderStrategy.cpp
+index 6157157bf9d27..855ca82076516 100644
+--- a/Source/WebKit/WebProcess/Network/WebLoaderStrategy.cpp
++++ b/Source/WebKit/WebProcess/Network/WebLoaderStrategy.cpp
+@@ -510,6 +510,7 @@ void WebLoaderStrategy::scheduleLoadFromNetworkProcess(ResourceLoader& resourceL
+ 
+     if (resourceLoader.options().crossOriginEmbedderPolicy)
+         loadParameters.crossOriginEmbedderPolicy = *resourceLoader.options().crossOriginEmbedderPolicy;
++    loadParameters.workerURL = resourceLoader.options().workerURL;
+     
+     auto* webFrameLoaderClient = frame ? dynamicDowncast<WebLocalFrameLoaderClient>(frame->loader().client()) : nullptr;
+     RefPtr webFrame = webFrameLoaderClient ? &webFrameLoaderClient->webFrame() : nullptr;

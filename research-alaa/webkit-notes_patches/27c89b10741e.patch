@@ -1,0 +1,419 @@
+From 27c89b10741e268026a9dbe05673dc7c7d9212e5 Mon Sep 17 00:00:00 2001
+From: Sam Weinig <sam@webkit.org>
+Date: Mon, 23 Nov 2026 14:17:28 -0800
+Subject: [PATCH] Make WPT referrer-policy tests more reliable
+ https://bugs.webkit.org/show_bug.cgi?id=332776
+
+Reviewed by Darin Adler.
+
+Replace the fixed waits in the referrer-policy css-integration tests with a waitForReport()
+helper that polls the "report-headers" URL until the server has received the request.
+
+Upstream: https://github.com/web-platform-tests/wpt/pull/65581
+
+* LayoutTests/imported/w3c/web-platform-tests/common/security-features/resources/common.sub.js:
+* LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/child-css/external-import-stylesheet.html:
+* LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/child-css/internal-import-stylesheet-with-differentorigin-base-url-from-preload.tentative.html:
+* LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/child-css/internal-import-stylesheet-with-differentorigin-base-url.tentative.html:
+* LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/child-css/internal-import-stylesheet.html:
+* LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/child-css/internal-stylesheet-no-referrer.html:
+* LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/child-css/processing-instruction.html:
+* LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/css-test-helper.js:
+* LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/font-face/external-import-stylesheet.html:
+* LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/font-face/external-stylesheet.html:
+* LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/font-face/internal-import-stylesheet.html:
+* LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/font-face/internal-stylesheet-no-referrer.html:
+* LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/font-face/internal-stylesheet.html:
+* LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/font-face/processing-instruction.html:
+* LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/external-import-stylesheet.html:
+* LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/external-stylesheet.html:
+* LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/inline-style-with-color-scheme-no-referrer.html:
+* LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/inline-style-with-differentorigin-base-tag.tentative.html:
+* LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/inline-style.html:
+* LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/internal-import-stylesheet.html:
+* LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/internal-stylesheet-no-referrer.html:
+* LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/internal-stylesheet.html:
+* LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/presentation-attribute.html:
+* LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/processing-instruction.html:
+
+Canonical link: https://commits.webkit.org/327647@main
+---
+ .../security-features/resources/common.sub.js      | 14 ++++++++++++++
+ .../child-css/external-import-stylesheet.html      |  3 +--
+ ...rentorigin-base-url-from-preload.tentative.html |  3 +--
+ ...et-with-differentorigin-base-url.tentative.html |  3 +--
+ .../child-css/internal-import-stylesheet.html      |  3 +--
+ .../child-css/internal-stylesheet-no-referrer.html |  3 +--
+ .../child-css/processing-instruction.html          |  3 +--
+ .../css-integration/css-test-helper.js             |  9 +++------
+ .../font-face/external-import-stylesheet.html      |  3 +--
+ .../font-face/external-stylesheet.html             |  3 +--
+ .../font-face/internal-import-stylesheet.html      |  3 +--
+ .../font-face/internal-stylesheet-no-referrer.html |  3 +--
+ .../font-face/internal-stylesheet.html             |  3 +--
+ .../font-face/processing-instruction.html          |  3 +--
+ .../image/external-import-stylesheet.html          |  3 +--
+ .../css-integration/image/external-stylesheet.html |  3 +--
+ ...inline-style-with-color-scheme-no-referrer.html |  3 +--
+ ...le-with-differentorigin-base-tag.tentative.html |  3 +--
+ .../css-integration/image/inline-style.html        |  3 +--
+ .../image/internal-import-stylesheet.html          |  3 +--
+ .../image/internal-stylesheet-no-referrer.html     |  3 +--
+ .../css-integration/image/internal-stylesheet.html |  3 +--
+ .../image/presentation-attribute.html              |  3 +--
+ .../image/processing-instruction.html              |  3 +--
+ 24 files changed, 39 insertions(+), 50 deletions(-)
+
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/common/security-features/resources/common.sub.js b/LayoutTests/imported/w3c/web-platform-tests/common/security-features/resources/common.sub.js
+index 5c64926036b54..390b5347c6ab3 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/common/security-features/resources/common.sub.js
++++ b/LayoutTests/imported/w3c/web-platform-tests/common/security-features/resources/common.sub.js
+@@ -103,6 +103,20 @@ function timeoutPromise(t, ms) {
+   return new Promise(resolve => { t.step_timeout(resolve, ms); });
+ }
+ 
++/**
++ * Polls a "report-headers" URL until the server has received the request it
++ * reports on, rather than waiting a fixed time for that request to be made.
++ * @param {Test} t The test, used to poll with step_wait.
++ * @param {string} url The "report-headers" URL to poll.
++ * @return {Promise} A promise for the reported request, like requestViaXhr.
++ */
++async function waitForReport(t, url) {
++  let result = null;
++  await t.step_wait(async () => (result = await xhrRequest(url)) !== null,
++                    "The server never received the request.");
++  return wrapResult(result);
++}
++
+ /**
+  * Normalizes the target port for use in a URL. For default ports, this is the
+  *     empty string (omitted port), otherwise it's a colon followed by the port
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/child-css/external-import-stylesheet.html b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/child-css/external-import-stylesheet.html
+index a4bbddb5646fb..8a460ee3ba679 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/child-css/external-import-stylesheet.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/child-css/external-import-stylesheet.html
+@@ -32,8 +32,7 @@
+             link.onload = resolve;
+             document.head.appendChild(link);
+           })
+-          .then(() => timeoutPromise(css_test, 1000))
+-          .then(() => requestViaXhr(check_url))
++          .then(() => waitForReport(css_test, check_url))
+           .then(function(message) {
+               assert_own_property(message, "headers");
+               assert_equals(message.referrer, undefined);
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/child-css/internal-import-stylesheet-with-differentorigin-base-url-from-preload.tentative.html b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/child-css/internal-import-stylesheet-with-differentorigin-base-url-from-preload.tentative.html
+index 4d2228c9a3187..2fb98d8fb27c5 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/child-css/internal-import-stylesheet-with-differentorigin-base-url-from-preload.tentative.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/child-css/internal-import-stylesheet-with-differentorigin-base-url-from-preload.tentative.html
+@@ -34,8 +34,7 @@
+               </style>`;
+         frame.srcdoc = contents;
+         document.body.appendChild(frame);
+-        return timeoutPromise(css_test, 1000)
+-          .then(() => requestViaXhr(check_url))
++        return waitForReport(css_test, check_url)
+           .then(function (message) {
+             assert_own_property(message, "headers");
+             assert_own_property(message, "referrer");
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/child-css/internal-import-stylesheet-with-differentorigin-base-url.tentative.html b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/child-css/internal-import-stylesheet-with-differentorigin-base-url.tentative.html
+index 7130e2a14aeeb..bfed72b1d48ab 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/child-css/internal-import-stylesheet-with-differentorigin-base-url.tentative.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/child-css/internal-import-stylesheet-with-differentorigin-base-url.tentative.html
+@@ -33,8 +33,7 @@
+       style.appendChild(document.createTextNode("@import url('" + css_url +
+         "');"));
+       document.head.appendChild(style);
+-      return timeoutPromise(css_test, 1000)
+-        .then(() => requestViaXhr(check_url))
++      return waitForReport(css_test, check_url)
+         .then(function (message) {
+           assert_own_property(message, "headers");
+           assert_own_property(message, "referrer");
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/child-css/internal-import-stylesheet.html b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/child-css/internal-import-stylesheet.html
+index 32adf5adcad47..e54f8c6f0b947 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/child-css/internal-import-stylesheet.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/child-css/internal-import-stylesheet.html
+@@ -27,8 +27,7 @@
+         style.type = 'text/css';
+         style.appendChild(document.createTextNode("@import url('" + css_url + "');"));
+         document.head.appendChild(style);
+-        return timeoutPromise(css_test, 1000)
+-          .then(() => requestViaXhr(check_url))
++        return waitForReport(css_test, check_url)
+           .then(function(message) {
+               assert_own_property(message, "headers");
+               assert_own_property(message, "referrer");
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/child-css/internal-stylesheet-no-referrer.html b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/child-css/internal-stylesheet-no-referrer.html
+index 78258840bb844..0bac366fec673 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/child-css/internal-stylesheet-no-referrer.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/child-css/internal-stylesheet-no-referrer.html
+@@ -25,8 +25,7 @@
+         let style = document.createElement("style");
+         style.textContent = "@import url('" + css_url + "');";
+         document.head.appendChild(style);
+-        return timeoutPromise(css_test, 1000)
+-          .then(() => requestViaXhr(import_url))
++        return waitForReport(css_test, import_url)
+           .then(function(message) {
+               assert_own_property(message, "headers");
+               assert_own_property(message, "referrer");
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/child-css/processing-instruction.html b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/child-css/processing-instruction.html
+index 56db82c1d3c96..7e5300bab176e 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/child-css/processing-instruction.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/child-css/processing-instruction.html
+@@ -29,8 +29,7 @@
+           document.createProcessingInstruction(
+             "xml-stylesheet", "href=\"" +css_url + "\" type=\"text/css\"");
+         document.insertBefore(processingInstruction, document.firstChild);
+-        return timeoutPromise(css_test, 1000)
+-          .then(() => requestViaXhr(check_url))
++        return waitForReport(css_test, check_url)
+           .then(function(message) {
+                 assert_own_property(message, "headers");
+                 assert_own_property(message, "referrer");
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/css-test-helper.js b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/css-test-helper.js
+index dc97ccc063bd4..b56319c0d1c82 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/css-test-helper.js
++++ b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/css-test-helper.js
+@@ -28,12 +28,9 @@ function runSvgTests(testProperties, testDescription, testFunction) {
+ 
+     promise_test(t => {
+       testFunction(current);
+-      return timeoutPromise(t, 800)
+-        .then(() => {
+-            let check_url = url_prefix + "svg.py" + "?id=" + current.id +
+-                            "&report-headers";
+-            return requestViaFetch(check_url);
+-          })
++      let check_url = url_prefix + "svg.py" + "?id=" + current.id +
++                      "&report-headers";
++      return waitForReport(t, check_url)
+         .then(message => {
+             assert_own_property(message, "headers");
+             assert_own_property(message, "referrer");
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/font-face/external-import-stylesheet.html b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/font-face/external-import-stylesheet.html
+index ac26aa2828ff3..0f205e1239028 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/font-face/external-import-stylesheet.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/font-face/external-import-stylesheet.html
+@@ -36,8 +36,7 @@
+             link.onload = resolve;
+             document.head.appendChild(link);
+           })
+-          .then(() => timeoutPromise(css_test, 1000))
+-          .then(() => requestViaXhr(font_url))
++          .then(() => waitForReport(css_test, font_url))
+           .then(function(message) {
+               assert_own_property(message, "headers");
+               assert_own_property(message, "referrer");
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/font-face/external-stylesheet.html b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/font-face/external-stylesheet.html
+index fa21a1d53f730..6adfd34564ac5 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/font-face/external-stylesheet.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/font-face/external-stylesheet.html
+@@ -30,8 +30,7 @@
+             link.onload = resolve;
+             document.head.appendChild(link);
+           })
+-          .then(() => timeoutPromise(css_test, 1000))
+-          .then(() => requestViaXhr(font_url))
++          .then(() => waitForReport(css_test, font_url))
+           .then(function(message) {
+               assert_own_property(message, "headers");
+               assert_own_property(message, "referrer");
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/font-face/internal-import-stylesheet.html b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/font-face/internal-import-stylesheet.html
+index d2c8ae754fe86..b65ccbbd546fa 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/font-face/internal-import-stylesheet.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/font-face/internal-import-stylesheet.html
+@@ -27,8 +27,7 @@
+         let style = document.createElement("style");
+         style.textContent = "@import url('" + css_url + "');";
+         document.head.appendChild(style);
+-        return timeoutPromise(css_test, 1000)
+-          .then(() => requestViaXhr(font_url))
++        return waitForReport(css_test, font_url)
+           .then(function(message) {
+               assert_own_property(message, "headers");
+               assert_own_property(message, "referrer");
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/font-face/internal-stylesheet-no-referrer.html b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/font-face/internal-stylesheet-no-referrer.html
+index 6afd0384c2648..baa351a3ad600 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/font-face/internal-stylesheet-no-referrer.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/font-face/internal-stylesheet-no-referrer.html
+@@ -27,8 +27,7 @@
+         let style = document.createElement("style");
+         style.textContent = "@font-face { font-family: 'wpt'; font-style: normal; font-weight: normal; src: url(" + css_url + "); format('truetype'); } body { font-family: 'wpt';}";
+         document.head.appendChild(style);
+-        return timeoutPromise(css_test, 1000)
+-          .then(() => requestViaXhr(font_url))
++        return waitForReport(css_test, font_url)
+           .then(function(message) {
+               assert_own_property(message, "headers");
+               assert_own_property(message, "referrer");
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/font-face/internal-stylesheet.html b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/font-face/internal-stylesheet.html
+index 43aa37151b404..7f338969a75ed 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/font-face/internal-stylesheet.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/font-face/internal-stylesheet.html
+@@ -27,8 +27,7 @@
+         let style = document.createElement("style");
+         style.textContent = "@font-face { font-family: 'wpt'; font-style: normal; font-weight: normal; src: url(" + css_url + "); format('truetype'); } body { font-family: 'wpt';}";
+         document.head.appendChild(style);
+-        return timeoutPromise(css_test, 1000)
+-          .then(() => requestViaXhr(font_url))
++        return waitForReport(css_test, font_url)
+           .then(function(message) {
+               assert_own_property(message, "headers");
+               assert_own_property(message, "referrer");
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/font-face/processing-instruction.html b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/font-face/processing-instruction.html
+index 6c864afd9ae2a..e39b715a69c58 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/font-face/processing-instruction.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/font-face/processing-instruction.html
+@@ -33,8 +33,7 @@
+           document.createProcessingInstruction(
+             "xml-stylesheet", "href=\"" + css_url + "\" type=\"text/css\"");
+         document.insertBefore(processingInstruction, document.firstChild);
+-        return timeoutPromise(css_test, 1000)
+-          .then(() => requestViaXhr(font_url))
++        return waitForReport(css_test, font_url)
+           .then(function(message) {
+               assert_own_property(message, "headers");
+               assert_own_property(message, "referrer");
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/external-import-stylesheet.html b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/external-import-stylesheet.html
+index 15aae6f82479c..f3b5f5ba627c7 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/external-import-stylesheet.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/external-import-stylesheet.html
+@@ -36,8 +36,7 @@
+             link.onload = resolve;
+             document.head.appendChild(link);
+           })
+-          .then(() => timeoutPromise(css_test, 1000))
+-          .then(() => requestViaXhr(img_url))
++          .then(() => waitForReport(css_test, img_url))
+           .then(function(message) {
+               assert_own_property(message, "headers");
+               assert_own_property(message, "referrer");
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/external-stylesheet.html b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/external-stylesheet.html
+index eed146dac0f4a..9286d96ff3a88 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/external-stylesheet.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/external-stylesheet.html
+@@ -30,8 +30,7 @@
+             link.onload = resolve;
+             document.head.appendChild(link);
+           })
+-          .then(() => timeoutPromise(css_test, 1000))
+-          .then(() => requestViaXhr(img_url))
++          .then(() => waitForReport(css_test, img_url))
+           .then(function(message) {
+               assert_own_property(message, "headers");
+               assert_own_property(message, "referrer");
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/inline-style-with-color-scheme-no-referrer.html b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/inline-style-with-color-scheme-no-referrer.html
+index 2cfa8f6e757c9..00b99891cbd9a 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/inline-style-with-color-scheme-no-referrer.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/inline-style-with-color-scheme-no-referrer.html
+@@ -28,8 +28,7 @@
+ 
+         let div = document.querySelector("div.styled");
+         div.setAttribute("style", "background-image: url(" + css_url + ")");
+-        return timeoutPromise(css_test, 1000)
+-          .then(() => requestViaXhr(img_url))
++        return waitForReport(css_test, img_url)
+           .then(function(message) {
+               assert_own_property(message, "headers");
+               assert_own_property(message, "referrer");
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/inline-style-with-differentorigin-base-tag.tentative.html b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/inline-style-with-differentorigin-base-tag.tentative.html
+index 091afd832ab35..caf1e382e9ea6 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/inline-style-with-differentorigin-base-tag.tentative.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/inline-style-with-differentorigin-base-tag.tentative.html
+@@ -30,8 +30,7 @@
+ 
+     var div = document.querySelector("div.styled");
+     div.style = "content:url(" + css_url + ")";
+-    return timeoutPromise(css_test, 1000)
+-      .then(() => requestViaXhr(img_url))
++    return waitForReport(css_test, img_url)
+       .then(function(message) {
+         assert_own_property(message, "headers");
+         assert_own_property(message, "referrer");
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/inline-style.html b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/inline-style.html
+index 1e94b3df2cd90..3edc3c583bcfe 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/inline-style.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/inline-style.html
+@@ -23,8 +23,7 @@
+ 
+         var div = document.querySelector("div.styled");
+         div.style = "content:url(" + css_url + ")";
+-        return timeoutPromise(css_test, 1000)
+-          .then(() => requestViaXhr(img_url))
++        return waitForReport(css_test, img_url)
+           .then(function(message) {
+               assert_own_property(message, "headers");
+               assert_own_property(message, "referrer");
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/internal-import-stylesheet.html b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/internal-import-stylesheet.html
+index 75ca554381ea6..9bc15706d0405 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/internal-import-stylesheet.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/internal-import-stylesheet.html
+@@ -27,8 +27,7 @@
+         style.type = 'text/css';
+         style.appendChild(document.createTextNode("@import url('" + css_url + "');"));
+         document.head.appendChild(style);
+-        return timeoutPromise(css_test, 1000)
+-          .then(() => requestViaXhr(img_url))
++        return waitForReport(css_test, img_url)
+           .then(function(message) {
+               assert_own_property(message, "headers");
+               assert_own_property(message, "referrer");
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/internal-stylesheet-no-referrer.html b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/internal-stylesheet-no-referrer.html
+index ad22bbcadffb3..971a72d940b33 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/internal-stylesheet-no-referrer.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/internal-stylesheet-no-referrer.html
+@@ -27,8 +27,7 @@
+         let style = document.createElement("style");
+         style.textContent = ".styled { background-image: url(" + css_url + "); }";
+         document.head.appendChild(style);
+-        return timeoutPromise(css_test, 1000)
+-          .then(() => requestViaXhr(image_url))
++        return waitForReport(css_test, image_url)
+           .then(function(message) {
+               assert_own_property(message, "headers");
+               assert_own_property(message, "referrer");
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/internal-stylesheet.html b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/internal-stylesheet.html
+index caef85329feaa..a2e177cfb6393 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/internal-stylesheet.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/internal-stylesheet.html
+@@ -25,8 +25,7 @@
+         style.type = 'text/css';
+         style.appendChild(document.createTextNode("div.styled::before { content:url(" + css_url + ")}"));
+         document.head.appendChild(style);
+-        return timeoutPromise(css_test, 1000)
+-          .then(() => requestViaXhr(img_url))
++        return waitForReport(css_test, img_url)
+           .then(function(message) {
+               assert_own_property(message, "headers");
+               assert_own_property(message, "referrer");
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/presentation-attribute.html b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/presentation-attribute.html
+index df5593b218f32..892442b5a6678 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/presentation-attribute.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/presentation-attribute.html
+@@ -20,8 +20,7 @@
+         var img_url = css_url + "&report-headers";
+ 
+         document.body.background = css_url;
+-        return timeoutPromise(css_test, 1000)
+-          .then(() => requestViaXhr(img_url))
++        return waitForReport(css_test, img_url)
+           .then(function(message) {
+               assert_own_property(message, "headers");
+               assert_own_property(message, "referrer");
+diff --git a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/processing-instruction.html b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/processing-instruction.html
+index 5d88fcbb6db76..2ed2bb17b4ec0 100644
+--- a/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/processing-instruction.html
++++ b/LayoutTests/imported/w3c/web-platform-tests/referrer-policy/css-integration/image/processing-instruction.html
+@@ -26,8 +26,7 @@
+ 
+         var processingInstruction = document.createProcessingInstruction("xml-stylesheet", "href=\"" + css_url + "\" type=\"text/css\"");
+         document.insertBefore(processingInstruction, document.firstChild);
+-        return timeoutPromise(css_test, 1000)
+-          .then(() => requestViaXhr(img_url))
++        return waitForReport(css_test, img_url)
+           .then(function(message) {
+               assert_own_property(message, "headers");
+               assert_own_property(message, "referrer");

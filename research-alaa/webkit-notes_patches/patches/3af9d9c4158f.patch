@@ -1,0 +1,462 @@
+From 3af9d9c4158f411fb4f7f5207a4faeaa5fa87f4f Mon Sep 17 00:00:00 2001
+From: David Kilzer <ddkilzer@apple.com>
+Date: Wed, 25 Nov 2026 02:55:39 -0800
+Subject: [PATCH] IDL preprocessor ignores #ifdef, #ifndef, and
+ RC_REMOVE_SEC_ACCEL_* <https://bugs.webkit.org/show_bug.cgi?id=332714>
+ <rdar://193422133>
+
+Reviewed by Chris Dumez.
+
+An IDL change must be guarded by the same condition as the C++ change
+it binds, or the two builds disagree about which code exists.
+`preprocessor.pm` got several guards wrong: it could not read `#ifdef`
+or `#ifndef`, treated `!defined(X)` and `!X` as always true, and never
+saw `RC_REMOVE_SEC_ACCEL_*`, which `generate-platform-args` did not
+collect for the generators or for Swift.
+
+Stop the build on any condition `preprocessor.pm` cannot evaluate,
+rather than silently picking a branch.  That includes
+`RELEASE_SECURITY_UPDATE(n)`, which it treated as always true.
+
+Based on a patch by Chris Dumez <cdumez@apple.com> in
+321067.780@safari-7626-branch (672a63405231).
+
+Tests: Tools/Scripts/webkitperl/preprocessor_unittest/applyPreprocessor.pl
+       Tools/Scripts/webkitperl/preprocessor_unittest/generatePlatformArgs.pl
+
+* Source/WTF/Scripts/generate-platform-args:
+(platform_defines_from_dM):
+* Source/WebCore/bindings/scripts/preprocessor.pm:
+(applyPreprocessor):
+(_evaluatePreprocessorDirectives):
+(_stripTrailingComment): Add.
+(_evaluateCondition):
+* Tools/Scripts/webkitperl/preprocessor_unittest/applyPreprocessor.pl: Add.
+* Tools/Scripts/webkitperl/preprocessor_unittest/generatePlatformArgs.pl: Add.
+* Tools/Scripts/webkitperl/preprocessor_unittest/resources/platform/wtf/Platform.h: Add.
+
+Canonical link: https://commits.webkit.org/327759@main
+---
+ Source/WTF/Scripts/generate-platform-args     |  12 +-
+ .../WebCore/bindings/scripts/preprocessor.pm  |  56 ++++++---
+ .../applyPreprocessor.pl                      | 116 ++++++++++++++++++
+ .../generatePlatformArgs.pl                   |  96 +++++++++++++++
+ .../resources/platform/wtf/Platform.h         |  34 +++++
+ 5 files changed, 288 insertions(+), 26 deletions(-)
+ create mode 100755 Tools/Scripts/webkitperl/preprocessor_unittest/applyPreprocessor.pl
+ create mode 100755 Tools/Scripts/webkitperl/preprocessor_unittest/generatePlatformArgs.pl
+ create mode 100644 Tools/Scripts/webkitperl/preprocessor_unittest/resources/platform/wtf/Platform.h
+
+diff --git a/Source/WTF/Scripts/generate-platform-args b/Source/WTF/Scripts/generate-platform-args
+index 78ae7f163a4ca..5096334ef0ffd 100755
+--- a/Source/WTF/Scripts/generate-platform-args
++++ b/Source/WTF/Scripts/generate-platform-args
+@@ -27,18 +27,18 @@ import sys
+ #   define names to --output (or stdout) for the generators' --defines-file.
+ 
+ DEFINE_RE = re.compile(r'^#define (\w+) (.+)', re.MULTILINE)
+-PLATFORM_PREFIX_RE = re.compile(r'^(HAVE_|USE_|ENABLE_|WTF_PLATFORM|ASSERT_|LOG_|RELEASE_LOG_)')
++PLATFORM_PREFIX_RE = re.compile(r'^(HAVE_|USE_|ENABLE_|WTF_PLATFORM|ASSERT_|LOG_|RELEASE_LOG_|RC_REMOVE_SEC_ACCEL_)')
+ NEGATION_RE = re.compile(r'^!\s*(\w+)$')
+ STL_FEATURE_MACRO_RE = re.compile(r'^#define (__cpp_lib_\w+) (.+)', re.MULTILINE)
+ 
+ 
+ def platform_defines_from_dM(stdout):
+     """Parse `clang -E -dM` output and return the names of the truthy
+-    HAVE_/USE_/ENABLE_/WTF_PLATFORM_/ASSERT_/LOG_/RELEASE_LOG_ macros. Resolves
+-    simple macro indirection and negation (`!NAME`): clang -dM emits macros
+-    alphabetically rather than topologically, so a macro may reference
+-    another we have not yet seen; iterate to a fixed point with a bound to
+-    avoid recursive definitions looping forever."""
++    HAVE_/USE_/ENABLE_/WTF_PLATFORM_/ASSERT_/LOG_/RELEASE_LOG_/RC_REMOVE_SEC_ACCEL_
++    macros. Resolves simple macro indirection and negation (`!NAME`): clang
++    -dM emits macros alphabetically rather than topologically, so a macro may
++    reference another we have not yet seen; iterate to a fixed point with a
++    bound to avoid recursive definitions looping forever."""
+     definitions = {}
+     for m in re.finditer(DEFINE_RE, stdout):
+         name = m.group(1)
+diff --git a/Source/WebCore/bindings/scripts/preprocessor.pm b/Source/WebCore/bindings/scripts/preprocessor.pm
+index e2798d4079b80..9254d9d1bbed0 100644
+--- a/Source/WebCore/bindings/scripts/preprocessor.pm
++++ b/Source/WebCore/bindings/scripts/preprocessor.pm
+@@ -59,18 +59,21 @@ sub applyPreprocessor
+     }
+ 
+     # The file has preprocessor directives. Evaluate simple
+-    # #if defined(X) && X / #if !(defined(X) && X) / #elif / #else / #endif
++    # #if defined(X) && X / #if !(defined(X) && X) / #ifdef / #elif / #else / #endif
+     # patterns in Perl instead of forking clang.
+     my %macros;
+     if ($defines) {
+         $macros{$_} = 1 for grep { $_ } split(/\s+/, $defines =~ s/"//gr);
+     }
+-    return split(/^/m, _evaluatePreprocessorDirectives($content, \%macros));
++    return split(/^/m, _evaluatePreprocessorDirectives($content, \%macros, $fileName));
+ }
+ 
+-# Simple #if / #elif / #else / #endif evaluator. Supports:
++# Simple #if / #elif / #else / #endif evaluator. Any other condition is an error. Supports:
++#   #ifdef X
++#   #ifndef X
+ #   #if defined(X) && X
+-#   #if defined(X)
++#   #if defined(X) / #if !defined(X)
++#   #if X / #if !X
+ #   #if defined(X) && X && defined(Y) && Y  (conjunctions)
+ #   #if !(defined(X) && X)                  (negation)
+ #   #elif <any of the #if conditions above>
+@@ -80,25 +83,31 @@ sub applyPreprocessor
+ #   Nesting
+ sub _evaluatePreprocessorDirectives
+ {
+-    my ($content, $macros) = @_;
++    my ($content, $macros, $fileName) = @_;
+     my $output = "";
+     # Stack of [emittingBeforeThisIf, anyBranchWasTaken].
+     my @ifStack = ();
+     my $emitting = 1;
+ 
+     for my $line (split(/^/m, $content)) {
+-        if ($line =~ /^\s*#\s*if\s+(.*)/) {
+-            my $cond = _evaluateCondition($1, $macros);
++        if ($line =~ /^\s*#\s*if(n?)def\s+(\w+)/) {
++            my $cond = $emitting && $macros->{$2} ? 1 : 0;
++            $cond = !$cond if $1 && $emitting;
++            push @ifStack, [$emitting, $cond];
++            $emitting = $emitting && $cond;
++        } elsif ($line =~ /^\s*#\s*if\s+(.*)/) {
++            # Like the C preprocessor, leave conditions inside an excluded block unevaluated.
++            my $cond = $emitting ? _evaluateCondition(_stripTrailingComment($1), $macros, $fileName) : 0;
+             push @ifStack, [$emitting, $cond];
+             $emitting = $emitting && $cond;
+         } elsif ($line =~ /^\s*#\s*elif\s+(.*)/) {
+             my $frame = $ifStack[-1];
+-            if ($frame->[1]) {
++            if ($frame->[1] || !$frame->[0]) {
+                 $emitting = 0;
+             } else {
+-                my $cond = _evaluateCondition($1, $macros);
++                my $cond = _evaluateCondition(_stripTrailingComment($1), $macros, $fileName);
+                 $frame->[1] = $cond;
+-                $emitting = $frame->[0] && $cond;
++                $emitting = $cond;
+             }
+         } elsif ($line =~ /^\s*#\s*else\b/) {
+             my $frame = $ifStack[-1];
+@@ -113,34 +122,41 @@ sub _evaluatePreprocessorDirectives
+     return $output;
+ }
+ 
++sub _stripTrailingComment
++{
++    my $expr = shift;
++    $expr =~ s{\s*//.*$}{}s;
++    return $expr;
++}
++
+ sub _evaluateCondition
+ {
+-    my ($expr, $macros) = @_;
++    my ($expr, $macros, $fileName) = @_;
+ 
+     # Handle negation: "!(defined(X) && X)"
+     if ($expr =~ /^\s*!\s*\((.+)\)\s*$/) {
+-        return _evaluateCondition($1, $macros) ? 0 : 1;
++        return _evaluateCondition($1, $macros, $fileName) ? 0 : 1;
+     }
+ 
+     # Handle parenthesized expression: "(defined(X) && X)"
+     if ($expr =~ /^\s*\((.+)\)\s*$/) {
+-        return _evaluateCondition($1, $macros);
++        return _evaluateCondition($1, $macros, $fileName);
+     }
+ 
+     # Handle conjunctions: "defined(X) && X && defined(Y) && Y"
+     my @parts = split(/\s*&&\s*/, $expr);
++    my $result = 1;
+     for my $part (@parts) {
+         $part =~ s/^\s+|\s+$//g;
+-        if ($part =~ /^\(?defined\((\w+)\)\)?$/) {
+-            return 0 unless $macros->{$1};
+-        } elsif ($part =~ /^(\w+)$/) {
+-            return 0 unless $macros->{$1};
++        if ($part =~ /^(!?)\s*\(?defined\s*\(\s*(\w+)\s*\)\)?$/) {
++            $result = 0 unless $1 ? !$macros->{$2} : $macros->{$2};
++        } elsif ($part =~ /^(!?)\s*(\w+)$/) {
++            $result = 0 unless $1 ? !$macros->{$2} : $macros->{$2};
+         } else {
+-            # Unrecognized expression — conservatively treat as true.
+-            next;
++            die "$fileName: cannot evaluate '$part' in '$expr'; use only the forms listed above _evaluatePreprocessorDirectives in preprocessor.pm\n";
+         }
+     }
+-    return 1;
++    return $result;
+ }
+ 
+ 1;
+diff --git a/Tools/Scripts/webkitperl/preprocessor_unittest/applyPreprocessor.pl b/Tools/Scripts/webkitperl/preprocessor_unittest/applyPreprocessor.pl
+new file mode 100755
+index 0000000000000..2bbccc3d4e094
+--- /dev/null
++++ b/Tools/Scripts/webkitperl/preprocessor_unittest/applyPreprocessor.pl
+@@ -0,0 +1,116 @@
++#!/usr/bin/env perl
++
++# Copyright (C) 2026 Apple Inc. All rights reserved.
++#
++# Redistribution and use in source and binary forms, with or without
++# modification, are permitted provided that the following conditions
++# are met:
++# 1.  Redistributions of source code must retain the above copyright
++#     notice, this list of conditions and the following disclaimer.
++# 2.  Redistributions in binary form must reproduce the above copyright
++#     notice, this list of conditions and the following disclaimer in the
++#     documentation and/or other materials provided with the distribution.
++#
++# THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS'' AND ANY
++# EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
++# WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++# DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS BE LIABLE FOR ANY
++# DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
++# (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
++# LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
++# ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++# (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
++# SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++
++# Unit tests for applyPreprocessor() in Source/WebCore/bindings/scripts/preprocessor.pm.
++
++use strict;
++use warnings;
++
++use File::Spec;
++use File::Temp qw(tempfile);
++use FindBin;
++use Test::More;
++
++use lib File::Spec->catdir($FindBin::Bin, "..", "..", "..", "..", "Source", "WebCore", "bindings", "scripts");
++require preprocessor;
++
++sub preprocess
++{
++    my ($content, $defines) = @_;
++    my ($fh, $fileName) = tempfile(SUFFIX => ".idl", UNLINK => 1);
++    print $fh $content;
++    close($fh);
++    return join("", applyPreprocessor($fileName, $defines));
++}
++
++my $sarGuard = "#ifdef RC_REMOVE_SEC_ACCEL_5\nold\n#else\nnew\n#endif // RC_REMOVE_SEC_ACCEL_5\n";
++is(preprocess($sarGuard, "RC_REMOVE_SEC_ACCEL_5"), "old\n", "#ifdef keeps its block when the macro is defined");
++is(preprocess($sarGuard, ""), "new\n", "#ifdef takes #else when the macro is undefined");
++
++my $ifndef = "#ifndef RC_REMOVE_SEC_ACCEL_5\nnew\n#endif\n";
++is(preprocess($ifndef, ""), "new\n", "#ifndef keeps its block when the macro is undefined");
++is(preprocess($ifndef, "RC_REMOVE_SEC_ACCEL_5"), "", "#ifndef drops its block when the macro is defined");
++
++my $ifdefElif = "#ifdef A\na\n#elif defined(B)\nb\n#else\nc\n#endif\n";
++is(preprocess($ifdefElif, "B"), "b\n", "#elif follows a false #ifdef");
++is(preprocess($ifdefElif, "A B"), "a\n", "#elif is skipped after a true #ifdef");
++
++is(preprocess("#if defined(X) && X\n#ifdef Y\ninner\n#endif\n#endif\nafter\n", "Y"), "after\n",
++    "#ifdef nested in a false #if stays dropped");
++
++my $notDefined = "#if !defined(RC_REMOVE_SEC_ACCEL_5)\nnew\n#else\nold\n#endif\n";
++is(preprocess($notDefined, "RC_REMOVE_SEC_ACCEL_5"), "old\n", "!defined(X) is false when X is defined");
++is(preprocess($notDefined, ""), "new\n", "!defined(X) is true when X is undefined");
++is(preprocess("#if !X\nnew\n#endif\n", "X"), "", "!X is false when X is defined");
++is(preprocess("#if defined(A) && !defined(B)\nab\n#endif\n", "A B"), "", "!defined(X) combines with other terms");
++is(preprocess("#if defined(A) && !defined(B)\nab\n#endif\n", "A"), "ab\n", "!defined(X) in a conjunction is true when X is undefined");
++is(preprocess("#if !defined(RC_REMOVE_SEC_ACCEL_5) // fixed\nnew\n#else\nold\n#endif\n", "RC_REMOVE_SEC_ACCEL_5"), "old\n",
++    "a trailing comment does not change a condition");
++is(preprocess("#if defined(X) && X\nx\n#elif !defined(RC_REMOVE_SEC_ACCEL_5) // fixed\nnew\n#endif\n", ""), "new\n",
++    "a trailing comment does not change an #elif condition");
++
++my $existingForms = <<'END';
++#if defined(ENABLE_FOO) && ENABLE_FOO
++foo
++#endif
++#if defined(ENABLE_BAR) && ENABLE_BAR
++bar
++#else
++notBar
++#endif
++#if !(defined(ENABLE_FOO) && ENABLE_FOO)
++notFoo
++#endif
++#ifdef RC_REMOVE_SEC_ACCEL_5
++original
++#else
++fixed
++#endif // RC_REMOVE_SEC_ACCEL_5
++#ifndef RC_REMOVE_SEC_ACCEL_5
++added
++#endif
++#if defined(RC_REMOVE_SEC_ACCEL_5) && RC_REMOVE_SEC_ACCEL_5
++originalToo
++#endif
++END
++is(preprocess($existingForms, "ENABLE_FOO"), "foo\nnotBar\nfixed\nadded\n",
++    "existing directive forms without RC_REMOVE_SEC_ACCEL_5");
++is(preprocess($existingForms, "ENABLE_FOO RC_REMOVE_SEC_ACCEL_5"), "foo\nnotBar\noriginal\noriginalToo\n",
++    "existing directive forms with RC_REMOVE_SEC_ACCEL_5");
++
++for my $condition ("defined(A) || defined(B)", "ENABLE(FOO)", "RELEASE_SECURITY_UPDATE(6)", "VERSION >= 2", "defined A") {
++    eval { preprocess("#if $condition\nnew\n#endif\n", "A B ENABLE_FOO VERSION") };
++    like($@, qr/cannot evaluate .*\Q$condition\E/, "an unrecognized condition stops preprocessing: $condition");
++}
++eval { preprocess("#if defined(A) && A\na\n#elif defined(B) || defined(C)\nb\n#endif\n", "") };
++like($@, qr/cannot evaluate .*\Qdefined(B) || defined(C)\E/, "an unrecognized #elif condition stops preprocessing when the #elif is reached");
++eval { preprocess("#if defined(A) && A && defined(B) || defined(C)\nnew\n#endif\n", "") };
++like($@, qr/cannot evaluate .*\Qdefined(B) || defined(C)\E/, "an unrecognized term after a false term stops preprocessing");
++
++is(preprocess("#if defined(A) && A\na\n#elif defined(B) || defined(C)\nb\n#endif\n", "A"), "a\n",
++    "an #elif after a taken branch is not evaluated");
++is(preprocess("#if defined(X) && X\n#if defined(A) || defined(B)\na\n#elif VERSION >= 2\nb\n#else\nc\n#endif\n#endif\nafter\n", "A"), "after\n",
++    "unrecognized conditions inside an excluded block are not evaluated");
++
++done_testing();
+diff --git a/Tools/Scripts/webkitperl/preprocessor_unittest/generatePlatformArgs.pl b/Tools/Scripts/webkitperl/preprocessor_unittest/generatePlatformArgs.pl
+new file mode 100755
+index 0000000000000..62c2230274d6e
+--- /dev/null
++++ b/Tools/Scripts/webkitperl/preprocessor_unittest/generatePlatformArgs.pl
+@@ -0,0 +1,96 @@
++#!/usr/bin/env perl
++
++# Copyright (C) 2026 Apple Inc. All rights reserved.
++#
++# Redistribution and use in source and binary forms, with or without
++# modification, are permitted provided that the following conditions
++# are met:
++# 1.  Redistributions of source code must retain the above copyright
++#     notice, this list of conditions and the following disclaimer.
++# 2.  Redistributions in binary form must reproduce the above copyright
++#     notice, this list of conditions and the following disclaimer in the
++#     documentation and/or other materials provided with the distribution.
++#
++# THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS'' AND ANY
++# EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
++# WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++# DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS BE LIABLE FOR ANY
++# DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
++# (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
++# LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
++# ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++# (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
++# SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++
++
++# Unit tests for the define names Source/WTF/Scripts/generate-platform-args passes to the generators and Swift.
++
++use strict;
++use warnings;
++
++use File::Spec;
++use File::Temp qw(tempdir);
++use FindBin;
++use Test::More;
++
++my $generatePlatformArgs = File::Spec->catfile($FindBin::Bin, "..", "..", "..", "..", "Source", "WTF", "Scripts", "generate-platform-args");
++my $platformHeaders = File::Spec->catdir($FindBin::Bin, "resources", "platform");
++
++my $clang = `/bin/sh -c 'command -v clang' 2>/dev/null`;
++chomp($clang);
++
++sub securityAccelerationNames
++{
++    my $names = shift;
++    return [sort grep { /^(RC_REMOVE_SEC_ACCEL_|LOG_FOO|UNRELATED_NAME)/ } keys %$names];
++}
++
++SKIP: {
++    skip "clang is not installed", 6 unless $clang;
++
++    my @clangCommand = ($clang, "-x", "c++", "-E", "-P", "-dM", "-I", $platformHeaders, "-include", "wtf/Platform.h",
++        "-DRC_REMOVE_SEC_ACCEL_5", "-DLOG_FOO=1", "-DUNRELATED_NAME=1", "/dev/null");
++
++    my $command = join(" ", map { "'$_'" } ($generatePlatformArgs, "--print-feature-defines", "--", @clangCommand));
++    my %names = map { $_ => 1 } split(/\n/, `$command 2>/dev/null`);
++    is($? >> 8, 0, "generate-platform-args --print-feature-defines succeeds");
++    is_deeply(securityAccelerationNames(\%names), ["LOG_FOO", "RC_REMOVE_SEC_ACCEL_5"],
++        "RC_REMOVE_SEC_ACCEL_ names reach the generators");
++
++    my $outputDirectory = tempdir(CLEANUP => 1);
++    my $cmakeconfig = File::Spec->catfile($outputDirectory, "cmakeconfig.h");
++    my $response = File::Spec->catfile($outputDirectory, "platform-swift-args.resp");
++    open(my $fh, ">", $cmakeconfig) or die "Cannot write $cmakeconfig";
++    print $fh "#define ENABLE_CMAKE_FEATURE 1\n";
++    close($fh);
++    $command = join(" ", map { "'$_'" } ($generatePlatformArgs, "--cmake", "--output", $response, "--cmakeconfig", $cmakeconfig, "--", @clangCommand));
++    `$command 2>/dev/null`;
++    is($? >> 8, 0, "generate-platform-args --cmake succeeds");
++    open($fh, "<", $response) or die "Cannot read $response";
++    %names = map { chomp; /^-D(\w+)$/ ? ($1 => 1) : () } <$fh>;
++    close($fh);
++    is_deeply(securityAccelerationNames(\%names), ["LOG_FOO", "RC_REMOVE_SEC_ACCEL_5"], "--cmake passes RC_REMOVE_SEC_ACCEL_ names to Swift");
++
++    SKIP: {
++        skip "xcrun is not installed", 2 unless -x "/usr/bin/xcrun";
++
++        $outputDirectory = tempdir(CLEANUP => 1);
++        local $ENV{ARCHS} = "arm64";
++        local $ENV{BUILT_PRODUCTS_DIR} = $platformHeaders;
++        local $ENV{CLANG_CXX_LANGUAGE_STANDARD} = "c++2b";
++        local $ENV{DERIVED_FILES_DIR} = $outputDirectory;
++        local $ENV{GCC_PREPROCESSOR_DEFINITIONS} = "RC_REMOVE_SEC_ACCEL_5 LOG_FOO=1 UNRELATED_NAME=1";
++        local $ENV{LLVM_TARGET_TRIPLE_OS_VERSION} = "macos14.0";
++        local $ENV{LLVM_TARGET_TRIPLE_VENDOR} = "apple";
++        local $ENV{SCRIPT_OUTPUT_FILE_0} = File::Spec->catfile($outputDirectory, "platform-enabled-swift-args.arm64.resp");
++        `'$generatePlatformArgs' 2>/dev/null`;
++        is($? >> 8, 0, "generate-platform-args in an Xcode build succeeds");
++        open($fh, "<", $ENV{SCRIPT_OUTPUT_FILE_0}) or die "Cannot read $ENV{SCRIPT_OUTPUT_FILE_0}";
++        %names = map { chomp; s/^-D//r => 1 } <$fh>;
++        close($fh);
++        is_deeply(securityAccelerationNames(\%names), ["LOG_FOO", "RC_REMOVE_SEC_ACCEL_5"],
++            "an Xcode build passes RC_REMOVE_SEC_ACCEL_ names to Swift and the generators");
++    }
++}
++
++done_testing();
+diff --git a/Tools/Scripts/webkitperl/preprocessor_unittest/resources/platform/wtf/Platform.h b/Tools/Scripts/webkitperl/preprocessor_unittest/resources/platform/wtf/Platform.h
+new file mode 100644
+index 0000000000000..f42febc928424
+--- /dev/null
++++ b/Tools/Scripts/webkitperl/preprocessor_unittest/resources/platform/wtf/Platform.h
+@@ -0,0 +1,34 @@
++/*
++ * Copyright (C) 2026 Apple Inc. All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++// Test stand-in for wtf/Platform.h.
++
++#pragma once
++
++#define ENABLE_FROM_PLATFORM_H 1
++
++namespace WTF {
++enum class PlatformHeaderOutputTag { };
++}

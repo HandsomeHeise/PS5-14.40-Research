@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>14.40 pointer / drag reachability</title>
+<style>
+  body{background:#0e1014;color:#d6dae2;font:14px/1.5 ui-monospace,Consolas,monospace;margin:0;padding:18px}
+  h1{font-size:15px;color:#7fd1ae;margin:0 0 6px}
+  p.sub{color:#6c7686;font-size:12px;margin:0 0 10px}
+  #pad{position:relative;height:120px;border:1px dashed #2c3a4c;margin-bottom:12px}
+  #scroll{height:110px;overflow:auto;border:1px solid #2c3a4c;margin-bottom:12px}
+  #scroll div{height:600px;background:linear-gradient(#1a2230,#0e1014)}
+  select{background:#1a2230;color:#cfe4dc;border:1px solid #2c3a4c}
+  #stat{white-space:pre-wrap;font-size:12px;color:#9aa4b2;border-top:1px solid #232833;padding-top:10px;margin-top:10px}
+  .good{color:#7fd1ae}.bad{color:#d98a8a}
+</style>
+</head>
+<body>
+<h1>pointer / drag reachability census</h1>
+<p class="sub">
+  Does the console cursor produce a press, a move while pressed, and selection/scroll from it?
+  Candidate B (frame lifetime across autoscroll) is only reachable if mousedown is followed by
+  mousemove with buttons&amp;1. Every event is counted; a summary beacon flushes every 2 s.
+  Try: move the cursor, press and hold on the dashed pad and drag, click inside the scrolling
+  box, click and drag over the list, click into the frame below.
+</p>
+<div id="pad"></div>
+<div id="scroll"><div></div></div>
+<select id="list" multiple size="6">
+  <option>alpha</option><option>bravo</option><option>charlie</option>
+  <option>delta</option><option>echo</option><option>foxtrot</option>
+</select>
+<iframe id="frame" style="width:100%;height:90px;border:1px solid #2c3a4c;margin-top:10px"
+        srcdoc="&lt;body style='background:#12151b;color:#cfe4dc;font:12px monospace;margin:0'&gt;
+        &lt;div id=box style='height:400px;padding:6px'&gt;subframe: click and drag here&lt;/div&gt;
+        &lt;script&gt;
+        ['pointerdown','pointermove','pointerup','mousedown','mousemove','mouseup','dragstart','selectstart']
+          .forEach(function(t){ document.addEventListener(t,function(e){
+            parent.postMessage({src:'frame',t:t,b:e.buttons,c:e.clientX+','+e.clientY},'*'); },true); });
+        &lt;/script&gt;&lt;/body&gt;"></iframe>
+
+<div id="stat">waiting for input</div>
+
+<script src="../lib/probe.js"></script>
+<script>
+(function () {
+  R.init("pointer-census");
+  var stat = document.getElementById("stat");
+  var counts = {}, last = {}, order = [];
+  var dragSeen = false, pressSeen = false, moveWhileDown = 0;
+  var dirty = false;
+
+  function note(t, e, src) {
+    counts[t] = (counts[t] || 0) + 1;
+    last[t] = { b: e.buttons, x: e.clientX, y: e.clientY, src: src || "top" };
+    if (order.indexOf(t) === -1) order.push(t);
+    if (t === "mousedown" && e.buttons & 1) pressSeen = true;
+    if (t === "mousemove" && (e.buttons & 1)) moveWhileDown++;
+    if (t === "dragstart") dragSeen = true;
+    dirty = true;
+  }
+
+  ["pointerdown","pointermove","pointerup","mousedown","mousemove","mouseup",
+   "click","dragstart","drag","selectstart","selectionchange"].forEach(function (t) {
+    window.addEventListener(t, function (e) {
+      note(t, e && typeof e.buttons === "number" ? e : { buttons: 0, clientX: -1, clientY: -1 }, "top");
+    }, true);
+  });
+  window.addEventListener("message", function (ev) {
+    var d = ev.data || {};
+    if (d.src !== "frame") return;
+    note("frame:" + d.t, { buttons: d.b, clientX: -1, clientY: -1 }, "frame");
+  });
+  window.addEventListener("scroll", function () { note("scroll", { buttons: 0, clientX: -1, clientY: -1 }, "top"); }, true);
+
+  var selCount = 0;
+  document.addEventListener("selectionchange", function () { selCount++; });
+
+  function summary(tag) {
+    return {
+      tag: tag, press: pressSeen, drag: dragSeen, moveDown: moveWhileDown,
+      sel: selCount, types: Object.keys(counts).sort(),
+      counts: counts, last: last
+    };
+  }
+
+  setInterval(function () {
+    if (!dirty) return;
+    dirty = false;
+    R.event("summary", summary("tick"));
+    R.flushNow();
+    stat.textContent =
+      "press=" + pressSeen + " drag=" + dragSeen + " moveDown=" + moveWhileDown +
+      " sel=" + selCount + "\n" + JSON.stringify(counts);
+  }, 2000);
+
+  window.addEventListener("pagehide", function () {
+    R.event("final", summary("pagehide"));
+    R.flushNow();
+  });
+
+  R.event("ready", { fw: R.firmware });
+  R.flushNow();
+})();
+</script>
+</body>
+</html>

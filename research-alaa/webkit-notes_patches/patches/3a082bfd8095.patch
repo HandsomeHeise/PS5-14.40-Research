@@ -1,0 +1,213 @@
+From 3a082bfd8095491595e3fb68beb85b5448c146ed Mon Sep 17 00:00:00 2001
+From: Anne van Kesteren <annevk@annevk.nl>
+Date: Fri, 16 Oct 2026 01:36:13 -0700
+Subject: [PATCH] A response-time process swap aborts the page's Navigation API
+ navigation https://bugs.webkit.org/show_bug.cgi?id=327514 rdar://189990530
+
+Reviewed by Basuke Suzuki.
+
+When a navigation's response needs another process, as for COOP and Enhanced
+Security, and no provisional page is loading it, the UI process tells the old
+process to stop loading. WebPage::stopLoadingDueToProcessSwap() did this through
+stopLoading(), which calls FrameLoader::stopForUserCancel() on every root frame,
+and that aborts the ongoing Navigation API navigation. So a
+navigation.navigate() that went on to succeed in the new process fired
+navigateerror, and its committed and finished promises rejected with AbortError,
+in the old document.
+
+FrameLoader::stopForUserCancel() and the shared part of WebPage::stopLoading()
+now take an AbortOngoingNavigation argument. A process swap passes No for the
+main frame, which stops its loads without aborting the Navigation API
+navigation, as the policy-time swap path already does. Other root frames are
+still stopped as before. stopForUserCancel()'s other argument becomes
+DeferCheckLoadComplete instead of a bool.
+
+Test: Tools/TestWebKitAPI/Tests/WebKit/WKWebView/ProcessSwapOnNavigation.mm
+Canonical link: https://commits.webkit.org/323939@main
+---
+ Source/WebCore/loader/FrameLoader.cpp         | 11 +++--
+ Source/WebCore/loader/FrameLoader.h           |  2 +-
+ Source/WebCore/loader/FrameLoaderTypes.h      |  2 +
+ Source/WebCore/page/LocalDOMWindow.cpp        |  2 +-
+ Source/WebKit/WebProcess/WebPage/WebPage.cpp  | 13 ++++--
+ Source/WebKit/WebProcess/WebPage/WebPage.h    |  2 +
+ .../WKWebView/ProcessSwapOnNavigation.mm      | 40 +++++++++++++++++++
+ 7 files changed, 63 insertions(+), 9 deletions(-)
+
+diff --git a/Source/WebCore/loader/FrameLoader.cpp b/Source/WebCore/loader/FrameLoader.cpp
+index 3df4dc107aef1..a81f5a6d8795c 100644
+--- a/Source/WebCore/loader/FrameLoader.cpp
++++ b/Source/WebCore/loader/FrameLoader.cpp
+@@ -2411,16 +2411,19 @@ void FrameLoader::stopAllLoadersAndCheckCompleteness()
+     m_checkingLoadCompleteForDetachment = false;
+ }
+ 
+-void FrameLoader::stopForUserCancel(bool deferCheckLoadComplete)
++void FrameLoader::stopForUserCancel(DeferCheckLoadComplete deferCheckLoadComplete, AbortOngoingNavigation abortOngoingNavigation)
+ {
+     if (m_inStopForBackForwardCache)
+         return;
+     // Calling stopAllLoaders can cause the frame to be deallocated, including the frame loader.
+     Ref frame = m_frame.get();
+ 
+-    stopAllLoaders();
++    {
++        SetForScope doNotAbortNavigationAPI { m_doNotAbortNavigationAPI, m_doNotAbortNavigationAPI || abortOngoingNavigation == AbortOngoingNavigation::No };
++        stopAllLoaders();
++    }
+ 
+-    if (frame->document()->settings().navigationAPIEnabled()) {
++    if (abortOngoingNavigation == AbortOngoingNavigation::Yes && frame->document()->settings().navigationAPIEnabled()) {
+         if (RefPtr window = frame->document()->window())
+             protect(window->navigation())->abortOngoingNavigationIfNeeded();
+     }
+@@ -2433,7 +2436,7 @@ void FrameLoader::stopForUserCancel(bool deferCheckLoadComplete)
+         protect(view->layoutContext())->layout();
+ #endif
+ 
+-    if (deferCheckLoadComplete)
++    if (deferCheckLoadComplete == DeferCheckLoadComplete::Yes)
+         scheduleCheckLoadComplete();
+     else if (frame->page())
+         checkLoadComplete();
+diff --git a/Source/WebCore/loader/FrameLoader.h b/Source/WebCore/loader/FrameLoader.h
+index 51faec628aa5a..f25b470b956f1 100644
+--- a/Source/WebCore/loader/FrameLoader.h
++++ b/Source/WebCore/loader/FrameLoader.h
+@@ -168,7 +168,7 @@ class FrameLoader final : public CanMakeWeakPtr<FrameLoader> {
+     // FIXME: These are all functions which stop loads. We have too many.
+     void stopAllLoadersAndCheckCompleteness();
+     WEBCORE_EXPORT void stopAllLoaders(ClearProvisionalItem = ClearProvisionalItem::Yes, StopLoadingPolicy = StopLoadingPolicy::PreventDuringUnloadEvents);
+-    WEBCORE_EXPORT void stopForUserCancel(bool deferCheckLoadComplete = false);
++    WEBCORE_EXPORT void stopForUserCancel(DeferCheckLoadComplete = DeferCheckLoadComplete::No, AbortOngoingNavigation = AbortOngoingNavigation::Yes);
+     void stopForBackForwardCache();
+     void stop();
+     void stopLoading(UnloadEventPolicy);
+diff --git a/Source/WebCore/loader/FrameLoaderTypes.h b/Source/WebCore/loader/FrameLoaderTypes.h
+index 5ff481b96f6cc..aea61aad25ba4 100644
+--- a/Source/WebCore/loader/FrameLoaderTypes.h
++++ b/Source/WebCore/loader/FrameLoaderTypes.h
+@@ -166,6 +166,8 @@ enum ShouldReplaceDocumentIfJavaScriptURL {
+ 
+ enum class IsMainResourceLoad : bool { No, Yes };
+ enum class LockHistory : bool { No, Yes };
++enum class AbortOngoingNavigation : bool { No, Yes };
++enum class DeferCheckLoadComplete : bool { No, Yes };
+ enum class LockBackForwardList : bool { No, Yes };
+ enum class AllowNavigationToInvalidURL : bool { No, Yes };
+ enum class HasInsecureContent : bool { No, Yes };
+diff --git a/Source/WebCore/page/LocalDOMWindow.cpp b/Source/WebCore/page/LocalDOMWindow.cpp
+index a47675dda5a0f..fcc8f626dac8b 100644
+--- a/Source/WebCore/page/LocalDOMWindow.cpp
++++ b/Source/WebCore/page/LocalDOMWindow.cpp
+@@ -1237,7 +1237,7 @@ void LocalDOMWindow::stop()
+     SetForScope isStopping { m_isStopping, true };
+     // We must check whether the load is complete asynchronously, because we might still be parsing
+     // the document until the callstack unwinds.
+-    frame->loader().stopForUserCancel(true);
++    frame->loader().stopForUserCancel(DeferCheckLoadComplete::Yes);
+ }
+ 
+ void LocalDOMWindow::alert(const String& message)
+diff --git a/Source/WebKit/WebProcess/WebPage/WebPage.cpp b/Source/WebKit/WebProcess/WebPage/WebPage.cpp
+index 623f14618f250..b854bd9c88425 100644
+--- a/Source/WebKit/WebProcess/WebPage/WebPage.cpp
++++ b/Source/WebKit/WebProcess/WebPage/WebPage.cpp
+@@ -2852,23 +2852,30 @@ void WebPage::loadSimulatedRequestAndResponse(LoadParameters&& loadParameters, R
+ }
+ 
+ void WebPage::stopLoading()
++{
++    stopLoadingInRootFrames(AbortOngoingNavigation::Yes);
++}
++
++// Only the main frame's Navigation API navigation can be left alone.
++void WebPage::stopLoadingInRootFrames(AbortOngoingNavigation abortOngoingNavigation)
+ {
+     if (!m_page)
+         return;
+ 
+     SendStopResponsivenessTimer stopper;
+ 
++    RefPtr localMainFrame = m_page->localMainFrame();
+     for (Ref frame : copyToVectorOf<Ref<LocalFrame>>(m_page->rootFrames()))
+-        frame->loader().stopForUserCancel();
++        frame->loader().stopForUserCancel(DeferCheckLoadComplete::No, frame.ptr() == localMainFrame ? abortOngoingNavigation : AbortOngoingNavigation::Yes);
+ 
+-    if (RefPtr localMainFrame = m_page->localMainFrame())
++    if (localMainFrame)
+         localMainFrame->loader().completePageTransitionIfNeeded();
+ }
+ 
+ void WebPage::stopLoadingDueToProcessSwap()
+ {
+     SetForScope isStoppingLoadingDueToProcessSwap(m_isStoppingLoadingDueToProcessSwap, true);
+-    stopLoading();
++    stopLoadingInRootFrames(AbortOngoingNavigation::No);
+ }
+ 
+ void WebPage::keepBlobURLAliveForNewWindowNavigation(URL&& blobURL, std::optional<SecurityOriginData>&& topOrigin)
+diff --git a/Source/WebKit/WebProcess/WebPage/WebPage.h b/Source/WebKit/WebProcess/WebPage/WebPage.h
+index 016449f3caa59..2c922b35cb244 100644
+--- a/Source/WebKit/WebProcess/WebPage/WebPage.h
++++ b/Source/WebKit/WebProcess/WebPage/WebPage.h
+@@ -2332,6 +2332,8 @@ class WebPage final : public API::ObjectImpl<API::Object::Type::BundlePage>, pub
+ 
+     void constructFrameTree(WebFrame& parent, const FrameTreeCreationParameters&);
+ 
++    void stopLoadingInRootFrames(WebCore::AbortOngoingNavigation);
++
+     void updateThrottleState();
+ 
+     // IPC::MessageSender
+diff --git a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/ProcessSwapOnNavigation.mm b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/ProcessSwapOnNavigation.mm
+index 7d22c7b5ec6df..7dc2927bfe67d 100644
+--- a/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/ProcessSwapOnNavigation.mm
++++ b/Tools/TestWebKitAPI/Tests/WebKit/WKWebView/ProcessSwapOnNavigation.mm
+@@ -8075,6 +8075,46 @@ HTTPServer server({
+     EXPECT_WK_STREQ(server.request("/destination.html"_s).URL.absoluteString, [[createdWebView _mainFrameURL] absoluteString]);
+ }
+ 
++TEST(ProcessSwap, COOPSwapDoesNotAbortNavigationAPINavigation)
++{
++    using namespace TestWebKitAPI;
++    HTTPServer server({
++        { "/source.html"_s, { "<script>navigation.onnavigateerror = event => webkit.messageHandlers.testHandler.postMessage('navigateerror ' + event.error.name);</script>source"_s } },
++        { "/destination.html"_s, { { { "Content-Type"_s, "text/html"_s }, { "Cross-Origin-Opener-Policy"_s, "same-origin"_s } }, "destination"_s } },
++    }, HTTPServer::Protocol::Https);
++
++    RetainPtr processPool = adoptNS([[WKProcessPool alloc] _initWithConfiguration:psonProcessPoolConfiguration().get()]);
++    RetainPtr webViewConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
++    [webViewConfiguration setProcessPool:processPool.get()];
++    for (_WKFeature *feature in [WKPreferences _features]) {
++        if ([feature.key isEqualToString:@"CrossOriginOpenerPolicyEnabled"])
++            [[webViewConfiguration preferences] _setEnabled:YES forFeature:feature];
++    }
++
++    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
++    RetainPtr navigationDelegate = adoptNS([TestNavigationDelegate new]);
++    [navigationDelegate allowAnyTLSCertificate];
++    [webView setNavigationDelegate:navigationDelegate.get()];
++    RetainPtr messages = adoptNS([NSMutableArray<NSString *> new]);
++    [webView performAfterReceivingAnyMessage:^(NSString *message) {
++        [messages addObject:message];
++    }];
++
++    [webView loadRequest:server.request("/source.html"_s)];
++    [navigationDelegate waitForDidFinishNavigation];
++    pid_t sourceProcess = [webView _webProcessIdentifier];
++
++    // The same-origin navigation stays in its process until the COOP response arrives, so the old process is told to stop.
++    [webView evaluateJavaScript:@"const { committed, finished } = navigation.navigate('/destination.html'); committed.catch(error => webkit.messageHandlers.testHandler.postMessage('committed ' + error.name)); finished.catch(error => webkit.messageHandlers.testHandler.postMessage('finished ' + error.name)); true" completionHandler:nil];
++    [navigationDelegate waitForDidFinishNavigation];
++    EXPECT_WK_STREQ([webView URL].absoluteString, server.request("/destination.html"_s).URL.absoluteString);
++    EXPECT_NE([webView _webProcessIdentifier], sourceProcess);
++
++    // Messages from the old document would have arrived by now.
++    Util::runFor(0.2_s);
++    EXPECT_EQ([messages count], 0u);
++}
++
+ TEST(ProcessSwap, COOPAndCOEPOn304Response)
+ {
+     using namespace TestWebKitAPI;

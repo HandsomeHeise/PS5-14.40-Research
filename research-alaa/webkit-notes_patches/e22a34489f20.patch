@@ -1,0 +1,55 @@
+From e22a34489f206258a25aa2838b9c82123afa2d43 Mon Sep 17 00:00:00 2001
+From: Anthony Tarbinian <a_tarbinian@apple.com>
+Date: Thu, 8 Oct 2026 06:27:39 -0700
+Subject: [PATCH] REGRESSION(321717@main): [ iOS ]
+ http/tests/security/cross-origin-iframe-fetch-after-crash.html is a constant
+ timeout with site isolation (TIMEOUT)
+ https://bugs.webkit.org/show_bug.cgi?id=326524 rdar://189316955
+
+Reviewed by Charlie Wolfe.
+
+321717@main added a per-process allow-list of WebPageProxyIdentifiers to the
+network process. After a network process crash, the UIProcess creates the new
+network process's allow-list in getNetworkProcessConnection() using only
+WebProcessProxy::mainPages(). Under site isolation, a process hosting only a
+cross-origin subframe is not in mainPages(), so its page identifier is never
+restored and its subsequent loads are silently dropped.
+
+This patch fixes this by creating the allow-list from
+WebProcessProxy::pages() in
+NetworkProcessProxy::getNetworkProcessConnection(). pages() includes
+remote pages which were skipped by mainPages().
+
+The original loop also set up CORS-disabling pattern, so I split up the
+loop into two loops and kept the behavior of the CORS code the same with
+mainPages().
+
+Covered by existing test: http/tests/security/cross-origin-iframe-fetch-after-crash.html
+
+* Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp:
+(WebKit::NetworkProcessProxy::getNetworkProcessConnection):
+(WebKit::NetworkProcessProxy::addAllowedWebPageProxyIdentifier):
+
+Canonical link: https://commits.webkit.org/323101@main
+---
+ Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp b/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp
+index c6ebbe876876b..23de622f1fa8b 100644
+--- a/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp
++++ b/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp
+@@ -356,10 +356,12 @@ void NetworkProcessProxy::getNetworkProcessConnection(WebProcessProxy& webProces
+     parameters.ignoreInvalidMessageForTesting = webProcessProxy.ignoreInvalidMessageForTesting();
+ #endif
+     parameters.sharedPreferencesForWebProcess = *webProcessProxy.sharedPreferencesForWebProcess();
+-    for (Ref page : webProcessProxy.mainPages()) {
++    for (Ref page : webProcessProxy.pages()) {
+         parameters.allowedWebPageProxyIdentifiers.append(page->identifier());
+         if (page->configuration().shouldRelaxThirdPartyCookieBlocking() == ShouldRelaxThirdPartyCookieBlocking::Yes)
+             parameters.pagesWithRelaxedThirdPartyCookieBlocking.append(page->identifier());
++    }
++    for (Ref page : webProcessProxy.mainPages()) {
+         if (!page->corsDisablingPatterns().isEmpty())
+             parameters.corsDisablingPatternsPerPage.add(page->webPageIDInMainFrameProcess(), page->corsDisablingPatterns());
+     }

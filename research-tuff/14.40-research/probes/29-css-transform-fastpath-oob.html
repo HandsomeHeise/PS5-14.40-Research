@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>14.40 transform fast-path bounds</title>
+<style>
+  body{background:#0e1014;color:#d6dae2;font:14px/1.55 ui-monospace,Consolas,monospace;margin:0;padding:20px;max-width:960px}
+  h1{font-size:16px;color:#7fd1ae;margin:0 0 4px}
+  p.sub{color:#6c7686;margin:0 0 12px;font-size:12px}
+  button{background:#1a2230;color:#cfe4dc;border:1px solid #2c3a4c;padding:8px 14px;border-radius:4px;font:inherit;cursor:pointer}
+  #out,#log{white-space:pre-wrap;font-size:12px;color:#9aa4b2;border-top:1px solid #232833;padding-top:10px;margin-top:12px}
+  #stage{position:absolute;left:-9999px;top:0}
+</style>
+</head>
+<body>
+<h1>Transform fast-path bounds</h1>
+<p class="sub">
+  <code>parseSimpleTransformValue</code> gates only on 9 chars, then reads <code>pos[9]</code>,
+  <code>pos[10]</code> and <code>pos[11]</code>. <code>"translate"</code> is 9 bytes,
+  <code>"translatez"</code> / <code>"translate3d"</code> are 10. Every candidate goes through
+  <code>style.transform</code>, <code>cssText</code> and <code>setProperty</code>, repeated, with
+  a beacon before and after each string so a death localizes to one candidate.
+  <br>CVE-2025-24209 / bug 286462.
+</p>
+<button id="run">run</button>
+<div id="out"></div>
+<div id="log"></div>
+<div id="stage"></div>
+
+<script src="lib/probe.js"></script>
+<script>
+(function () {
+  "use strict";
+
+  var R = window.R.init("29-css-transform-fastpath-oob");
+  var stage = document.getElementById("stage");
+  var out = document.getElementById("out");
+
+  var REPS = 256;
+  var m = /[?&]reps=(\d+)/.exec(location.search);
+  if (m) REPS = Math.max(1, Math.min(20000, parseInt(m[1], 10)));
+
+  /* Strings of length 8..16 that reach the translate branch or sit next to it.
+     Anything >= 9 passes kShortestValidTransformStringLength. */
+  var CANDIDATES = [
+    "translate",        /* 9  -> pos[9] OOB */
+    "translatez",       /* 10 -> pos[10] OOB */
+    "translatey",       /* 10 */
+    "translatex",       /* 10 */
+    "translate3",       /* 10 -> c9='3', pos[10] OOB */
+    "translate3d",      /* 10 -> pos[10] and pos[11] OOB */
+    "translat",         /* 8  -> rejected by length gate, control */
+    "translatx",        /* 9  -> branch fails on prefix, control */
+    "translate(",       /* 10 -> c9='(' in bounds */
+    "translate3d(",     /* 11 -> all reads in bounds */
+    "translate3d(1",    /* 12 */
+    "translate3d(1,",   /* 13 */
+    "translate3d(1,2",  /* 14 */
+    "translate3d(1,2,3",/* 15 */
+    "translate3d(1,2,3)",/* 16 */
+    "translatez\u0000",  /* 11, NUL inline */
+    "translate\u00e9",   /* 10, forces 16-bit string */
+    "translat\u00e9",    /* 9,  forces 16-bit, prefix fails */
+    /* controls: must parse and produce a matrix, proves the fast path is live */
+    "translate3d(1px,2px,3px)",
+    "translatex(1px)",
+    "translate(1px,2px)",
+    "rotate(1deg)"
+  ];
+
+  /* The exact order from the upstream layout test. */
+  var ORDERED = ["translatez", "translate3d"];
+
+  var live = [];
+  var api = [
+    { name: "style.transform", set: function (el, s) { el.style.transform = s; } },
+    { name: "style.cssText", set: function (el, s) { el.style.cssText = "transform: " + s; } },
+    { name: "setProperty", set: function (el, s) { el.style.setProperty("transform", s, ""); } }
+  ];
+
+  function observe(el) {
+    var spec = "";
+    try { spec = el.style.transform; } catch (e) { spec = "<err>"; }
+    var comp = "";
+    try { comp = getComputedStyle(el).transform; } catch (e) { comp = "<err>"; }
+    /* offsetWidth forces the style/layout pass that consumes the parsed value. */
+    var w = el.offsetWidth;
+    return { spec: spec, comp: comp, w: w, n: el.style.length };
+  }
+
+  function supported(s) {
+    try { return CSS.supports("transform", s); } catch (e) { return "<err>"; }
+  }
+
+  function sweep(apiIndex, cand) {
+    var a = api[apiIndex];
+    var el = document.createElement("div");
+    el.style.width = "10px";
+    el.style.height = "10px";
+    stage.appendChild(el);
+    live.push(el);
+
+    var rec = { api: a.name, s: cand, len: cand.length, sup: supported(cand) };
+    R.event("try", rec);
+
+    var last = null;
+    for (var i = 0; i < REPS; i++) {
+      el.style.transform = "";
+      el.style.cssText = "";
+      try { a.set(el, cand); } catch (e) {
+        R.event("set-throw", { s: cand, api: a.name, err: String(e && e.message).slice(0, 80) });
+        break;
+      }
+      last = observe(el);
+    }
+    R.event("res", { api: a.name, s: cand, len: cand.length, spec: last && last.spec,
+                     comp: last && last.comp, w: last && last.w });
+    if (el.parentNode) el.parentNode.removeChild(el);
+    return last;
+  }
+
+  function orderedTest() {
+    /* Same element, same order as the upstream test: the first assignment leaves the
+       parser in the state the second one trips over. */
+    var el = document.createElement("div");
+    stage.appendChild(el);
+    live.push(el);
+    R.event("ordered-start", { seq: ORDERED.join(" -> ") });
+    for (var i = 0; i < REPS; i++) {
+      el.style.transform = ORDERED[0];
+      el.style.transform = ORDERED[1];
+      el.style.transform = "";
+      el.style.transform = ORDERED[0];
+      var o = observe(el);
+      if (i === 0) R.event("ordered-res", o);
+    }
+    R.event("ordered-done", { last: observe(el), comp: getComputedStyle(el).transform });
+    if (el.parentNode) el.parentNode.removeChild(el);
+  }
+
+  function run() {
+    R.event("detect", {
+      hasStyle: !!document.body.style,
+      canTransform: "transform" in document.body.style,
+      supportsTranslate3d: supported("translate3d(1px,2px,3px)"),
+      supportsTranslate: supported("translate(1px,2px)")
+    });
+
+    out.textContent = "starting";
+    var order = [];
+    for (var c = 0; c < CANDIDATES.length; c++)
+      for (var a = 0; a < api.length; a++)
+        order.push([a, CANDIDATES[c]]);
+
+    var i = 0;
+    function tick() {
+      if (i >= order.length) {
+        R.event("done", { pairs: order.length, reps: REPS });
+        out.textContent = "done: " + order.length + " api/string pairs x " + REPS;
+        return;
+      }
+      var pair = order[i];
+      R.event("step", { i: i, api: api[pair[0]].name, s: pair[1] });
+      try {
+        sweep(pair[0], pair[1]);
+      } catch (e) {
+        R.event("sweep-throw", { i: i, s: pair[1], err: String(e && e.message).slice(0, 120) });
+      }
+      i++;
+      out.textContent = i + " / " + order.length;
+      setTimeout(tick, 0);
+    }
+
+    try { orderedTest(); } catch (e) {
+      R.event("ordered-throw", { err: String(e && e.message).slice(0, 120) });
+    }
+    tick();
+  }
+
+  document.getElementById("run").addEventListener("click", run);
+  run();
+})();
+</script>
+</body>
+</html>
